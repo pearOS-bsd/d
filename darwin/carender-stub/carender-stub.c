@@ -65,6 +65,8 @@ static void keep_port(u32 msg, u32 desc, u32 name)
 }
 static u32 nwatch;
 static u32 qdebug;
+static struct { u32 pid, port; } clients[64];	/* the client port of each registered client (the second port of CASRegisterClient: CA::Context::client_port), by the pid of the audit trailer */
+static u32 nclients;
 static void keep_recent(u32 msg, u32 desc, u64 ad, u64 sz)
 {
 	u32 i = nrecent % 64;
@@ -102,6 +104,17 @@ static void ca_requests(void)
 					}
 					break;
 				}
+		}
+		if (type == 11 && len >= 16) {		/* the luma of a backdrop (WindowServer): BackdropDidChangeLuma, MIG simpleroutine 0x9dd9 (CA::OGL::update_backdrop_luma, decompiled): 44 bytes, NDR, u64 the layer, f32 the luma; on the client's port */
+			u32 pid = *(u32 *)(rb + 8), j, port = 0;
+			for (j = 0; j < nclients && j < 64; j++) if (clients[j].pid == pid) port = clients[j].port;
+			if (port) {
+				u32 lm[11], k2;
+				for (k2 = 0; k2 < 11; k2++) lm[k2] = 0;
+				lm[0] = 0x13; lm[1] = 44; lm[2] = port; lm[5] = 0x9dd9; lm[7] = 1;
+				lm[8] = *(u32 *)(rb + 12); lm[9] = *(u32 *)(rb + 16); lm[10] = *(u32 *)(rb + 20);
+				{ int kr4 = mach_msg(lm, 0x11 /* SEND_MSG | SEND_TIMEOUT */, 44, 0, 0, 0, 0); if (qdebug) { out("carender-stub: luma to "); hex(port, 8); out(" kr "); hex((u32)kr4, 8); out("\n"); } }
+			} else if (qdebug) { out("carender-stub: luma for unknown pid "); hex(pid, 8); out("\n"); }
 		}
 		for (i = 8 + len; i < rn; i++) rb[i - 8 - len] = rb[i];
 		rn -= 8 + len;
@@ -563,6 +576,12 @@ main(void)
 				answer_register(buf, p1, cp, client_id, client_id, 0);
 			}
 			if (buf[0] & 0x80000000) { send_registered(buf[7]); send_registered(buf[10]); }
+			{	/* the client's port by its pid (word 10 of the audit trailer) */
+				u32 tr = (buf[1] + 3) / 4, pid = tr + 10 < 4000 ? buf[tr + 10] : 0, j, slot = nclients < 64 ? nclients : 63;
+				for (j = 0; j < nclients && j < 64; j++) if (clients[j].pid == pid) slot = j;
+				clients[slot].pid = pid; clients[slot].port = buf[10]; if (slot == nclients && nclients < 64) nclients++;
+				if (qdebug) { out("carender-stub: client pid "); hex(pid, 8); out(" port "); hex(buf[10], 8); out(" ports "); hex(buf[7], 8); out(" "); hex(buf[13], 8); out(" "); hex(buf[16], 8); out("\n"); }
+			}
 			out("carender-stub: answered the register, client "); hex(client_id, 8); out("\n");
 		}
 	}
