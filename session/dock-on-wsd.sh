@@ -2,7 +2,6 @@
 # dock-on-wsd.sh: the real Dock on the screen of WindowServer (run in the FreeBSD VM, WindowServer already running: WindowServer -t -s /tmp/WindowServer.sock).
 # Needs the Mac side files in /root/dnew (see stack-dock-ownlsd.sh) and tools/ca/{caparse,cadraw}.py with python3 + PIL + numpy on the machine that draws.
 export WS_SOCKET=/tmp/WindowServer.sock
-sysctl kern.darwinator.fast_sleep_ms=5      # IOSurface waits 241 s for IOSurfaceRoot otherwise (iconservicesagent)
 rm -f /tmp/ca.bin /tmp/ca-ool-*
 sh /root/run19.sh &
 sleep 100
