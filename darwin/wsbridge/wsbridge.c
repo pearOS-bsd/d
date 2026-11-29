@@ -394,6 +394,26 @@ fail:
 	}
 }
 
+/* The completion of a transaction (SkyLight 26.7.2, id 0x7767, size 0x38, no reply port): SLSTransactionPostCommit makes a receive right (the completion port),
+ * puts a dispatch source on it and sends a send right of it here with the transaction id at 0x30; _SLSTransactionWaitSource receives one message of up to 0x34
+ * bytes on it (it reads the timestamp at 0x18), then drops the port (both decompiled).  The window server applies a transaction when it arrives (an inline commit)
+ * or with the CoreAnimation commit it is fenced to, which carender-stub hands over at once: it is complete at once, so the message goes back here, now.  Without it
+ * every commit of the client leaves a port and a dispatch source behind, until the kevent of libdispatch fails (_dispatch_kq_poll: SIGILL, seen on pearOS). */
+static int
+transaction_complete(void)
+{
+	u32 *w = (u32 *)&rq.h;
+	struct { struct hdr h; unsigned long long ts; } m;
+
+	if (!(rq.h.bits & 0x80000000u) || rq.h.size < 0x28 || w[6] < 1 || ((unsigned char *)w)[0x1c + 11] != 0) return (-1);
+	m.h.bits = 0x11;						/* MOVE_SEND: the send right that came with the request */
+	m.h.size = sizeof m; m.h.remote = w[7]; m.h.local = 0; m.h.voucher = 0; m.h.id = 0x7767 + 100;
+	m.ts = mach_absolute_time();
+	{ int kr = mach_msg(&m, MACH_SEND_MSG | 0x80 /* MACH_SEND_TIMEOUT */, sizeof m, 0, 0, 0, 0);
+	  static int logged; if (kr != 0 || logged < 3) { logged++; out("wsbridge:   transaction completion to port "); outx(w[7]); out(" kr "); outx((u32)kr); out("\n"); }
+	  return kr == 0 ? 0 : -1; }
+}
+
 /* CreateLayerContext (30243): the client gets a render context of the window server and commits its layers to it (the Dock's window content).  On the Mac WindowServer calls CARenderContextNew,
  * CARenderContextGetId and CARenderContextGetServerPort and answers with that port and the id (decompiled __XCreateLayerContext of SkyLight; the client side, SLSCreateLayerContext, takes an
  * answer of id 0x7687, size 0x34, one port descriptor (MOVE_SEND) and the id at 0x30).  The render server here is carender-stub: it makes the context (message 0x0ca0c7e1) and the answer goes to
@@ -453,6 +473,8 @@ main(void)
 		tr = (const u32 *)(rq.raw + ((rq.h.size + 3) & ~3u));
 		out("wsbridge: id "); outx(rq.h.id); tms(); out(" size "); outx(rq.h.size); out(" bits "); outx(rq.h.bits); out(" port "); outx(rq.h.local); out(" from pid "); outx(tr[10]); out("\n");
 		if (rq.h.id == 0x7623 && create_layer_context() == 0)
+			continue;
+		if (rq.h.id == 0x7767 && transaction_complete() == 0)
 			continue;
 		forward(tr, rq.h.local == port ? 0 : rq.h.local);
 	}
