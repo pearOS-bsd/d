@@ -22,6 +22,7 @@ extern int posix_spawn(int *pid, const char *path, const void *fa, const void *a
 extern int mach_port_move_member(u32 task, u32 member, u32 after);
 extern int mkdir(const char *path, unsigned short mode);
 extern int chown(const char *path, unsigned int uid, unsigned int gid);
+extern unsigned long time(void *t);
 extern int chmod(const char *path, unsigned short mode);
 extern void exit(int);
 extern int open(const char *path, int flags, ...);
@@ -283,9 +284,9 @@ static struct svc svcs[256];
  * Jobs from launchd property lists (the format of /System/Library/LaunchDaemons and LaunchAgents on the Mac): an argument that ends in ".plist" is a job.
  * Read: Label, ProgramArguments (or Program), MachServices (the names exist from the start: a look-up before the check-in works, the messages wait in the port),
  * RunAtLoad (started now; otherwise at the first look-up of one of its names, the on-demand start of the Mac's launchd), UserName (the job runs as that user:
- * started through daemon(8) -u; a check-in for one of its names is accepted from that user's processes).
+ * started through chroot(8) -u -g / (in the foreground, the same pid); a check-in for one of its names is accepted from that user's processes).
  */
-struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, runatload, started, keepalive, pid; char env[8][160]; int nenv; char out[160], err[160]; };
+struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][160]; int nenv; char out[160], err[160]; };
 static struct ljob ljobs[32];
 static int nljobs;
 static char plbuf[16384], pwbuf[16384];		/* the property list being read; /etc/passwd */
@@ -339,7 +340,7 @@ pl_value_of(const char *buf, const char *key)			/* index just after <key>key</ke
 }
 
 static int
-user_uid(const char *name)					/* the uid of a user in /etc/passwd, -1 */
+user_uid(const char *name, int *gidp)					/* the uid (and the primary gid) of a user in /etc/passwd, -1 */
 {
 	int fd = open("/etc/passwd", 0), n, i = 0;
 
@@ -355,6 +356,7 @@ user_uid(const char *name)					/* the uid of a user in /etc/passwd, -1 */
 		if (!name[k] && pwbuf[i + k] == ':') {
 			for (f = i + k + 1; pwbuf[f] && pwbuf[f] != ':'; f++) ;	/* the password field */
 			for (f++; pwbuf[f] >= '0' && pwbuf[f] <= '9'; f++) uid = uid * 10 + (pwbuf[f] - '0');
+			if (gidp) { int g = 0; if (pwbuf[f] == ':') for (f++; pwbuf[f] >= '0' && pwbuf[f] <= '9'; f++) g = g * 10 + (pwbuf[f] - '0'); *gidp = g; }	/* the primary group: the next field */
 			return (uid);
 		}
 		while (i < n && pwbuf[i] != '\n') i++;
@@ -386,9 +388,18 @@ job_load(const char *path)
 	} else if ((i = pl_value_of(plbuf, "Program")) >= 0 && pl_string(plbuf, i, j->args[0], sizeof(j->args[0])) >= 0)
 		j->nargs = 1;
 	if ((i = pl_value_of(plbuf, "UserName")) >= 0) pl_string(plbuf, i, j->user, sizeof(j->user));
-	j->uid = j->user[0] ? user_uid(j->user) : 0;
+	j->gid = 0; j->uid = j->user[0] ? user_uid(j->user, &j->gid) : 0;
 	if ((i = pl_value_of(plbuf, "RunAtLoad")) >= 0) { int t = pl_find(plbuf, i, "<"); j->runatload = t >= 0 && plbuf[t] == 't'; }
-	if ((i = pl_value_of(plbuf, "KeepAlive")) >= 0) { int t = pl_find(plbuf, i, "<"); j->keepalive = t >= 0 && (plbuf[t] == 't' || plbuf[t] == 'd'); }	/* true, or a dictionary of conditions (taken as true) */
+	if ((i = pl_value_of(plbuf, "KeepAlive")) >= 0) {	/* true; or a dictionary: SuccessfulExit false = again only after an exit that failed (2), true = only after one that succeeded (3); other conditions: always (1) */
+		int t = pl_find(plbuf, i, "<");
+		j->keepalive = t >= 0 && plbuf[t] == 't' ? 1 : 0;
+		if (t >= 0 && plbuf[t] == 'd') {
+			int se = pl_value_of(plbuf + i, "SuccessfulExit"), u = se >= 0 ? pl_find(plbuf + i + se, 0, "<") : -1;
+			j->keepalive = se < 0 ? 1 : (plbuf[i + se + u] == 'f' ? 2 : 3);
+		}
+	}
+	j->throttle = 10;					/* ThrottleInterval: the Mac's launchd starts a job again at most every 10 seconds unless the job says otherwise */
+	if ((i = pl_value_of(plbuf, "ThrottleInterval")) >= 0) { int t = pl_find(plbuf, i, "<integer>"), v = 0; if (t >= 0) { for (; plbuf[t] >= '0' && plbuf[t] <= '9'; t++) v = v * 10 + (plbuf[t] - '0'); j->throttle = v; } }
 	if ((i = pl_value_of(plbuf, "StandardOutPath")) >= 0) pl_string(plbuf, i, j->out, sizeof(j->out));
 	if ((i = pl_value_of(plbuf, "StandardErrorPath")) >= 0) pl_string(plbuf, i, j->err, sizeof(j->err));
 	if ((i = pl_value_of(plbuf, "EnvironmentVariables")) >= 0 && (i = pl_find(plbuf, i, "<dict>")) >= 0) {	/* <key>NAME</key><string>value</string> pairs: NAME=value */
@@ -444,7 +455,7 @@ static void
 job_start(int idx, char **envp)
 {
 	struct ljob *j = &ljobs[idx];
-	char *av[12];
+	char *av[16];
 	int na = 0, k, pid = 0;
 
 	static char pidfile[200];
@@ -457,8 +468,16 @@ job_start(int idx, char **envp)
 		for (q = 0; ".pid"[q]; q++) pidfile[n++] = ".pid"[q];
 		pidfile[n] = 0;
 	}
-	if (j->user[0] && j->uid != 0) { av[na++] = "/usr/sbin/daemon"; av[na++] = "-u"; av[na++] = j->user; av[na++] = "-p"; av[na++] = pidfile; }	/* daemon -p: the pid of the child, the job's process */
-	for (k = 0; k < j->nargs && na < 11; k++) av[na++] = j->args[k];
+	static char gidstr[16];
+	if (j->user[0] && j->uid != 0) {	/* the job of a user: chroot(8) -u -g / runs it with that user's ids in the foreground and execs it (the same pid: launchd stays its parent and sees it end;
+					 * daemon(8) detached at once, launchd took that for the end of the job and started it again every second) */
+		int v = j->gid, n = 0; char t[16];
+		do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < 15);
+		for (k = 0; k < n; k++) gidstr[k] = t[n - 1 - k];
+		gidstr[n] = 0;
+		av[na++] = "/usr/sbin/chroot"; av[na++] = "-u"; av[na++] = j->user; av[na++] = "-g"; av[na++] = gidstr; av[na++] = "-G"; av[na++] = gidstr; av[na++] = "/";	/* -G: only the user's group, none of root's supplementary ones */
+	}
+	for (k = 0; k < j->nargs && na < 15; k++) av[na++] = j->args[k];
 	av[na] = 0;
 	{	/* the environment: launchd's own, XPC_SERVICE_NAME (the job's label, as the Mac's launchd sets it), then EnvironmentVariables */
 		static char *ev[96]; static char xsn[128];
@@ -481,7 +500,8 @@ job_start(int idx, char **envp)
 		}
 	}
 	j->pid = j->started ? pid : 0;
-	if (j->started && !(j->user[0] && j->uid != 0)) {	/* a job of root runs as the spawned process itself */
+	j->started_at = time(0); j->restart_at = 0;
+	if (j->started) {	/* the spawned process is the job's (chroot execs it) */
 		int fd = open(pidfile, 0x1 | 0x200 | 0x400, 0644), n = 0;	/* O_WRONLY | O_CREAT | O_TRUNC */
 		char b[16]; unsigned int v = (unsigned int)pid;
 
@@ -497,6 +517,10 @@ static void
 reap(char **envp)
 {
 	int st = 0, pid, i;
+	unsigned long now0 = time(0);
+
+	for (i = 0; i < nljobs; i++)		/* the throttled ones whose time came */
+		if (ljobs[i].restart_at && now0 >= ljobs[i].restart_at && ljobs[i].pid == 0) { ljobs[i].restart_at = 0; job_start(i, envp); }
 
 	while ((pid = wait4(-1, &st, 1 /* WNOHANG */, 0)) > 0) {
 		for (i = 0; i < 32; i++) if (jobs[i].pid == pid) jobs[i].pid = 0;
@@ -512,7 +536,13 @@ reap(char **envp)
 					for (q = 0; ".pid"[q]; q++) pf[n++] = ".pid"[q];
 					pf[n] = 0; unlink(pf);
 				}
-				if (ljobs[i].keepalive) job_start(i, envp);
+				{	/* KeepAlive: again, but not sooner than ThrottleInterval after the last start (the Mac: "respawning too quickly ... throttling") */
+					int ok = (st & 0x7f) == 0 && ((st >> 8) & 0xff) == 0, again = ljobs[i].keepalive == 1 || (ljobs[i].keepalive == 2 && !ok) || (ljobs[i].keepalive == 3 && ok);
+					unsigned long now = time(0);
+
+					if (again && now >= ljobs[i].started_at + (unsigned long)ljobs[i].throttle) job_start(i, envp);
+					else if (again) { ljobs[i].restart_at = ljobs[i].started_at + (unsigned long)ljobs[i].throttle; out("launchd:   throttled\n"); }
+				}
 			}
 	}
 }
