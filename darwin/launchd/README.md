@@ -26,3 +26,5 @@ Also read (2026-11-29): `EnvironmentVariables` (added to launchd's environment),
 Fixed 2026-11-29: `daemon -u` detached at once, so launchd restarted user jobs every second. On the ISO, ControlCenter, the Dock and usernoted piled up until darwinator's kqueue table was full and every new Mach-O process died.
 
 Not yet: `bootstrap_check_in` from a program started as a job (our Dock's `com.apple.dock.server`): libxpc refuses it in the process without sending anything (cause not found).
+
+Fixed 2026-11-30: the receive buffer was 8 KB. A 9608-byte XPC message (id `0x40000320`) did not fit; with `MACH_RCV_LARGE` the kernel keeps such a message queued (as XNU does), so every receive returned `MACH_RCV_TOO_LARGE`, launchd spun at 100% CPU and never served the ports behind it in its set. On the ISO this left the Dock without icons or running applications, and ControlCenter and Spotlight without answers. The buffer is now 64 KB; a larger message is received into a 1 MB buffer and dropped, with the line `launchd: dropped a message of ...`. darwinator 416c231 also destroys a message that does not fit when the receiver did not ask for `MACH_RCV_LARGE`, as XNU does.
