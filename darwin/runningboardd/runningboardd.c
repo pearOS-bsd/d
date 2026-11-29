@@ -5,7 +5,7 @@
  *    the Mac VM): RBSOSServiceProcessIdentity {_jobLabel, _type 2, _auid, _pid 0} for a process that launchd started as a job (FrontBoard then allows
  *    the reconnection of scenes: -[RBSProcessHandle hasConsistentLaunchdJob]), RBSOpaqueProcessIdentity {"anon<name>(uid)"} for any other one.  The
  *    audit token is the caller's, as a keyed archive of BSAuditToken.  The job of a pid comes from launchd's pid files (/var/run/pearos-jobs/<label>.pid).
- *  - lookupHandleForPredicate:error: the handle of a pid (lookup_handle).
+ *  - lookupHandleForPredicate:error: the handle of a pid (lookup_handle); executeLaunchRequest:error: for an existing process (launch_request).
  *  - void_*: an empty reply; acquireAssertionWithDescriptor:error: the Mac's refusal for a client without the roles entitlement; anything else: the
  *    connection ends (the client is told that no answer comes).
  * Our own code (BSD-2-Clause).  Freestanding: libSystem of the Mac at run time. */
@@ -28,6 +28,7 @@ extern xpc_object_t xpc_dictionary_create(const char *const *keys, const xpc_obj
 extern const char *xpc_dictionary_get_string(xpc_object_t d, const char *k);
 extern xpc_object_t xpc_dictionary_get_value(xpc_object_t d, const char *k);
 extern xpc_object_t xpc_data_create(const void *b, unsigned long n);
+extern xpc_object_t xpc_bool_create(int v);
 extern xpc_object_t xpc_array_create(const xpc_object_t *objects, unsigned long count);
 extern int xpc_connection_get_pid(xpc_object_t c);
 extern unsigned int xpc_connection_get_euid(xpc_object_t c);
@@ -155,6 +156,35 @@ handshake(xpc_object_t peer, xpc_object_t r)
 	xpc_dictionary_set_value(r, "return-value", rv);
 }
 
+/* the RBSProcessHandle of pid for another client: its audit token is built the way darwinator builds the token of a task (src/mach_ipc.c: auid -1, euid, egid,
+ * ruid, rgid, pid, asid, pidversion 1) from proc_pidinfo PROC_PIDTBSDINFO; the asid of another process is not known here: the caller's is used.  0 when there is no such process */
+static xpc_object_t
+handle_of_pid(xpc_object_t peer, int pid)
+{
+	unsigned int bi[34], tok[8], mine[8], q;
+
+	if (pid <= 0 || proc_pidinfo(pid, 3, 0, bi, sizeof bi) < 136) return 0;	/* PROC_PIDTBSDINFO: uid at 20, gid 24, ruid 28, rgid 32 */
+	for (q = 0; q < 8; q++) mine[q] = 0;
+	xpc_connection_get_audit_token(peer, mine);
+	tok[0] = 0xffffffffu; tok[1] = bi[5]; tok[2] = bi[6]; tok[3] = bi[7]; tok[4] = bi[8]; tok[5] = (unsigned int)pid; tok[6] = mine[6]; tok[7] = 1;
+	return make_handle(pid, bi[5], tok);
+}
+
+/* executeLaunchRequest:error: {rbs_argument_0: RBSLaunchRequest {_context: RBSLaunchContext {_identity, _explanation, _requiredExistingProcess: RBSProcessIdentifier {_pid},
+ * _managedEndpointLaunchIdentifiers, ...}}}: what FrontBoard sends for the process of a client scene ("FBProcess", an existing process).  The reply of the Mac's daemon is read
+ * by -[RBSConnection executeLaunchRequest:] (disassembled): "return-value" the RBSProcessHandle, "assertion-identifier" when the request had attributes,
+ * "managed-endpoint-by-launch-identifier" for the managed endpoints.  pearOS starts no process here (launchd does): an existing process gets its handle, any other
+ * request an empty reply (no process; the client reports the failure) */
+static void
+launch_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r)
+{
+	xpc_object_t a = xpc_dictionary_get_value(m, "rbs_argument_0"), cx = a ? xpc_dictionary_get_value(a, "_context") : 0, ex = cx ? xpc_dictionary_get_value(cx, "_requiredExistingProcess") : 0, h;
+	int pid = ex ? (int)xpc_dictionary_get_int64(ex, "_pid") : 0;
+
+	out("runningboardd: launch request for an existing process\n");
+	if (pid > 0 && (h = handle_of_pid(peer, pid)) != 0) xpc_dictionary_set_value(r, "return-value", h);
+}
+
 /* lookupHandleForPredicate:error: {rbs_argument_0: RBSProcessPredicate {_predicate: RBSProcessIdentifierPredicate {_identifier: RBSProcessIdentifier {_pid}}}}
  * (what FrontBoard in ControlCenter asks for the process of a client scene): the handle of that process as "return-value"; none when there is no such process.
  * Its audit token is built the way darwinator builds the token of a task (src/mach_ipc.c: auid -1, euid, egid, ruid, rgid, pid, asid, pidversion 1) from
@@ -165,17 +195,12 @@ lookup_handle(xpc_object_t peer, xpc_object_t m, xpc_object_t r)
 {
 	xpc_object_t a = xpc_dictionary_get_value(m, "rbs_argument_0"), pr = a ? xpc_dictionary_get_value(a, "_predicate") : 0, id = pr ? xpc_dictionary_get_value(pr, "_identifier") : 0;
 	const char *cls = pr ? xpc_dictionary_get_string(pr, "bsx_class") : 0;
-	unsigned int bi[34], tok[8], mine[8], q;
 	int pid;
 
 	if (!id || !cls || !streq(cls, "RBSProcessIdentifierPredicate")) { out("runningboardd: lookupHandleForPredicate: a predicate that is not a pid\n"); return; }
 	pid = (int)xpc_dictionary_get_int64(id, "_pid");
 	{ char nb[16]; int nn = 0, v = pid; char o[16]; int k = 0; do { nb[nn++] = (char)('0' + v % 10); v /= 10; } while (v && nn < 15); while (nn) o[k++] = nb[--nn]; o[k] = 0; out("runningboardd: handle of pid "); out(o); out("\n"); }
-	if (pid <= 0 || proc_pidinfo(pid, 3, 0, bi, sizeof bi) < 136) return;	/* PROC_PIDTBSDINFO: uid at 20, gid 24, ruid 28, rgid 32 */
-	for (q = 0; q < 8; q++) mine[q] = 0;
-	xpc_connection_get_audit_token(peer, mine);
-	tok[0] = 0xffffffffu; tok[1] = bi[5]; tok[2] = bi[6]; tok[3] = bi[7]; tok[4] = bi[8]; tok[5] = (unsigned int)pid; tok[6] = mine[6]; tok[7] = 1;
-	xpc_dictionary_set_value(r, "return-value", make_handle(pid, bi[5], tok));
+	{ xpc_object_t h = handle_of_pid(peer, pid); if (h) xpc_dictionary_set_value(r, "return-value", h); }
 }
 
 static void
@@ -186,6 +211,12 @@ serve(xpc_object_t peer, xpc_object_t m)
 
 	if (!r) return;
 	if (sel && streq(sel, "handshakeWithRequest:")) { handshake(peer, r); xpc_connection_send_message(peer, r); xpc_release(r); return; }
+	if (sel && streq(sel, "saveEndowment:withError:")) {		/* FrontBoard saves a process's endowment for its scenes; -[RBSConnection saveEndowment:withError:] reads "return-value" as an NSNumber (boolValue) */
+		xpc_dictionary_set_value(r, "return-value", xpc_bool_create(1));
+		xpc_connection_send_message(peer, r); xpc_release(r);
+		return;
+	}
+	if (sel && streq(sel, "executeLaunchRequest:error:")) { launch_request(peer, m, r); xpc_connection_send_message(peer, r); xpc_release(r); return; }
 	if (sel && streq(sel, "lookupHandleForPredicate:error:")) { lookup_handle(peer, m, r); xpc_connection_send_message(peer, r); xpc_release(r); return; }
 	if (sel && sel[0] == 'v' && sel[1] == 'o' && sel[2] == 'i' && sel[3] == 'd' && sel[4] == '_') { xpc_connection_send_message(peer, r); xpc_release(r); return; }
 	if (sel && streq(sel, "acquireAssertionWithDescriptor:error:")) {
