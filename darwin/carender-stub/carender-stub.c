@@ -372,10 +372,10 @@ main(void)
 				static u32 nmsg;
 				u32 off = 28, k;
 
-				for (k = 0; k < buf[6] && off + 16 <= buf[1]; k++) {
+				for (k = 0; k < buf[6] && off + 12 <= buf[1]; k++) {	/* a port descriptor is 12 bytes: the last one of a message ends 12 bytes after its start (with + 16 the last port of a commit was skipped: the image of AppKit's "Help" title) */
 					unsigned char *dsc = (unsigned char *)buf + off;
 
-					if (dsc[11] == 1) {
+					if (dsc[11] == 1 && off + 16 <= buf[1]) {
 						unsigned long ad = *(unsigned long *)dsc;
 						u32 sz = *(u32 *)(dsc + 12);
 						char nm[40] = "/tmp/ca-ool-00-0.bin";
