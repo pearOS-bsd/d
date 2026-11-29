@@ -26,6 +26,10 @@ extern int chmod(const char *path, unsigned short mode);
 extern void exit(int);
 extern int open(const char *path, int flags, ...);
 extern long read(int fd, void *buf, unsigned long n);
+extern int posix_spawn_file_actions_init(void **fa);
+extern int posix_spawn_file_actions_addopen(void **fa, int fd, const char *path, int oflag, unsigned short mode);
+extern int posix_spawn_file_actions_destroy(void **fa);
+extern int wait4(int pid, int *status, int options, void *rusage);
 extern int close(int fd);
 
 #define	MACH_SEND_MSG	1
@@ -280,7 +284,7 @@ static struct svc svcs[256];
  * RunAtLoad (started now; otherwise at the first look-up of one of its names, the on-demand start of the Mac's launchd), UserName (the job runs as that user:
  * started through daemon(8) -u; a check-in for one of its names is accepted from that user's processes).
  */
-struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, runatload, started; };
+struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, runatload, started, keepalive, pid; char env[8][160]; int nenv; char out[160], err[160]; };
 static struct ljob ljobs[32];
 static int nljobs;
 static char plbuf[16384], pwbuf[16384];		/* the property list being read; /etc/passwd */
@@ -303,7 +307,19 @@ pl_string(const char *buf, int from, char *out, int max)	/* the text of the next
 	int i = pl_find(buf, from, "<string>"), k = 0;
 
 	if (i < 0) return (-1);
-	while (buf[i] && buf[i] != '<' && k < max - 1) out[k++] = buf[i++];
+	while (buf[i] && buf[i] != '<' && k < max - 1) {
+		if (buf[i] == '&') {		/* the five entities of XML */
+			static const char *ent[] = { "&amp;", "&lt;", "&gt;", "&quot;", "&apos;" }, rep[] = "&<>\"'";
+			int e, l;
+
+			for (e = 0; e < 5; e++) {
+				for (l = 0; ent[e][l] && buf[i + l] == ent[e][l]; l++) ;
+				if (!ent[e][l]) break;
+			}
+			if (e < 5) { out[k++] = rep[e]; i += l; continue; }
+		}
+		out[k++] = buf[i++];
+	}
 	out[k] = 0;
 	return (i);
 }
@@ -371,6 +387,21 @@ job_load(const char *path)
 	if ((i = pl_value_of(plbuf, "UserName")) >= 0) pl_string(plbuf, i, j->user, sizeof(j->user));
 	j->uid = j->user[0] ? user_uid(j->user) : 0;
 	if ((i = pl_value_of(plbuf, "RunAtLoad")) >= 0) { int t = pl_find(plbuf, i, "<"); j->runatload = t >= 0 && plbuf[t] == 't'; }
+	if ((i = pl_value_of(plbuf, "KeepAlive")) >= 0) { int t = pl_find(plbuf, i, "<"); j->keepalive = t >= 0 && (plbuf[t] == 't' || plbuf[t] == 'd'); }	/* true, or a dictionary of conditions (taken as true) */
+	if ((i = pl_value_of(plbuf, "StandardOutPath")) >= 0) pl_string(plbuf, i, j->out, sizeof(j->out));
+	if ((i = pl_value_of(plbuf, "StandardErrorPath")) >= 0) pl_string(plbuf, i, j->err, sizeof(j->err));
+	if ((i = pl_value_of(plbuf, "EnvironmentVariables")) >= 0 && (i = pl_find(plbuf, i, "<dict>")) >= 0) {	/* <key>NAME</key><string>value</string> pairs: NAME=value */
+		int e = pl_find(plbuf, i, "</dict>"), k;
+
+		while (j->nenv < 8 && (k = pl_find(plbuf, i, "<key>")) >= 0 && (e < 0 || k < e)) {
+			char *d = j->env[j->nenv]; int n = 0;
+
+			while (plbuf[k] && plbuf[k] != '<' && n < 100) d[n++] = plbuf[k++];
+			d[n++] = '=';
+			if ((i = pl_string(plbuf, k, d + n, (int)sizeof(j->env[0]) - n)) < 0) break;
+			j->nenv++;
+		}
+	}
 	if (j->nargs == 0) { out("launchd: job without a program: "); out(path); out("\n"); return; }
 	nljobs++;
 	if ((i = pl_value_of(plbuf, "MachServices")) >= 0 && (i = pl_find(plbuf, i, "<dict>")) >= 0) {
@@ -418,8 +449,46 @@ job_start(int idx, char **envp)
 	if (j->user[0] && j->uid != 0) { av[na++] = "/usr/sbin/daemon"; av[na++] = "-u"; av[na++] = j->user; }
 	for (k = 0; k < j->nargs && na < 11; k++) av[na++] = j->args[k];
 	av[na] = 0;
-	j->started = posix_spawn(&pid, av[0], 0, 0, av, envp) == 0;
+	{	/* the environment: launchd's own, XPC_SERVICE_NAME (the job's label, as the Mac's launchd sets it), then EnvironmentVariables */
+		static char *ev[96]; static char xsn[128];
+		int ne = 0, q, n = 0;
+
+		for (q = 0; envp && envp[q] && ne < 80; q++) ev[ne++] = envp[q];
+		for (q = 0; "XPC_SERVICE_NAME="[q]; q++) xsn[n++] = "XPC_SERVICE_NAME="[q];
+		for (q = 0; j->label[q] && n < 126; q++) xsn[n++] = j->label[q];
+		xsn[n] = 0; ev[ne++] = xsn;
+		for (q = 0; q < j->nenv && ne < 95; q++) ev[ne++] = j->env[q];
+		ev[ne] = 0;
+		{
+			void *fa = 0;
+			int hasfa = (j->out[0] || j->err[0]) && posix_spawn_file_actions_init(&fa) == 0;
+
+			if (hasfa && j->out[0]) posix_spawn_file_actions_addopen(&fa, 1, j->out, 0x1 | 0x200 | 0x8, 0644);	/* O_WRONLY | O_CREAT | O_APPEND (Darwin values) */
+			if (hasfa && j->err[0]) posix_spawn_file_actions_addopen(&fa, 2, j->err, 0x1 | 0x200 | 0x8, 0644);
+			j->started = posix_spawn(&pid, av[0], hasfa ? &fa : 0, 0, av, ev) == 0;
+			if (hasfa) posix_spawn_file_actions_destroy(&fa);
+		}
+	}
+	j->pid = j->started ? pid : 0;
 	out(j->started ? "launchd: started the job " : "launchd: cannot start the job "); out(j->label); out("\n");
+}
+
+/* the children that ended (launchd is the parent of every job): reaped, so none stays a zombie; a job with KeepAlive starts again at once, another one
+ * at the next look-up of one of its names (its port is made again then) */
+static void
+reap(char **envp)
+{
+	int st = 0, pid, i;
+
+	while ((pid = wait4(-1, &st, 1 /* WNOHANG */, 0)) > 0) {
+		for (i = 0; i < 32; i++) if (jobs[i].pid == pid) jobs[i].pid = 0;
+		for (i = 0; i < nljobs; i++)
+			if (ljobs[i].pid == pid) {
+				ljobs[i].pid = 0;
+				out("launchd: the job "); out(ljobs[i].label); out(" exited\n");
+				if (ljobs[i].keepalive) job_start(i, envp);
+			}
+	}
 }
 
 static struct svc *
@@ -663,7 +732,10 @@ main(int argc, char **argv, char **envp)
 	for (;;) {
 		const u32 *tr;
 
-		kr = mach_msg(&rq.h, MACH_RCV_MSG | MACH_RCV_LARGE | (3u << 24), 0, sizeof(rq), set, MACH_MSG_TIMEOUT_NONE, 0);
+		kr = mach_msg(&rq.h, MACH_RCV_MSG | MACH_RCV_LARGE | 0x100 /* MACH_RCV_TIMEOUT */ | (3u << 24), 0, sizeof(rq), set, 1000, 0);
+		reap(envp);
+		if (kr == 0x10004003)				/* MACH_RCV_TIMED_OUT: only the reaping */
+			continue;
 		if (kr != 0) {
 			out("launchd: receive error "); outx((u32)kr); out("\n");
 			continue;
