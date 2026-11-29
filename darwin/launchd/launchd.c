@@ -63,7 +63,9 @@ outx(u32 v)
 	out(b);
 }
 
-static union { struct hdr h; char raw[8192]; } rq, rp;
+static union { struct hdr h; char raw[65536]; } rq, rp;
+/* a message that does not fit rq (MACH_RCV_TOO_LARGE with MACH_RCV_LARGE leaves it queued, as XNU does): it is taken off the queue here, so that the ports behind it are served */
+static union { struct hdr h; char raw[1 << 20]; } big;
 
 /* the dictionary of a request: the position of the XPC data (after "CPX@"), or 0 */
 static u32
@@ -792,10 +794,18 @@ main(int argc, char **argv, char **envp)
 		reap(envp);
 		if (kr == 0x10004003)				/* MACH_RCV_TIMED_OUT: only the reaping */
 			continue;
+		if (kr == 0x10004004) {				/* MACH_RCV_TOO_LARGE: rq.h.size is the size of the message; take it off the queue, or every receive returns the same error */
+			u32 need = rq.h.size;
+
+			kr = mach_msg(&big.h, MACH_RCV_MSG | (need + 68 <= sizeof(big) ? MACH_RCV_LARGE : 0) | 0x100 | (3u << 24), 0, sizeof(big), set, 0, 0);
+			out("launchd: dropped a message of "); outx(need); out(" bytes, id "); outx(big.h.id); out(" port "); outx(big.h.local); out(" kr "); outx((u32)kr); out("\n");
+			continue;
+		}
 		if (kr != 0) {
 			out("launchd: receive error "); outx((u32)kr); out("\n");
 			continue;
 		}
+		if (rq.h.size > 8192) { out("launchd: large message of "); outx(rq.h.size); out(" bytes, id "); outx(rq.h.id); out("\n"); }
 		tr = (const u32 *)(rq.raw + ((rq.h.size + 3) & ~3u));	/* the trailer: type, size, seqno, security token (2 words), audit token (auid euid egid ruid rgid pid ...) */
 		if (rq.h.local == dir_port) {			/* the dirhelper: the directories of the sender */
 			out("launchd: dirhelper request "); outx(rq.h.id); out(" uid "); outx(tr[6]); out("\n");
