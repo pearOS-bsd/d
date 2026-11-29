@@ -30,6 +30,7 @@ extern int posix_spawn_file_actions_init(void **fa);
 extern int posix_spawn_file_actions_addopen(void **fa, int fd, const char *path, int oflag, unsigned short mode);
 extern int posix_spawn_file_actions_destroy(void **fa);
 extern int wait4(int pid, int *status, int options, void *rusage);
+extern int unlink(const char *path);
 extern int close(int fd);
 
 #define	MACH_SEND_MSG	1
@@ -446,7 +447,17 @@ job_start(int idx, char **envp)
 	char *av[12];
 	int na = 0, k, pid = 0;
 
-	if (j->user[0] && j->uid != 0) { av[na++] = "/usr/sbin/daemon"; av[na++] = "-u"; av[na++] = j->user; }
+	static char pidfile[200];
+	{	/* /var/run/pearos-jobs/<label>.pid: the pid of the job's process, for runningboardd (the identity of a job: RBSOSServiceProcessIdentity with its label) */
+		int q, n = 0;
+
+		mkdir("/var/run/pearos-jobs", 0755);
+		for (q = 0; "/var/run/pearos-jobs/"[q]; q++) pidfile[n++] = "/var/run/pearos-jobs/"[q];
+		for (q = 0; j->label[q] && n < 190; q++) pidfile[n++] = j->label[q];
+		for (q = 0; ".pid"[q]; q++) pidfile[n++] = ".pid"[q];
+		pidfile[n] = 0;
+	}
+	if (j->user[0] && j->uid != 0) { av[na++] = "/usr/sbin/daemon"; av[na++] = "-u"; av[na++] = j->user; av[na++] = "-p"; av[na++] = pidfile; }	/* daemon -p: the pid of the child, the job's process */
 	for (k = 0; k < j->nargs && na < 11; k++) av[na++] = j->args[k];
 	av[na] = 0;
 	{	/* the environment: launchd's own, XPC_SERVICE_NAME (the job's label, as the Mac's launchd sets it), then EnvironmentVariables */
@@ -470,6 +481,13 @@ job_start(int idx, char **envp)
 		}
 	}
 	j->pid = j->started ? pid : 0;
+	if (j->started && !(j->user[0] && j->uid != 0)) {	/* a job of root runs as the spawned process itself */
+		int fd = open(pidfile, 0x1 | 0x200 | 0x400, 0644), n = 0;	/* O_WRONLY | O_CREAT | O_TRUNC */
+		char b[16]; unsigned int v = (unsigned int)pid;
+
+		do { b[15 - n++] = (char)('0' + v % 10); v /= 10; } while (v && n < 15);
+		if (fd >= 0) { write(fd, b + 16 - n, n); write(fd, "\n", 1); close(fd); }
+	}
 	out(j->started ? "launchd: started the job " : "launchd: cannot start the job "); out(j->label); out("\n");
 }
 
@@ -486,6 +504,14 @@ reap(char **envp)
 			if (ljobs[i].pid == pid) {
 				ljobs[i].pid = 0;
 				out("launchd: the job "); out(ljobs[i].label); out(" exited\n");
+				{	/* its pid file goes (runningboardd must not give the label to a later process with the same pid) */
+					char pf[200]; int q, n = 0;
+
+					for (q = 0; "/var/run/pearos-jobs/"[q]; q++) pf[n++] = "/var/run/pearos-jobs/"[q];
+					for (q = 0; ljobs[i].label[q] && n < 190; q++) pf[n++] = ljobs[i].label[q];
+					for (q = 0; ".pid"[q]; q++) pf[n++] = ".pid"[q];
+					pf[n] = 0; unlink(pf);
+				}
 				if (ljobs[i].keepalive) job_start(i, envp);
 			}
 	}
