@@ -30,6 +30,9 @@ extern long sendmsg(int s, const void *msg, int flags);
 extern long recv(int s, void *buf, unsigned long len, int flags);
 extern int socketpair(int domain, int type, int protocol, int *sv);
 extern int close(int fd);
+extern int kill(int pid, int sig);
+extern int *__error(void);
+extern unsigned long time(void *t);
 extern long lseek(int fd, long off, int whence);
 extern void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off);
 extern int ftruncate(int fd, long len);
@@ -66,6 +69,30 @@ static struct { u32 port; u32 pid; int fd; } pmap[256];
 static struct { int fd; u32 port; u32 pid; u32 tapport; } evch[64];		/* tapport: the port a client gave to PlaceTap (event taps): WindowServer's tap data goes there as the CGYEventTap message that the client library expects */
 static u32 cur_pid;									/* the client whose request is being forwarded */
 #define WSD_NOTE_TAP_DATA 0x54415044u
+
+/* the clients that are gone: their sockets to WindowServer are closed, so that WindowServer releases their windows (on the Mac the windows of a process go with its
+ * connection; a Dock that was restarted left its full-screen window behind and that window took every click of the screen).  Looked at once a second. */
+static void
+reap_clients(void)
+{
+	static unsigned long last;
+	unsigned long now = time(0);
+	int i;
+
+	if (now == last) return;
+	last = now;
+	for (i = 0; i < 64; i++) {
+		u32 pid = clients[i].fd != 0 ? clients[i].pid : 0;
+		int k;
+
+		if (pid == 0 || kill((int)pid, 0) == 0 || *__error() != 3 /* ESRCH */) continue;
+		int cfd = clients[i].fd;
+		out("wsbridge: client gone, its connections closed\n");
+		close(cfd); clients[i].fd = 0; clients[i].pid = 0; clients[i].shaken = 0;
+		for (k = 0; k < 256; k++) if (pmap[k].port != 0 && pmap[k].pid == pid) { if (pmap[k].fd > 0 && pmap[k].fd != cfd) close(pmap[k].fd); pmap[k].port = 0; pmap[k].pid = 0; pmap[k].fd = 0; }
+		for (k = 0; k < 64; k++) if (evch[k].fd != 0 && evch[k].pid == pid) { close(evch[k].fd); evch[k].fd = 0; evch[k].port = 0; evch[k].pid = 0; evch[k].tapport = 0; }
+	}
+}
 
 static int
 wsd_socket(u32 pid)
@@ -460,6 +487,8 @@ main(void)
 	out("wsbridge: serving com.apple.windowserver.active\n");
 	for (;;) {
 		const u32 *tr;
+
+		reap_clients();
 
 		kr = mach_msg(&rq.h, MACH_RCV_MSG | MACH_RCV_LARGE | 0x100 /* MACH_RCV_TIMEOUT */ | (3u << 24), 0, sizeof(rq), set, 10, 0);
 		poll_events();
