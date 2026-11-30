@@ -39,7 +39,7 @@ static void Start(Job *j)
 	if (out) posix_spawn_file_actions_addopen(&fa, 1, [out UTF8String], O_WRONLY | O_CREAT | O_APPEND, 0644); if (err) posix_spawn_file_actions_addopen(&fa, 2, [err UTF8String], O_WRONLY | O_CREAT | O_APPEND, 0644);
 	NSString *wd = j->plist[@"WorkingDirectory"]; if (wd) { char cwd[1024]; getcwd(cwd, sizeof cwd); chdir([wd UTF8String]); }
 	pid_t pid = 0; int r = posix_spawn(&pid, argv[0], &fa, NULL, argv, envp); if (wd) chdir("/");
-	if (r == 0) { j->pid = pid; j->started = [NSDate date]; NSLog(@"launchd: started %@ (pid %d)", j->label, (int)pid); } else { j->pid = 0; j->nextStart = [NSDate dateWithTimeIntervalSinceNow: j->throttle]; NSLog(@"launchd: cannot start %@: %s", j->label, strerror(r)); }
+	if (r == 0) { j->pid = pid; j->started = [NSDate date]; NSLog(@"launchd: started %@ (pid %d)", j->label, (int)pid); } else { j->pid = 0; j->nextStart = j->keepAlive ? [NSDate dateWithTimeIntervalSinceNow: j->throttle] : nil; NSLog(@"launchd: cannot start %@: %s", j->label, strerror(r)); }	/* a failed spawn is tried again only for a KeepAlive job, as launchd(8) does (a RunAtLoad job whose program is missing was retried every 10 s forever) */
 	posix_spawn_file_actions_destroy(&fa); for (char **p = argv; *p; p++) free(*p); for (char **p = envp; *p; p++) free(*p); free(argv); free(envp);
 }
 
