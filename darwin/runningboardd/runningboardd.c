@@ -5,7 +5,7 @@
  *    the Mac VM): RBSOSServiceProcessIdentity {_jobLabel, _type 2, _auid, _pid 0} for a process that launchd started as a job (FrontBoard then allows
  *    the reconnection of scenes: -[RBSProcessHandle hasConsistentLaunchdJob]), RBSOpaqueProcessIdentity {"anon<name>(uid)"} for any other one.  The
  *    audit token is the caller's, as a keyed archive of BSAuditToken.  The job of a pid comes from launchd's pid files (/var/run/pearos-jobs/<label>.pid).
- *  - lookupHandleForPredicate:error: the handle of a pid (lookup_handle); executeLaunchRequest:error: for an existing process (launch_request).
+ *  - lookupHandleForPredicate:error: the handle of a pid (lookup_handle); executeLaunchRequest:error: for an existing process, and for a new application, which it starts (launch_request).
  *  - void_*: an empty reply; acquireAssertionWithDescriptor:error: the Mac's refusal for a client without the roles entitlement; anything else: the
  *    connection ends (the client is told that no answer comes).
  * Our own code (BSD-2-Clause).  Freestanding: libSystem of the Mac at run time. */
@@ -50,6 +50,22 @@ extern long xpc_dictionary_get_int64(xpc_object_t d, const char *k);
 extern unsigned long time(void *t);
 extern char *xpc_copy_description(xpc_object_t o);
 extern void free(void *p);
+
+extern int fork(void);
+extern int execve(const char *path, char *const argv[], char *const envp[]);
+extern void _exit(int status) __attribute__((noreturn));
+extern int setuid(unsigned int uid);
+extern int setgid(unsigned int gid);
+extern int setsid(void);
+extern int dup2(int from, int to);
+extern int chdir(const char *path);
+extern int getgrouplist(const char *name, int basegid, int *groups, int *ngroups);
+extern int setgroups(int ngroups, const unsigned int *gidset);
+extern struct rb_passwd { char *pw_name, *pw_passwd; unsigned int pw_uid, pw_gid; long pw_change; char *pw_class, *pw_gecos, *pw_dir, *pw_shell; long pw_expire; } *getpwuid(unsigned int uid);
+extern void (*signal(int sig, void (*fn)(int)))(int);
+extern void *malloc(unsigned long n);
+extern const char *xpc_string_get_string_ptr(xpc_object_t o);
+extern int xpc_dictionary_apply(xpc_object_t d, int (^applier)(const char *key, xpc_object_t value));
 
 static void out(const char *s) { unsigned long n = 0; while (s[n]) n++; write(2, s, n); }
 static int streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
@@ -170,19 +186,101 @@ handle_of_pid(xpc_object_t peer, int pid)
 	return make_handle(pid, bi[5], tok);
 }
 
+/* "a" "=" "b" in memory of its own */
+static char *
+join(const char *a, const char *sep, const char *b)
+{
+	unsigned long na = slen(a), ns = slen(sep), nb = slen(b), i;
+	char *r = malloc(na + ns + nb + 1);
+
+	if (!r) return 0;
+	for (i = 0; i < na; i++) r[i] = a[i];
+	for (i = 0; i < ns; i++) r[na + i] = sep[i];
+	for (i = 0; i <= nb; i++) r[na + ns + i] = b[i];
+	return r;
+}
+
+/*
+ * A new process for an application (what Launch Services asks when an application is opened from the Dock or the Finder; the request as captured on pearOS: _context has
+ * __overrideExecutablePath, __additionalEnvironment, _identity {_applicationJobLabel}).  The Mac's runningboardd hands the job to launchd; our launchd takes no jobs while it runs, so the
+ * process is made here: as the user who asked (the audit identity of the connection, never one named in the request), with the environment of the request and the window server's socket, in a
+ * session of its own; its pid goes into the job's pid file, which gives it the identity of a launchd job (handshake).  Returns the pid, 0 when nothing was started.
+ */
+static int
+spawn_application(xpc_object_t peer, xpc_object_t cx)
+{
+	static char *envp[256];
+	const char *path = xpc_dictionary_get_string(cx, "__overrideExecutablePath"), *label = 0;
+	xpc_object_t env = xpc_dictionary_get_value(cx, "__additionalEnvironment"), id = xpc_dictionary_get_value(cx, "_identity");
+	unsigned int uid = xpc_connection_get_euid(peer);
+	struct rb_passwd *pw = getpwuid(uid);
+	char *argv[2], *user, *home;
+	__block int n = 0;
+	int pid, i;
+
+	if (!path || path[0] != '/' || !pw) { out("runningboardd: launch request without an executable or for an unknown user\n"); return 0; }
+	user = join(pw->pw_name, "", ""); home = join(pw->pw_dir, "", "");
+	if (id) label = xpc_dictionary_get_string(id, "_applicationJobLabel");
+	if (env)
+		xpc_dictionary_apply(env, ^int(const char *key, xpc_object_t value) {
+			const char *v = xpc_string_get_string_ptr(value);
+
+			if (v && n < 250) envp[n++] = join(key, "=", v);
+			return 1;
+		});
+	envp[n++] = join("WS_SOCKET", "=", "/var/run/WindowServer.sock");	/* pearOS: where the window server of this machine listens; a later one wins over one of the request */
+	envp[n] = 0;
+	argv[0] = (char *)path; argv[1] = 0;
+	/* the standard descriptors of the application: nothing to read, its messages to one log (opened here, by root; an application whose 0..2 are closed would get them for the first files it opens) */
+	int nul = open("/dev/null", 2 /* O_RDWR */), log = open("/var/log/applications.log", 0x209 /* O_WRONLY | O_CREAT | O_APPEND */, 0644);
+	/* the groups are looked up here: between fork and execve only system calls (initgroups asks opendirectory over Mach, which a forked child cannot: it waited for ever) */
+	int groups[16], ngroups = 16;
+	if (getgrouplist(user, (int)pw->pw_gid, groups, &ngroups) < 0 || ngroups > 16) ngroups = 16;
+	pid = fork();
+	if (pid == 0) {
+		setsid();
+		if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(log >= 0 ? log : nul, 2); }
+		if (uid != 0 && (setgroups(ngroups, (const unsigned int *)groups) != 0 || setgid(pw->pw_gid) != 0 || setuid(uid) != 0)) _exit(126);
+		chdir(home);
+		execve(path, argv, envp);
+		_exit(127);
+	}
+	if (nul >= 0) close(nul);
+	if (log >= 0) close(log);
+	for (i = 0; i < n; i++) free(envp[i]);
+	free(user); free(home);
+	if (pid <= 0) { out("runningboardd: fork failed\n"); return 0; }
+	if (label) {
+		char *base = join("/var/run/pearos-jobs/", "", label), *file = base ? join(base, "", ".pid") : 0, num[16], rev[16];
+		int fd, k = 0, v = pid, m = 0;
+
+		do { rev[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 15);
+		while (k) num[m++] = rev[--k];
+		num[m] = 0;
+		if (file && (fd = open(file, 0x601 /* O_WRONLY | O_CREAT | O_TRUNC */, 0644)) >= 0) { write(fd, num, (unsigned long)m); close(fd); }
+		free(base); free(file);
+	}
+	out("runningboardd: started "); out(path); out("\n");
+	return pid;
+}
+
 /* executeLaunchRequest:error: {rbs_argument_0: RBSLaunchRequest {_context: RBSLaunchContext {_identity, _explanation, _requiredExistingProcess: RBSProcessIdentifier {_pid},
  * _managedEndpointLaunchIdentifiers, ...}}}: what FrontBoard sends for the process of a client scene ("FBProcess", an existing process).  The reply of the Mac's daemon is read
  * by -[RBSConnection executeLaunchRequest:] (disassembled): "return-value" the RBSProcessHandle, "assertion-identifier" when the request had attributes,
- * "managed-endpoint-by-launch-identifier" for the managed endpoints.  pearOS starts no process here (launchd does): an existing process gets its handle, any other
- * request an empty reply (no process; the client reports the failure) */
+ * "managed-endpoint-by-launch-identifier" for the managed endpoints.  an existing process gets its handle; a request to open an application starts it (spawn_application) */
 static void
 launch_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r)
 {
 	xpc_object_t a = xpc_dictionary_get_value(m, "rbs_argument_0"), cx = a ? xpc_dictionary_get_value(a, "_context") : 0, ex = cx ? xpc_dictionary_get_value(cx, "_requiredExistingProcess") : 0, h;
 	int pid = ex ? (int)xpc_dictionary_get_int64(ex, "_pid") : 0;
 
-	out("runningboardd: launch request for an existing process\n");
-	if (pid > 0 && (h = handle_of_pid(peer, pid)) != 0) xpc_dictionary_set_value(r, "return-value", h);
+	if (pid > 0) {
+		out("runningboardd: launch request for an existing process\n");
+		if ((h = handle_of_pid(peer, pid)) != 0) xpc_dictionary_set_value(r, "return-value", h);
+		return;
+	}
+	if (cx && (pid = spawn_application(peer, cx)) > 0 && (h = handle_of_pid(peer, pid)) != 0)
+		xpc_dictionary_set_value(r, "return-value", h);
 }
 
 /* lookupHandleForPredicate:error: {rbs_argument_0: RBSProcessPredicate {_predicate: RBSProcessIdentifierPredicate {_identifier: RBSProcessIdentifier {_pid}}}}
@@ -255,6 +353,8 @@ int
 main(void)
 {
 	dq q = dispatch_queue_create("com.apple.runningboard", 0);
+
+	signal(20 /* SIGCHLD */, (void (*)(int))1 /* SIG_IGN: the applications it starts leave no zombies */);
 
 	listen_on("com.apple.runningboard", q);
 	listen_on("com.apple.runningboard.resource_notify", q);
