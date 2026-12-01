@@ -4,7 +4,7 @@
 # WORK is the work directory of dyld/tools/sdk/build-dyld.sh (its header tree dyld-sdk, xnu, libdispatch, migcom); more open sources are cloned into it.
 set -e
 H="$(cd "$(dirname "$0")" && pwd)"; O="$(mkdir -p "${1:-$H/out}" && cd "${1:-$H/out}" && pwd)"; W="${2:-/root/oss}"
-IOKIT="${IOKIT:-$H/../../../IOKit}"; U="$IOKIT/upstream"; SRC="$U/DiskArbitration/diskarbitrationd"
+IOKIT="${IOKIT:-$H/../../../IOKit}"; U="$IOKIT/upstream"; SYSCONF="${SYSCONF:-$IOKIT/../SystemConfiguration}"; SRC="$U/DiskArbitration/diskarbitrationd"
 CLANG="${CLANG:-/usr/local/llvm21/bin/clang}"; RES="${RES:-/usr/local/llvm21/lib/clang/21}"; LD64="${LD64:-/usr/local/llvm21/bin/ld64.lld}"
 MIG="$W/build/mig/migcom"; SDK="$W/dyld-sdk/usr/include"
 for f in "$SRC/DAMain.c" "$MIG" "$SDK/mach/mach.h"; do [ -e "$f" ] || { echo "missing: $f" >&2; exit 1; }; done
@@ -17,7 +17,7 @@ for d in pwr_mgt kext hid; do mkdir -p "$F/IOKit/$d"; cp "$U/IOKitUser/$d.subpro
 cp "$W"/IOStorageFamily/*.h "$F/IOKit/storage/"
 cp "$U"/DiskArbitration/DiskArbitration/*.h "$F/DiskArbitration/"
 sed -i "" "s/^#define DA_FSKIT/#undef DA_FSKIT/" "$F/DiskArbitration/DiskArbitrationPrivate.h"	# FSKit is closed and absent: the daemon keeps its own paths without it
-cp "$IOKIT"/../SystemConfiguration/upstream/configd/SystemConfiguration.fproj/*.h "$F/SystemConfiguration/"
+cp "$SYSCONF"/upstream/configd/SystemConfiguration.fproj/*.h "$F/SystemConfiguration/"
 cp "$W"/libdispatch/private/*.h "$F/dispatch/"; cp "$W"/xnu/libkern/os/*.h "$F/os/"; cp "$W"/libplatform/private/os/*.h "$F/os/" 2>/dev/null || true; cp "$W"/libdispatch/os/*.h "$F/os/"; cp -R "$H/compat/os/." "$F/os/"
 cp -Rn "$W"/xnu/libsyscall/mach/mach/. "$F/mach/" 2>/dev/null || true; cp "$W"/xnu/osfmk/device/*.h "$F/device/"
 cp "$W"/launchd/liblaunch/bootstrap.h "$F/servers/"; cp "$W"/Libnotify/notify.h "$W"/Libnotify/notify_keys.h "$W"/xnu/libsyscall/wrappers/libproc/libproc.h "$F/"
