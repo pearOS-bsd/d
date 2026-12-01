@@ -46,7 +46,9 @@ main(int argc, char **argv)
 			mach_msg(cm, 1, 0x34, 0, 0, 0, 0);
 			continue;
 		}
-		if (buf[5] >= 20000 && buf[5] < 20100) {	/* the other routines of configd: an error status (kSCStatusNoKey 1003 in the return code position) */
+		/* macOS 26 numbers the routines unlike the open config.defs; seen from diskarbitrationd: 20021 (size 0x34, one port: SCDynamicStoreSetDispatchQueue) and 20025 (size 0x4c, two data blocks:
+		 * SCDynamicStoreSetNotificationKeys).  Both succeed: the daemon exits when it cannot watch the console user; a store without keys never changes */
+		if (buf[5] >= 20000 && buf[5] < 20100 && buf[5] != 20021 && buf[5] != 20025) {	/* the other routines of configd: an error status (kSCStatusNoKey 1003 in the return code position) */
 			u32 em[10];
 
 			for (i = 0; i < 10; i++) em[i] = 0;

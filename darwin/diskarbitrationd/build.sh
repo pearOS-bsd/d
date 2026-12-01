@@ -29,7 +29,7 @@ cp -R "$H/compat/." "$F/"
 "$CLANG" --target=x86_64-apple-macos12.0 -E -x c -P -D__MIGCOM__ -DKERNEL_USER=1 -DMACH_KERNEL_PRIVATE=0 -nostdinc -isystem "$F" -isystem "$SDK" -I"$W/xnu/osfmk" "$SRC/DAServer.defs" > "$O/DAServer.pp"
 "$MIG" -sheader "$F/DAServerServer.h" -server "$O/DAServerServer.c" -user /dev/null -header /dev/null < "$O/DAServer.pp"
 
-CF="--target=x86_64-apple-macos12.0 -nostdinc -include $F/prelude.h -isystem $F -isystem $SDK -isystem $RES/include -I$SRC -I$U/DiskArbitration/DiskArbitration -D__DISKARBITRATIOND__ -fblocks -fcommon -O1 -fno-stack-protector -Wno-everything"
+CF="--target=x86_64-apple-macos12.0 -nostdinc -include $F/prelude.h -isystem $F -isystem $SDK -isystem $RES/include -I$SRC -I$U/DiskArbitration/DiskArbitration -D__DISKARBITRATIOND__ -DXNU_PLATFORM_MacOSX -fblocks -fcommon -O1 -fno-stack-protector -Wno-everything"
 rm -f "$O"/*.o; bad=0
 for c in "$SRC"/*.c "$O/DAServerServer.c" "$H"/src/*.c; do
 	[ -f "$c" ] || continue
@@ -50,3 +50,9 @@ tbd libobjc /usr/lib/libobjc.A.dylib _objc_msgSend
 for f in CoreFoundation:A Foundation:C IOKit:A SystemConfiguration:A Security:A; do n=${f%:*}; tbd $n "/System/Library/Frameworks/$n.framework/Versions/${f#*:}/$n" _wsbsd_none_$n; done
 "$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -undefined dynamic_lookup -o "$O/diskarbitrationd" "$O"/*.o $LIBS
 echo "built $O/diskarbitrationd"
+
+# dacheck: a client of the Mac's DiskArbitration.framework
+"$CLANG" $(echo "$CF" | sed "s/-D__DISKARBITRATIOND__//") -x c -c "$H/dacheck.c" -o "$O/dacheck.o.check"
+tbd DiskArbitration /System/Library/Frameworks/DiskArbitration.framework/Versions/A/DiskArbitration _wsbsd_none_DiskArbitration
+"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -undefined dynamic_lookup -o "$O/dacheck" "$O/dacheck.o.check" "$O/libSystem.tbd" "$O/CoreFoundation.tbd" "$O/DiskArbitration.tbd"
+echo "built $O/dacheck"
