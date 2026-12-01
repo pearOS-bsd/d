@@ -17,3 +17,9 @@ int DATelemetrySendMountEvent(int status, CFStringRef fsType, DATelemetryFSImple
 int DATelemetrySendEjectEvent(int status, DADiskRef disk, pid_t dissenterPid) { return 0; }
 int DATelemetrySendTerminationEvent(DADiskRef disk) { return 0; }
 int DATelemetrySendUnmountEvent(int status, DADiskRef disk, bool forced, pid_t dissenterPid, bool dissentedViaAPI, uint64_t durationNs) { return 0; }
+
+/* private calls the daemon makes that no library of the machine exports (found with symcheck): without them it jumps to address 0 */
+CFStringRef DSFSKitGetBundleNameWithoutSuffix(CFStringRef filesystemName) { return CFStringCreateCopy(kCFAllocatorDefault, filesystemName); }	/* only FSKit modules have a suffix */
+CFStringRef _FSCopyNameForVolumeFormatAtURL(CFURLRef url) { return NULL; }
+CFStringRef _FSCopyNameForVolumeFormatAtNode(CFStringRef node) { return NULL; }
+errno_t _FSGetMediaEncryptionStatusAtPath(const char *path, bool *encrypted, uint32_t *detail) { *encrypted = false; *detail = 0; return 0; }	/* no volume is encrypted by us */

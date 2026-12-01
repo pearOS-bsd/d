@@ -56,3 +56,9 @@ echo "built $O/diskarbitrationd"
 tbd DiskArbitration /System/Library/Frameworks/DiskArbitration.framework/Versions/A/DiskArbitration _wsbsd_none_DiskArbitration
 "$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -undefined dynamic_lookup -o "$O/dacheck" "$O/dacheck.o.check" "$O/libSystem.tbd" "$O/CoreFoundation.tbd" "$O/DiskArbitration.tbd"
 echo "built $O/dacheck"
+
+# symcheck: which names of the daemon no library on the machine exports
+"$CLANG" $(echo "$CF" | sed "s/-D__DISKARBITRATIOND__//") -x c -c "$H/symcheck.c" -o "$O/symcheck.o.check"
+"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -undefined dynamic_lookup -o "$O/symcheck" "$O/symcheck.o.check" $LIBS
+"${NM:-/usr/local/llvm21/bin/llvm-nm}" -u --format=just-symbols "$O/diskarbitrationd" > "$O/undefined.txt"
+echo "built $O/symcheck ($(grep -c . "$O/undefined.txt") names to check)"
