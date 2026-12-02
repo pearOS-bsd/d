@@ -10,6 +10,7 @@ Found with the real Dock: the first message is id 40202 (0x9d0a), complex, 108 b
 |---|---|---|
 | 0x9d0a (40202) | `CASRegisterClient`: five send rights in the request | complex, two send rights, NDR, two numbers, the offset and count of a byte array (at most 64) and one more number: size 0x50 + the padded count |
 | 0x9d3e (40254) | `CARenderServerGetNeededAlignment` | simple, size 0x28: the return code and the alignment (16) |
+| 0x9d0b (40203) | `CASDeleteClient`: one-way, header only, to the port that the answer to 0x9d0a gave the context (`CA::Context::destroy`, QuartzCore 26.7.2) | none; WindowServer is told (render record 4: pid, context id) and frees the context |
 | 0x9d51 (40273) | `CARenderServerGetMaxRenderableIOSurfaceSize` | simple, size 0x30: the return code and three numbers (16384, 16384, 0) |
 
 After these the Dock stops in an assertion of its own QuartzCore, `(scheduled)` in `commit_transaction` (CAContextInternal.mm, line 3725).  `casid.sh`-style search: the function that sends an id has `movabsq $0xID00000000` in its code.
