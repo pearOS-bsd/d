@@ -12,6 +12,7 @@ extern int mach_port_insert_right(u32 task, u32 name, u32 poly, u32 how);
 extern int mach_port_destroy(u32 task, u32 name);
 extern int mach_port_insert_member(u32 task, u32 name, u32 pset);
 extern u32 mach_task_self_;
+extern int mach_port_names(u32 task, u32 **names, u32 *ncnt, u32 **types, u32 *tcnt);
 extern int mach_vm_map(u32 task, u64 *addr, u64 size, u64 mask, int flags, u32 object, u64 offset, int copy, int cur, int max, int inherit);
 extern int mach_vm_deallocate(u32 task, u64 addr, u64 size);
 extern long write(int fd, const void *buf, unsigned long n);
@@ -258,7 +259,8 @@ send_registered(u32 port)
  * complex, one out-of-line descriptor = an array of u64 fence ids.  id 'cfmr' (0x726d6663), size 0x34: after the descriptor two u32 (a time-stamp pair); the client then sends its deferrals (ids 40004 / 40005).
  * id 'gflr' (0x726c6667), size 0x48: after the descriptor 12 bytes, a u64 at 0x38 and a double at 0x40 (the time); it removes the ids from the pending set of the observer and so ends the fence. */
 static unsigned long long fence_ids[16];
-static unsigned long long fence_names[64];
+#define NFENCE 512				/* the fences kept at a time: a ring, the oldest is given up when a new one comes (it was 64 for good: after 64 fences made in the life of the stub every later fence was untracked: never matched in a commit or an ApplyFenceTransaction, never destroyed, and its port stayed in the stub's port table for ever) */
+static unsigned long long fence_names[NFENCE];
 static unsigned long long pend[16][8], reply_names[8];		/* the names of the fences of every transaction that was applied and whose observer port has not come back with a commit yet (first in, first out) */
 static u32 pendn[16], pendp[16], npend, pendhead;
 
@@ -320,7 +322,17 @@ flush_delayed(void)
 	}
 }
 
-static u32 fences[64], nfence;
+/* the entries of this task's port table (darwinator keeps 1024 per task: when it is full mach_port_allocate fails and every client that waits for a new port waits for ever) */
+static u32 ports_used(void)
+{
+	u32 *nm = 0, *ty = 0, nc = 0, tc = 0;
+
+	if (mach_port_names(mach_task_self_, &nm, &nc, &ty, &tc) != 0) return (0);
+	if (nm) mach_vm_deallocate(mach_task_self_, (u64)(unsigned long)nm, (u64)nc * 4);
+	if (ty) mach_vm_deallocate(mach_task_self_, (u64)(unsigned long)ty, (u64)tc * 4);
+	return (nc);
+}
+static u32 fences[NFENCE], nfence;		/* nfence counts every fence ever made; the fence number n lives in the slot n % NFENCE */
 
 int
 main(void)
@@ -483,8 +495,8 @@ main(void)
 					u32 n;
 					int mine = 0;
 
-					for (n = 0; n < nfence; n++)
-						if (fences[n] == buf[off]) { mine = 1; fences[n] = 0; if (nm < 16) fence_ids[nm++] = fence_names[n]; }
+					for (n = 0; n < NFENCE; n++)
+						if (fences[n] != 0 && fences[n] == buf[off]) { mine = 1; fences[n] = 0; if (nm < 16) fence_ids[nm++] = fence_names[n]; }
 					if (mine) {
 						out("carender-stub: fence completed "); hex(buf[off], 8); out("\n");
 						mach_port_destroy(mach_task_self_, buf[off]);		/* the right is given up: a client that waits for the last sender to go (or for the dead name) goes on */
@@ -516,7 +528,7 @@ main(void)
 
 			if (buf[6] >= 1 && pl != 0) for (q = 0; q < pc && q < buf[17] && nn < 8; q++) {
 				u32 n;
-				for (n = 0; n < nfence; n++) if (fences[n] == pl[q] && fences[n] != 0) { slot[nn++] = fence_names[n]; break; }
+				for (n = 0; n < NFENCE; n++) if (fences[n] == pl[q] && fences[n] != 0) { slot[nn++] = fence_names[n]; break; }
 			}
 			if (slot != reply_names) { pendp[(pendhead + npend) % 16] = 0; pendn[(pendhead + npend++) % 16] = nn; }
 			for (q = 0; q < nn; q++) reply_names[q] = slot[q];
@@ -549,19 +561,29 @@ main(void)
 			}
 		}
 		if (buf[5] == 0x9d10 && buf[2] != 0) {			/* CASCreateFencePort: the answer carries a send right to a new port (a fence: nothing waits on it here) */
-			u32 fp = 0, fm[16];
+			u32 fp = 0, fm[16], slot = nfence % NFENCE;
+			int ka = mach_port_allocate(mach_task_self_, 1, &fp), kb = 0, kc = 0, kr3;
 
-			mach_port_allocate(mach_task_self_, 1, &fp);
-			mach_port_insert_right(mach_task_self_, fp, fp, 20);
-			mach_port_insert_member(mach_task_self_, fp, set);
-			if (nfence < 64) { fence_names[nfence] = 0x1000000000ULL + nfence + 1; fences[nfence++] = fp; }
+			if (ka == 0) { kb = mach_port_insert_right(mach_task_self_, fp, fp, 20); kc = mach_port_insert_member(mach_task_self_, fp, set); }
+			if (ka != 0 || kb != 0) {				/* no port (the table of the stub is full): an answer that carries no port ends the client's wait (CAFenceHandle gets none); a port descriptor that names nothing made the reply fail and the client wait for ever */
+				out("carender-stub: fence port NOT made, allocate "); hex((u32)ka, 8); out(" insert right "); hex((u32)kb, 8); out(" fences made "); hex(nfence, 8); out(" ports "); hex(ports_used(), 8); out("\n");
+				if (ka == 0) mach_port_destroy(mach_task_self_, fp);
+				for (i = 0; i < 16; i++) fm[i] = 0;
+				fm[0] = 0x12; fm[1] = 36; fm[2] = buf[2]; fm[5] = 0x9d10 + 100; fm[6] = 0; fm[7] = 1; fm[8] = (u32)-300;	/* MIG_BAD_ARGUMENTS-like: the reply of a MIG routine that failed */
+				mach_msg(fm, 1, 36, 0, 0, 0, 0);
+				continue;
+			}
+			if (fences[slot] != 0) mach_port_destroy(mach_task_self_, fences[slot]);	/* the ring is full: the oldest fence is given up (a client that waits for it goes on) */
+			fence_names[slot] = 0x1000000000ULL + nfence + 1; fences[slot] = fp; nfence++;
 			for (i = 0; i < 16; i++) fm[i] = 0;
 			fm[0] = 0x80000012; fm[1] = 0x38; fm[2] = buf[2]; fm[5] = 0x9d10 + 100;
 			fm[6] = 1; fm[7] = fp; fm[8] = 0; fm[9] = 0x00130000;
 			fm[10] = 0; fm[11] = 1;						/* NDR */
-			*(unsigned long long *)&fm[12] = fence_names[nfence - 1];	/* __XCreateFencePort (QuartzCore): no return code on success, the u64 name of the fence at 0x30, size 0x38 */
-			mach_msg(fm, 1, 0x38, 0, 0, 0, 0);
-			out("carender-stub: fence port made\n");
+			*(unsigned long long *)&fm[12] = fence_names[slot];	/* __XCreateFencePort (QuartzCore): no return code on success, the u64 name of the fence at 0x30, size 0x38 */
+			kr3 = mach_msg(fm, 1, 0x38, 0, 0, 0, 0);
+			if (kr3 != 0 || kc != 0) { out("carender-stub: fence port made, reply "); hex((u32)kr3, 8); out(" set "); hex((u32)kc, 8); out("\n"); }
+			else if ((nfence & 15) == 0) { out("carender-stub: fence port made, fences "); hex(nfence, 8); out(" ports in the table "); hex(ports_used(), 8); out("\n"); }
+			else out("carender-stub: fence port made\n");
 		}
 		if (buf[5] == 0x9d0a) {
 			static u32 client_id = 1;		/* the two numbers of the answer: the id of the client; the commits of its contexts carry it and SetWindowLayerContext names it (they were always 1: every client looked the same) */
