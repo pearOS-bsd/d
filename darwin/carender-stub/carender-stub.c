@@ -560,6 +560,18 @@ main(void)
 				if (npend > 0) pendp[(pendhead + npend - 1) % 16] = op;
 			}
 		}
+		if (buf[5] == 0x9d09 && (buf[0] & 0x80000000) && buf[6] == 1 && ((buf[9] >> 16) & 0xff) == 0x12) {	/* CASSynchronize (__XSynchronize / _CASSynchronize of QuartzCore 26.7.2, REA): complex, size 0x44, one port descriptor (the client's send-once right, word 7), NDR, five u32 at 0x30: a, b, c = the sequence number of the commit that the client waits for, d, e.
+			 * CA::Context::synchronize (the client: CABackingStoreSynchronize before every redraw of a layer's backing store) waits for the answer on that port, id 'sync' (0x73796e63), size 0x24, three u32 (CA::Render::send_synchronize_reply: b, the last applied sequence number,
+			 * the last painted one); wait_for_synchronize gives up after 1000 ms and the caller tries again nine times: with no answer every redraw of a control that is being tracked (an NSSlider's knob during a drag, a pressed segmented control) stopped the main thread for about ten seconds.
+			 * Everything a client commits is applied at once here, so the answer is immediate: c in both places (the client succeeds when the third value is not below c). */
+			u32 sm[9], ks, i2;
+
+			for (i2 = 0; i2 < 9; i2++) sm[i2] = 0;
+			sm[0] = 0x12; sm[1] = 0x24; sm[2] = buf[7]; sm[5] = 0x73796e63; sm[6] = buf[13]; sm[7] = buf[14]; sm[8] = buf[14];
+			ks = (u32)mach_msg(sm, 1, 0x24, 0, 0, 0, 0);
+			{ static u32 nsync; nsync++; if (ks != 0 || nsync <= 3) { out("carender-stub: synchronize answered, seq "); hex(buf[14], 8); out(" kr "); hex(ks, 8); out("\n"); } }
+			continue;
+		}
 		if (buf[5] == 0x9d10 && buf[2] != 0) {			/* CASCreateFencePort: the answer carries a send right to a new port (a fence: nothing waits on it here) */
 			u32 fp = 0, fm[16], slot = nfence % NFENCE;
 			int ka = mach_port_allocate(mach_task_self_, 1, &fp), kb = 0, kc = 0, kr3;
