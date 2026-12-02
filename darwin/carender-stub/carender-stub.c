@@ -68,6 +68,10 @@ static u32 nwatch;
 static u32 qdebug;
 static struct { u32 pid, port; } clients[64];	/* the client port of each registered client (the second port of CASRegisterClient: CA::Context::client_port), by the pid of the audit trailer */
 static u32 nclients;
+/* the port that each registered client (each CAContext) commits to, and its context id: CASDeleteClient (0x9d0b, what CA::Context::destroy sends, QuartzCore of macOS 26.7.2) arrives on that port and names nothing else */
+#define NCTX 1024
+static struct { u32 port, id; } ctxs[NCTX];
+static u32 nctx_ring;
 static void keep_recent(u32 msg, u32 desc, u64 ad, u64 sz)
 {
 	u32 i = nrecent % 64;
@@ -597,6 +601,21 @@ main(void)
 			else if ((nfence & 15) == 0) { out("carender-stub: fence port made, fences "); hex(nfence, 8); out(" ports in the table "); hex(ports_used(), 8); out("\n"); }
 			else out("carender-stub: fence port made\n");
 		}
+		if (buf[5] == 0x9d0b) {			/* CASDeleteClient: the client released its CAContext.  The render server deletes the context; WindowServer is told (record 4: pid, context id) and frees its layers, images and window; the port of the context is given up */
+			u32 q, tr = (buf[1] + 3) / 4;
+
+			for (q = 0; q < NCTX; q++)
+				if (ctxs[q].port != 0 && ctxs[q].port == buf[3]) {
+					u32 rec[2];
+
+					rec[0] = tr + 10 < sizeof(buf) / 4 ? buf[tr + 10] : 0; rec[1] = ctxs[q].id;
+					ca_send(4, rec, 8, 0, 0);
+					out("carender-stub: client "); hex(rec[1], 8); out(" deleted by pid "); hex(rec[0], 8); out("\n");
+					mach_port_destroy(mach_task_self_, ctxs[q].port);
+					ctxs[q].port = 0; ctxs[q].id = 0;
+					break;
+				}
+		}
 		if (buf[5] == 0x9d0a) {
 			static u32 client_id = 1;		/* the two numbers of the answer: the id of the client; the commits of its contexts carry it and SetWindowLayerContext names it (they were always 1: every client looked the same) */
 
@@ -607,6 +626,7 @@ main(void)
 				mach_port_allocate(mach_task_self_, 1, &cp);
 				mach_port_insert_right(mach_task_self_, cp, cp, 20);
 				mach_port_insert_member(mach_task_self_, cp, set);	/* the commands of this client (40004 / 40005 ...) arrive on its own port */
+				{ u32 q, at = NCTX; for (q = 0; q < NCTX; q++) if (ctxs[q].port == 0) { at = q; break; } if (at == NCTX) { at = nctx_ring++ % NCTX; mach_port_destroy(mach_task_self_, ctxs[at].port); } ctxs[at].port = cp; ctxs[at].id = client_id; }
 				answer_register(buf, p1, cp, client_id, client_id, 0);
 			}
 			if (buf[0] & 0x80000000) { send_registered(buf[7]); send_registered(buf[10]); }
