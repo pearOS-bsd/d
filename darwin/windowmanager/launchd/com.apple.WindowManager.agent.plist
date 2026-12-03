@@ -16,6 +16,8 @@
 		<key>com.apple.windowmanager.external</key>
 		<true/>
 	</dict>
+	<key>RunAtLoad</key>
+	<true/>
 	<key>UserName</key>
 	<string>@USER@</string>
 </dict>

@@ -15,6 +15,7 @@
 #include "../common/csent.h"
 
 static int logging;
+extern void wm_showdesktop_start(void);		/* showdesktop.c: click on the desktop reveals it */
 static void L(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void L(const char *fmt, ...)
 {
@@ -237,6 +238,7 @@ int main(int argc, char **argv)
 		l.delegate = d;
 		[l resume];
 		L("serving %s", name);
+		if (!getenv("WM_NO_SHOWDESKTOP")) wm_showdesktop_start();
 		[[NSRunLoop currentRunLoop] run];
 	}
 	return 0;

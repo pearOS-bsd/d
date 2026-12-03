@@ -181,9 +181,14 @@ static void scan_queues(void)
 
 /* the shared memory of a commit (CA::Shmem: the pixels of an Image) arrives as a memory-entry port: map it, and send the bytes like out-of-line data.  The size of an entry is not asked of anybody (the
  * render server knows it from the object that names the memory): the biggest size that mach_vm_map accepts is the size of the entry, found by doubling and halving. */
+static int map_kr;	/* the result of the first mapping attempt of the last map_entry (a failure is logged by the caller) */
 static int map_entry(u32 port, u64 *addr, u64 *size)
 {
 	u64 lo = 0, hi = 4096, a = 0;
+
+	map_kr = mach_vm_map(mach_task_self_, &a, 4096, 0, 1, port, 0, 0, 3, 3, 1);
+	if (map_kr == 0) mach_vm_deallocate(mach_task_self_, a, 4096);
+	a = 0;
 
 	while (hi <= (64ul << 20) && mach_vm_map(mach_task_self_, &a, hi, 0, 1, port, 0, 0, 3, 3, 1) == 0) { mach_vm_deallocate(mach_task_self_, a, hi); lo = hi; hi *= 2; a = 0; }
 	if (lo == 0) return -1;
@@ -408,6 +413,12 @@ main(void)
 							u64 ad = 0, sz = 0;
 
 							int mr = map_entry(*(u32 *)dsc, &ad, &sz);
+
+							if (mr != 0) {	/* a port that is no memory entry is normal (a client port); a memory entry that cannot be mapped is not: log the first ones */
+								static u32 nfail;
+
+								if (nfail++ < 200) { out("carender-stub: map failed: msg "); hex(nmsg, 4); out(" desc "); hex(k, 4); out(" name "); hex(*(u32 *)dsc, 8); out(" kr "); hex((u32)map_kr, 8); out(" disp "); hex(dsc[10], 2); out("\n"); }
+							}
 
 							if (trace) { out("carender-stub: port descriptor "); hex(k, 4); out(" name "); hex(*(u32 *)dsc, 8); out(mr == 0 ? " mapped, size " : " is not a memory entry "); hex((u32)sz, 8); out("\n"); }
 							if (mr == 0) {
