@@ -421,6 +421,8 @@ main(void)
 								}
 								ca_send(2, hd, 8, (void *)ad, (u32)sz);
 								keep_recent(nmsg, k, ad, sz);	/* kept mapped for a while: WindowServer may name it as an image queue */
+								mach_port_destroy(mach_task_self_, *(u32 *)dsc);	/* the memory entry's name is not needed once it is mapped: ~110 of them came with every opening of a Finder menu and were never given back, and
+													 * after about five openings the next entries could not be mapped (the window server got 10 of 59 images of a commit: rows without their text) */
 							}
 						}
 						off += 12;
