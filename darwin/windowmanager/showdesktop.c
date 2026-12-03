@@ -99,6 +99,7 @@ static int click_enabled(void)
 }
 
 /* the windows that go away: on screen, level 0..8, not the size of the screen */
+static int verbose;
 static int collect(Mv *out, int max, uint32_t *front)
 {
 	uint32_t ids[MAXWIN]; int n = 0, c = f_cid(), k = 0; Rc s = screen();
@@ -106,14 +107,14 @@ static int collect(Mv *out, int max, uint32_t *front)
 	if (front) *front = 0;
 	for (int i = 0; i < n && k < max; i++) {
 		int lv = 0; Rc b;
-		if (f_level(c, ids[i], &lv) != 0 || lv < 0 || lv > 8) { L("  skip %u: level %d", ids[i], lv); continue; }
-		if (f_bounds(c, ids[i], &b) != 0 || b.w < 80 || b.h < 80) { L("  skip %u: size %gx%g", ids[i], b.w, b.h); continue; }			/* the bar-like and tiny windows of the system (menu bar pieces, Dock helpers) stay */
+		if (f_level(c, ids[i], &lv) != 0 || lv < 0 || lv > 8) { if (verbose) L("  skip %u: level %d", ids[i], lv); continue; }
+		if (f_bounds(c, ids[i], &b) != 0 || b.w < 80 || b.h < 80) { if (verbose) L("  skip %u: size %gx%g", ids[i], b.w, b.h); continue; }			/* the bar-like and tiny windows of the system (menu bar pieces, Dock helpers) stay */
 		if (b.w >= s.w && b.h >= s.h) continue;
 		int ow = -1; float al = 1;
 		/* an AppKit window shows as two windows of the window server with the same bounds: the application's own (alpha 0) and one owned by the window server (owner 0) that carries the picture; both move */
 		if (f_owner) f_owner(c, ids[i], &ow);
 		if (f_alpha) f_alpha(c, ids[i], &al);
-		L("  window %u owner %d level %d alpha %g at %g,%g %gx%g", ids[i], ow, lv, (double)al, b.x, b.y, b.w, b.h);
+		if (verbose) L("  window %u owner %d level %d alpha %g at %g,%g %gx%g", ids[i], ow, lv, (double)al, b.x, b.y, b.w, b.h);
 		if (front && !*front) *front = ids[i];
 		out[k].wid = ids[i]; out[k].from = (Pt){ b.x, b.y }; out[k].to = out[k].from;
 		/* the nearest side edge of the screen (windows slide left or right, as on the Mac: the menu bar and the Dock keep the top and the bottom) */
@@ -126,14 +127,26 @@ static int collect(Mv *out, int max, uint32_t *front)
 
 static double ease(double t) { double u = 1 - t; return 1 - u * u * u; }		/* ease out */
 
+/* Moving a window also moves the windows that hang on it (WindowServer ordering parent / child groups: the pictures, shadows and glass of an AppKit window), so a plain "set every origin" lands the children
+ * a delta too far.  First every window gets its position; then each one that is not where it should be is put there again (a child, not a parent: the parents already stand where they belong). */
+static void place(int forward, double t)
+{
+	int c = f_cid(); Pt want[MAXWIN];
+	for (int m = 0; m < nhid; m++) {
+		Pt a = forward ? hid[m].from : hid[m].to, b = forward ? hid[m].to : hid[m].from;
+		want[m] = (Pt){ (double)(int)(a.x + (b.x - a.x) * t), (double)(int)(a.y + (b.y - a.y) * t) };
+		f_move(c, hid[m].wid, &want[m]);
+	}
+	for (int m = 0; m < nhid; m++) {
+		Rc b; if (f_bounds(c, hid[m].wid, &b) != 0) continue;
+		if ((int)b.x != (int)want[m].x || (int)b.y != (int)want[m].y) f_move(c, hid[m].wid, &want[m]);
+	}
+}
+
 static void step(int gen, int i, int forward)
 {
 	if (gen != anim_gen) return;
-	double t = ease((double)i / STEPS); int c = f_cid();
-	for (int m = 0; m < nhid; m++) {
-		Pt a = forward ? hid[m].from : hid[m].to, b = forward ? hid[m].to : hid[m].from;
-		Pt p = { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t }; f_move(c, hid[m].wid, &p);
-	}
+	place(forward, ease((double)i / STEPS));
 	if (i < STEPS) dispatch_after(dispatch_time(NOW, MS(STEP_MS)), &_dispatch_main_q, ^{ step(gen, i + 1, forward); });
 }
 
@@ -142,7 +155,7 @@ static void reveal_off(const char *why);
 
 static void reveal_on(void)
 {
-	nhid = collect(hid, MAXWIN, &front_at_hide);
+	verbose = 1; nhid = collect(hid, MAXWIN, &front_at_hide); verbose = 0;
 	if (nhid == 0) { L("no window to hide"); return; }
 	hidden = 1; anim_gen++; hide_tick = 0;
 	L("hide %d windows (front %u)", nhid, front_at_hide);
