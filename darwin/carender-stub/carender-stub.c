@@ -401,6 +401,7 @@ main(void)
 						of = trace ? open(nm, 0x601, 0644) : -1;
 						if (of >= 0) { write(of, (void *)ad, sz); close(of); }
 						{ u32 hd[2]; hd[0] = nmsg; hd[1] = k; ca_send(2, hd, 8, (void *)ad, sz); }
+						mach_vm_deallocate(mach_task_self_, (u64)ad, ((u64)sz + 4095) & ~4095ull);	/* the out-of-line memory of the message is the stub's own copy: given back once it is sent (every commit of a menu left 100 kB mapped, the address space and the mapping table filled) */
 						off += 16;
 					} else {
 						if (dsc[11] == 0 && *(u32 *)dsc != 0 && (buf[5] != 0x9c42 || dsc[10] != 0x12)) {	/* a port: a memory entry (the shared memory of an Image)? */
