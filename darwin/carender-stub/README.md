@@ -12,6 +12,7 @@ Found with the real Dock: the first message is id 40202 (0x9d0a), complex, 108 b
 | 0x9d3e (40254) | `CARenderServerGetNeededAlignment` | simple, size 0x28: the return code and the alignment (16) |
 | 0x9d0b (40203) | `CASDeleteClient`: one-way, header only, to the port that the answer to 0x9d0a gave the context (`CA::Context::destroy`, QuartzCore 26.7.2) | none; WindowServer is told (render record 4: pid, context id) and frees the context |
 | 0x9d51 (40273) | `CARenderServerGetMaxRenderableIOSurfaceSize` | simple, size 0x30: the return code and three numbers (16384, 16384, 0) |
+| 0x9d13 (40211) | `CASCreateSlot` (`-[CAContext createSlot]` to the port of the context; `__XCreateSlot` + `CA::Render::Context::new_slot`, QuartzCore 26.7.2) | simple 0x9d77, size 0x28: the return code and the slot (a random non-zero 32-bit number not used before); an unknown context port: size 0x24, code 0x38.  HIServices' drag builds the drag image's dictionary with a slot: without the answer the application's main thread waited for ever and the drag never moved or ended (docs/development/DRAG-AND-DROP.md) |
 
 After these the Dock stops in an assertion of its own QuartzCore, `(scheduled)` in `commit_transaction` (CAContextInternal.mm, line 3725).  `casid.sh`-style search: the function that sends an id has `movabsq $0xID00000000` in its code.
 

@@ -576,6 +576,29 @@ main(void)
 			{ static u32 nsync; nsync++; if (ks != 0 || nsync <= 3) { out("carender-stub: synchronize answered, seq "); hex(buf[14], 8); out(" kr "); hex(ks, 8); out("\n"); } }
 			continue;
 		}
+		if (buf[5] == 0x9d13 && buf[2] != 0) {			/* CASCreateSlot (-[CAContext createSlot] sends it to the port of the context and waits; __XCreateSlot of QuartzCore 26.7.2, REA): header only (the audit trailer is checked, at least 0x20),
+								 * answer 0x9d77, simple, size 0x28: return code at 0x20, the slot at 0x24.  CA::Render::Context::new_slot picks a random 32-bit number that is not 0 and not in the process-wide slot table and
+								 * records it in the context; an unknown context port gives size 0x24 and the code 0x38; a slot of 0 would give the code 5.  HIServices' drag builds the dictionary of the drag image
+								 * with a slot (BuildIPCPackage > CDImageComponent dictionaryRepresentationInCAContext:): with no answer the Finder's main thread waited here for ever and the drag never moved or ended */
+			static u32 slot_tab[4096], slot_n, slot_seed;
+			u32 q, known = 0, slot = 0, sp[10];
+
+			for (q = 0; q < NCTX; q++) if (ctxs[q].port != 0 && ctxs[q].port == buf[3]) known = 1;
+			for (i = 0; i < 10; i++) sp[i] = 0;
+			sp[0] = 0x12; sp[2] = buf[2]; sp[5] = 0x9d13 + 100;
+			if (!known) { sp[1] = 0x24; sp[8] = 0x38; }
+			else {
+				if (slot_seed == 0) slot_seed = (u32)time(0) * 2654435761u | 1;
+				do {
+					slot_seed ^= slot_seed << 13; slot_seed ^= slot_seed >> 17; slot_seed ^= slot_seed << 5; slot = slot_seed;
+					for (q = 0; q < slot_n && q < 4096; q++) if (slot_tab[q] == slot) { slot = 0; break; }
+				} while (slot == 0);
+				slot_tab[slot_n++ % 4096] = slot;			/* the oldest slots are forgotten in a ring (nothing frees them here) */
+				sp[1] = 0x28; sp[9] = slot;
+			}
+			mach_msg(sp, 1, sp[1], 0, 0, 0, 0);
+			out("carender-stub: created slot "); hex(slot, 8); out(known ? "\n" : " (unknown context)\n");
+		}
 		if (buf[5] == 0x9d10 && buf[2] != 0) {			/* CASCreateFencePort: the answer carries a send right to a new port (a fence: nothing waits on it here) */
 			u32 fp = 0, fm[16], slot = nfence % NFENCE;
 			int ka = mach_port_allocate(mach_task_self_, 1, &fp), kb = 0, kc = 0, kr3;
