@@ -46,6 +46,8 @@ static int (*f_onscreen)(int cid, int owner, int max, uint32_t *list, int *count
 static int (*f_bounds)(int cid, uint32_t wid, Rc *r);
 static int (*f_level)(int cid, uint32_t wid, int *level);
 static int (*f_move)(int cid, uint32_t wid, const Pt *p);
+static int (*f_owner)(int cid, uint32_t wid, int *owner);
+static int (*f_alpha)(int cid, uint32_t wid, float *alpha);
 static Rc (*f_dbounds)(uint32_t);
 static uint32_t (*f_mainid)(void);
 static int (*f_boolpref)(void *key, void *app, unsigned char *valid);
@@ -69,6 +71,7 @@ static int init_sky(void)
 	void (*ini)(void) = dlsym(RTLD_DEFAULT, "CGSInitialize"); if (ini) ini();
 	f_cid = dlsym(RTLD_DEFAULT, "SLSMainConnectionID"); f_onscreen = dlsym(RTLD_DEFAULT, "SLSGetOnScreenWindowList");
 	f_bounds = dlsym(RTLD_DEFAULT, "SLSGetWindowBounds"); f_level = dlsym(RTLD_DEFAULT, "SLSGetWindowLevel"); f_move = dlsym(RTLD_DEFAULT, "SLSMoveWindow");
+	f_owner = dlsym(RTLD_DEFAULT, "SLSGetWindowOwner"); f_alpha = dlsym(RTLD_DEFAULT, "SLSGetWindowAlpha");
 	f_dbounds = dlsym(RTLD_DEFAULT, "CGDisplayBounds"); f_mainid = dlsym(RTLD_DEFAULT, "CGMainDisplayID");
 	f_boolpref = dlsym(RTLD_DEFAULT, "CFPreferencesGetAppBooleanValue"); f_cfstr = dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
 	ok = f_cid && f_onscreen && f_bounds && f_level && f_move;
@@ -101,9 +104,13 @@ static int collect(Mv *out, int max, uint32_t *front)
 	if (front) *front = 0;
 	for (int i = 0; i < n && k < max; i++) {
 		int lv = 0; Rc b;
-		if (f_level(c, ids[i], &lv) != 0 || lv < 0 || lv > 8) continue;
-		if (f_bounds(c, ids[i], &b) != 0 || b.w < 2 || b.h < 2) continue;
+		if (f_level(c, ids[i], &lv) != 0 || lv < 0 || lv > 8) { L("  skip %u: level %d", ids[i], lv); continue; }
+		if (f_bounds(c, ids[i], &b) != 0 || b.w < 48 || b.h < 48) { L("  skip %u: size %gx%g", ids[i], b.w, b.h); continue; }			/* the bar-like and tiny windows of the system (menu bar pieces, Dock helpers) stay */
 		if (b.w >= s.w && b.h >= s.h) continue;
+		int ow = -1; float al = 1;
+		if (f_owner && f_owner(c, ids[i], &ow) == 0 && ow == 0) { L("  skip %u: owner 0", ids[i]); continue; }			/* owned by the window server itself: the proxies of other windows */
+		if (f_alpha && f_alpha(c, ids[i], &al) == 0 && al < 0.01f) { L("  skip %u: alpha %g", ids[i], (double)al); continue; }			/* invisible */
+		L("  window %u owner %d level %d alpha %g at %g,%g %gx%g", ids[i], ow, lv, (double)al, b.x, b.y, b.w, b.h);
 		if (front && !*front) *front = ids[i];
 		out[k].wid = ids[i]; out[k].from = (Pt){ b.x, b.y }; out[k].to = out[k].from;
 		/* the nearest edge of the screen: horizontal when the window's centre is further (relative) from the middle sideways than up or down */
@@ -171,11 +178,17 @@ static void on_click(void)
 	if (hidden) reveal_off("second click"); else reveal_on();
 }
 
+static void register_click(int tries)
+{
+	static int token;
+	uint32_t rc = notify_register_dispatch(WM_DESKTOP_CLICK, &token, &_dispatch_main_q, ^(int t) { (void)t; on_click(); });
+	L("showdesktop: %s registered (%u)", WM_DESKTOP_CLICK, rc);
+	if (rc != 0 && tries > 0) dispatch_after(dispatch_time(NOW, MS(2000)), &_dispatch_main_q, ^{ register_click(tries - 1); });		/* notifyd not there yet (it starts with the session) */
+}
+
 /* called by the program at start (main queue) */
 void wm_showdesktop_start(void)
 {
-	static int token;
 	logging = getenv("WM_LOG") != 0;
-	uint32_t rc = notify_register_dispatch(WM_DESKTOP_CLICK, &token, &_dispatch_main_q, ^(int t) { (void)t; on_click(); });
-	L("showdesktop: %s registered (%u)", WM_DESKTOP_CLICK, rc);
+	register_click(60);
 }
