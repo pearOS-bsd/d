@@ -414,7 +414,7 @@ main(void)
 
 							int mr = map_entry(*(u32 *)dsc, &ad, &sz);
 
-							if (mr != 0) {	/* a port that is no memory entry is normal (a client port); a memory entry that cannot be mapped is not: log the first ones */
+							if (mr != 0 && (map_kr != 4 || *(u32 *)dsc == 0xffffffffu)) {	/* a port that is no memory entry (kr 4: a client port, a fence) is normal; a dead name (darwinator's table of names was full) or any other failure is not: log the first ones */
 								static u32 nfail;
 
 								if (nfail++ < 200) { out("carender-stub: map failed: msg "); hex(nmsg, 4); out(" desc "); hex(k, 4); out(" name "); hex(*(u32 *)dsc, 8); out(" kr "); hex((u32)map_kr, 8); out(" disp "); hex(dsc[10], 2); out("\n"); }
