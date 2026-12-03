@@ -52,6 +52,7 @@ static Rc (*f_dbounds)(uint32_t);
 static uint32_t (*f_mainid)(void);
 static int (*f_boolpref)(void *key, void *app, unsigned char *valid);
 static void *(*f_cfstr)(void *alloc, const char *s, uint32_t enc);
+static int (*f_sync)(void *app);
 
 static int logging;
 static void L(const char *fmt, ...) { if (!logging) return; va_list a; va_start(a, fmt); dprintf(2, "WindowManager: "); vdprintf(2, fmt, a); dprintf(2, "\n"); va_end(a); }
@@ -73,7 +74,7 @@ static int init_sky(void)
 	f_bounds = dlsym(RTLD_DEFAULT, "SLSGetWindowBounds"); f_level = dlsym(RTLD_DEFAULT, "SLSGetWindowLevel"); f_move = dlsym(RTLD_DEFAULT, "SLSMoveWindow");
 	f_owner = dlsym(RTLD_DEFAULT, "SLSGetWindowOwner"); f_alpha = dlsym(RTLD_DEFAULT, "SLSGetWindowAlpha");
 	f_dbounds = dlsym(RTLD_DEFAULT, "CGDisplayBounds"); f_mainid = dlsym(RTLD_DEFAULT, "CGMainDisplayID");
-	f_boolpref = dlsym(RTLD_DEFAULT, "CFPreferencesGetAppBooleanValue"); f_cfstr = dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
+	f_boolpref = dlsym(RTLD_DEFAULT, "CFPreferencesGetAppBooleanValue"); f_cfstr = dlsym(RTLD_DEFAULT, "CFStringCreateWithCString"); f_sync = dlsym(RTLD_DEFAULT, "CFPreferencesAppSynchronize");
 	ok = f_cid && f_onscreen && f_bounds && f_level && f_move;
 	L("skylight: cid %d onscreen %p bounds %p level %p move %p display %p pref %p", f_cid ? f_cid() : -1, f_onscreen, f_bounds, f_level, f_move, f_dbounds, f_boolpref);
 	return ok;
@@ -92,6 +93,7 @@ static int click_enabled(void)
 	if (!f_boolpref || !f_cfstr) return 1;
 	unsigned char valid = 0;
 	void *key = f_cfstr(0, "EnableStandardClickToShowDesktop", 0x08000100), *app = f_cfstr(0, "com.apple.WindowManager", 0x08000100);
+	if (f_sync) f_sync(app);			/* the Finder / System Settings write it in another process: read it again */
 	int v = f_boolpref(key, app, &valid);
 	return valid ? v != 0 : 1;
 }
@@ -105,19 +107,18 @@ static int collect(Mv *out, int max, uint32_t *front)
 	for (int i = 0; i < n && k < max; i++) {
 		int lv = 0; Rc b;
 		if (f_level(c, ids[i], &lv) != 0 || lv < 0 || lv > 8) { L("  skip %u: level %d", ids[i], lv); continue; }
-		if (f_bounds(c, ids[i], &b) != 0 || b.w < 48 || b.h < 48) { L("  skip %u: size %gx%g", ids[i], b.w, b.h); continue; }			/* the bar-like and tiny windows of the system (menu bar pieces, Dock helpers) stay */
+		if (f_bounds(c, ids[i], &b) != 0 || b.w < 80 || b.h < 80) { L("  skip %u: size %gx%g", ids[i], b.w, b.h); continue; }			/* the bar-like and tiny windows of the system (menu bar pieces, Dock helpers) stay */
 		if (b.w >= s.w && b.h >= s.h) continue;
 		int ow = -1; float al = 1;
-		if (f_owner && f_owner(c, ids[i], &ow) == 0 && ow == 0) { L("  skip %u: owner 0", ids[i]); continue; }			/* owned by the window server itself: the proxies of other windows */
-		if (f_alpha && f_alpha(c, ids[i], &al) == 0 && al < 0.01f) { L("  skip %u: alpha %g", ids[i], (double)al); continue; }			/* invisible */
+		/* an AppKit window shows as two windows of the window server with the same bounds: the application's own (alpha 0) and one owned by the window server (owner 0) that carries the picture; both move */
+		if (f_owner) f_owner(c, ids[i], &ow);
+		if (f_alpha) f_alpha(c, ids[i], &al);
 		L("  window %u owner %d level %d alpha %g at %g,%g %gx%g", ids[i], ow, lv, (double)al, b.x, b.y, b.w, b.h);
 		if (front && !*front) *front = ids[i];
 		out[k].wid = ids[i]; out[k].from = (Pt){ b.x, b.y }; out[k].to = out[k].from;
-		/* the nearest edge of the screen: horizontal when the window's centre is further (relative) from the middle sideways than up or down */
-		double cx = b.x + b.w / 2 - (s.x + s.w / 2), cy = b.y + b.h / 2 - (s.y + s.h / 2);
-		double rx = cx < 0 ? -cx / s.w : cx / s.w, ry = cy < 0 ? -cy / s.h : cy / s.h;
-		if (rx >= ry) out[k].to.x = cx < 0 ? s.x - b.w + SLIVER : s.x + s.w - SLIVER;
-		else out[k].to.y = cy < 0 ? s.y - b.h + SLIVER : s.y + s.h - SLIVER;
+		/* the nearest side edge of the screen (windows slide left or right, as on the Mac: the menu bar and the Dock keep the top and the bottom) */
+		double cx = b.x + b.w / 2 - (s.x + s.w / 2);
+		out[k].to.x = cx < 0 ? s.x - b.w + SLIVER : s.x + s.w - SLIVER;
 		k++;
 	}
 	return k;
