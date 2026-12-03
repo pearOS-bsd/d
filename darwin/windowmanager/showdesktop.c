@@ -39,7 +39,7 @@ extern char *getenv(const char *);
 
 typedef struct { double x, y; } Pt;
 typedef struct { double x, y, w, h; } Rc;
-typedef struct { uint32_t wid; Pt from, to; } Mv;
+typedef struct { uint32_t wid; Pt from, to; int follower; } Mv;		/* follower: it moves with another window of the list (WindowServer ordering group), never moved on its own */
 
 static int (*f_cid)(void);
 static int (*f_onscreen)(int cid, int owner, int max, uint32_t *list, int *count);
@@ -116,7 +116,7 @@ static int collect(Mv *out, int max, uint32_t *front)
 		if (f_alpha) f_alpha(c, ids[i], &al);
 		if (verbose) L("  window %u owner %d level %d alpha %g at %g,%g %gx%g", ids[i], ow, lv, (double)al, b.x, b.y, b.w, b.h);
 		if (front && !*front) *front = ids[i];
-		out[k].wid = ids[i]; out[k].from = (Pt){ b.x, b.y }; out[k].to = out[k].from;
+		out[k].wid = ids[i]; out[k].from = (Pt){ b.x, b.y }; out[k].to = out[k].from; out[k].follower = 0;
 		/* the nearest side edge of the screen (windows slide left or right, as on the Mac: the menu bar and the Dock keep the top and the bottom) */
 		double cx = b.x + b.w / 2 - (s.x + s.w / 2);
 		out[k].to.x = cx < 0 ? s.x - b.w + SLIVER : s.x + s.w - SLIVER;
@@ -127,26 +127,28 @@ static int collect(Mv *out, int max, uint32_t *front)
 
 static double ease(double t) { double u = 1 - t; return 1 - u * u * u; }		/* ease out */
 
-/* Moving a window also moves the windows that hang on it (WindowServer ordering parent / child groups: the pictures, shadows and glass of an AppKit window), so a plain "set every origin" lands the children
- * a delta too far.  First every window gets its position; then each one that is not where it should be is put there again (a child, not a parent: the parents already stand where they belong). */
-static void place(int forward, double t)
+/* Moving a window also moves the windows that hang on it (WindowServer ordering parent / child groups: the picture, shadow and glass windows of an AppKit window).  Those must not be moved on their own: the
+ * first frame finds them (a window of the list that moved with the one just moved is a follower), and only the others are moved from then on. */
+static void place(int forward, double t, int detect)
 {
-	int c = f_cid(); Pt want[MAXWIN];
+	int c = f_cid(); Rc before[MAXWIN];
 	for (int m = 0; m < nhid; m++) {
+		if (detect) for (int k = 0; k < nhid; k++) if (f_bounds(c, hid[k].wid, &before[k]) != 0) before[k].x = before[k].y = -1e9;
+		if (hid[m].follower) continue;
 		Pt a = forward ? hid[m].from : hid[m].to, b = forward ? hid[m].to : hid[m].from;
-		want[m] = (Pt){ (double)(int)(a.x + (b.x - a.x) * t), (double)(int)(a.y + (b.y - a.y) * t) };
-		f_move(c, hid[m].wid, &want[m]);
-	}
-	for (int m = 0; m < nhid; m++) {
-		Rc b; if (f_bounds(c, hid[m].wid, &b) != 0) continue;
-		if ((int)b.x != (int)want[m].x || (int)b.y != (int)want[m].y) f_move(c, hid[m].wid, &want[m]);
+		Pt p = { (double)(int)(a.x + (b.x - a.x) * t), (double)(int)(a.y + (b.y - a.y) * t) };
+		f_move(c, hid[m].wid, &p);
+		if (detect) for (int k = 0; k < nhid; k++) {
+			Rc now; if (k == m || hid[k].follower || f_bounds(c, hid[k].wid, &now) != 0) continue;
+			if ((int)now.x != (int)before[k].x || (int)now.y != (int)before[k].y) { hid[k].follower = 1; L("  window %u follows window %u", hid[k].wid, hid[m].wid); }
+		}
 	}
 }
 
 static void step(int gen, int i, int forward)
 {
 	if (gen != anim_gen) return;
-	place(forward, ease((double)i / STEPS));
+	place(forward, ease((double)i / STEPS), forward && i == 1);
 	if (i < STEPS) dispatch_after(dispatch_time(NOW, MS(STEP_MS)), &_dispatch_main_q, ^{ step(gen, i + 1, forward); });
 }
 
