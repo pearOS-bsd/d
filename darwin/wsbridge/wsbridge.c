@@ -20,6 +20,7 @@ extern int mach_msg(void *msg, int option, u32 send_size, u32 rcv_size, u32 rcv_
 extern int mach_port_allocate(u32 task, u32 right, u32 *name);
 extern int mach_port_insert_right(u32 task, u32 name, u32 poly, u32 poly_poly);
 extern int mach_port_move_member(u32 task, u32 member, u32 after);
+extern int semaphore_signal(u32 sem);
 extern int bootstrap_check_in(u32 bp, const char *name, u32 *port);
 extern long write(int fd, const void *buf, unsigned long n);
 extern int socket(int domain, int type, int protocol);
@@ -66,7 +67,7 @@ static int reply_conn_fd = -1;						/* the socket of a connection that is being 
 static struct { u32 port; u32 pid; int fd; } pmap[256];
 
 /* the event channels: WindowServer sends events on a socket (the end that this program keeps), and they go as Mach messages to the port that the client gave in its request (a send right that this program holds) */
-static struct { int fd; u32 port; u32 pid; u32 tapport; } evch[64];		/* tapport: the port a client gave to PlaceTap (event taps): WindowServer's tap data goes there as the CGYEventTap message that the client library expects */
+static struct { int fd; u32 port; u32 pid; u32 tapport; u32 sema; } evch[64];		/* tapport: the port a client gave to PlaceTap (event taps): WindowServer's tap data goes there as the CGYEventTap message that the client library expects */
 static u32 cur_pid;									/* the client whose request is being forwarded */
 #define WSD_NOTE_TAP_DATA 0x54415044u
 
@@ -90,7 +91,7 @@ reap_clients(void)
 		out("wsbridge: client gone, its connections closed\n");
 		close(cfd); clients[i].fd = 0; clients[i].pid = 0; clients[i].shaken = 0;
 		for (k = 0; k < 256; k++) if (pmap[k].port != 0 && pmap[k].pid == pid) { if (pmap[k].fd > 0 && pmap[k].fd != cfd) close(pmap[k].fd); pmap[k].port = 0; pmap[k].pid = 0; pmap[k].fd = 0; }
-		for (k = 0; k < 64; k++) if (evch[k].fd != 0 && evch[k].pid == pid) { close(evch[k].fd); evch[k].fd = 0; evch[k].port = 0; evch[k].pid = 0; evch[k].tapport = 0; }
+		for (k = 0; k < 64; k++) if (evch[k].fd != 0 && evch[k].pid == pid) { close(evch[k].fd); evch[k].fd = 0; evch[k].port = 0; evch[k].pid = 0; evch[k].tapport = 0; evch[k].sema = 0; }
 	}
 }
 
@@ -291,10 +292,20 @@ send_complex(int fd)
 					if (socketpair(1, 5, 0, sv) != 0) return (-1);
 					fds[nfds++] = sv[1];
 					for (k = 0; k < 64; k++)
-						if (evch[k].fd == 0) { evch[k].fd = sv[0]; evch[k].port = name; evch[k].pid = cur_pid; evch[k].tapport = 0; break; }
+						if (evch[k].fd == 0) { evch[k].fd = sv[0]; evch[k].port = name; evch[k].pid = cur_pid; evch[k].tapport = 0; evch[k].sema = 0; break; }
 					out("wsbridge:   event channel for the notification port "); outx(name); out("\n");
 				}
 				*(u32 *)d = 1;
+				off += 12;
+				continue;
+			}
+			if (rq.h.id == 30038) {				/* ReenableUpdateForConnectionSync: the port is a semaphore of the client (SkyLight waits on it until the displays were updated); WindowServer gets one end of a socketpair and a datagram or the close of it makes this program signal the semaphore (poll_events) */
+				if (socketpair(1, 5, 0, sv) != 0) return (-1);
+				fds[nfds++] = sv[1];
+				for (k = 0; k < 64; k++)
+					if (evch[k].fd == 0) { evch[k].fd = sv[0]; evch[k].port = name; evch[k].pid = cur_pid; evch[k].tapport = 0; evch[k].sema = 1; break; }
+				if (k == 64) { semaphore_signal(name); close(sv[0]); }		/* no room: do not leave the client waiting */
+				*(u32 *)d = (u32)nfds;
 				off += 12;
 				continue;
 			}
@@ -308,7 +319,7 @@ send_complex(int fd)
 				if (socketpair(1, 5, 0, sv) != 0) return (-1);
 				fds[nfds++] = sv[1];
 				for (k = 0; k < 64; k++)
-					if (evch[k].fd == 0) { evch[k].fd = sv[0]; evch[k].port = name; break; }
+					if (evch[k].fd == 0) { evch[k].fd = sv[0]; evch[k].port = name; evch[k].sema = 0; break; }
 				out("wsbridge:   event channel for the port "); outx(name); out("\n");
 			}
 			*(u32 *)d = (u32)nfds;				/* 1-based index into the descriptors that go with the datagram */
@@ -349,6 +360,13 @@ poll_events(void)
 		long n;
 
 		if (evch[k].fd == 0) continue;
+		if (evch[k].sema) {					/* a semaphore of the client: WindowServer answered (a datagram) or closed its end */
+			if (recv(evch[k].fd, wbuf, sizeof(wbuf), 0x80 /* MSG_DONTWAIT */) >= 0) {
+				semaphore_signal(evch[k].port);
+				close(evch[k].fd); evch[k].fd = 0; evch[k].port = 0; evch[k].pid = 0; evch[k].tapport = 0; evch[k].sema = 0;
+			}
+			continue;
+		}
 		while ((n = recv(evch[k].fd, wbuf, sizeof(wbuf), 0x80 /* MSG_DONTWAIT */)) >= 24) {
 			struct hdr *h = (struct hdr *)wbuf;
 
