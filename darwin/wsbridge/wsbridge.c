@@ -377,7 +377,7 @@ poll_events(void)
 					t->bits = 0x13; t->size = 0x30 + pad; t->remote = evch[k].tapport; t->local = 0; t->voucher = 0; t->id = 1;
 					for (i = 0; i < 8; i++) tb[0x18 + i] = wbuf[0x18 + i];
 					for (i = 0; i < 16 + dl; i++) tb[0x20 + i] = wbuf[0x28 + i];
-					{ static int tl; int kr = mach_msg(t, MACH_SEND_MSG | 0x10, t->size, 0, 0, 0, 0); if (tl < 20) { tl++; out("wsbridge: tap data to port "); outx(evch[k].tapport); out(" size "); outx(t->size); out(" kr "); outx((u32)kr); out("\n"); } }
+					{ static int tl; int kr = mach_msg(t, MACH_SEND_MSG | 0x10, t->size, 0, 0, 0, 0); if (tl < 20 || (kr && tl < 120)) { tl++; out("wsbridge: tap data to port "); outx(evch[k].tapport); out(" size "); outx(t->size); out(" kr "); outx((u32)kr); out("\n"); } }
 					continue;
 				}
 			}
