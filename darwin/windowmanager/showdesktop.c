@@ -46,6 +46,8 @@ static int (*f_onscreen)(int cid, int owner, int max, uint32_t *list, int *count
 static int (*f_bounds)(int cid, uint32_t wid, Rc *r);
 static int (*f_level)(int cid, uint32_t wid, int *level);
 static int (*f_move)(int cid, uint32_t wid, const Pt *p);
+typedef struct { double a, b, c, d, tx, ty; } Tf;
+static int (*f_transform)(int cid, uint32_t wid, Tf t);
 static int (*f_owner)(int cid, uint32_t wid, int *owner);
 static int (*f_alpha)(int cid, uint32_t wid, float *alpha);
 static Rc (*f_dbounds)(uint32_t);
@@ -72,10 +74,10 @@ static int init_sky(void)
 	void (*ini)(void) = dlsym(RTLD_DEFAULT, "CGSInitialize"); if (ini) ini();
 	f_cid = dlsym(RTLD_DEFAULT, "SLSMainConnectionID"); f_onscreen = dlsym(RTLD_DEFAULT, "SLSGetOnScreenWindowList");
 	f_bounds = dlsym(RTLD_DEFAULT, "SLSGetWindowBounds"); f_level = dlsym(RTLD_DEFAULT, "SLSGetWindowLevel"); f_move = dlsym(RTLD_DEFAULT, "SLSMoveWindow");
-	f_owner = dlsym(RTLD_DEFAULT, "SLSGetWindowOwner"); f_alpha = dlsym(RTLD_DEFAULT, "SLSGetWindowAlpha");
+	f_transform = dlsym(RTLD_DEFAULT, "SLSSetWindowTransform"); f_owner = dlsym(RTLD_DEFAULT, "SLSGetWindowOwner"); f_alpha = dlsym(RTLD_DEFAULT, "SLSGetWindowAlpha");
 	f_dbounds = dlsym(RTLD_DEFAULT, "CGDisplayBounds"); f_mainid = dlsym(RTLD_DEFAULT, "CGMainDisplayID");
 	f_boolpref = dlsym(RTLD_DEFAULT, "CFPreferencesGetAppBooleanValue"); f_cfstr = dlsym(RTLD_DEFAULT, "CFStringCreateWithCString"); f_sync = dlsym(RTLD_DEFAULT, "CFPreferencesAppSynchronize");
-	ok = f_cid && f_onscreen && f_bounds && f_level && f_move;
+	ok = f_cid && f_onscreen && f_bounds && f_level && (f_move || f_transform);
 	L("skylight: cid %d onscreen %p bounds %p level %p move %p display %p pref %p", f_cid ? f_cid() : -1, f_onscreen, f_bounds, f_level, f_move, f_dbounds, f_boolpref);
 	return ok;
 }
@@ -132,6 +134,11 @@ static double ease(double t) { double u = 1 - t; return 1 - u * u * u; }		/* eas
 static void place(int forward, double t, int detect)
 {
 	int c = f_cid(); Rc before[MAXWIN];
+	if (f_transform) {			/* the way WindowManager moves windows for Mission Control and Show Desktop: a translation of the window's picture, the frame (what the application knows) does not change, so nothing has to be put back */
+		double p = forward ? t : 1 - t;
+		for (int m = 0; m < nhid; m++) { Tf x = { 1, 0, 0, 1, (hid[m].to.x - hid[m].from.x) * p, (hid[m].to.y - hid[m].from.y) * p }; f_transform(c, hid[m].wid, x); }
+		return;
+	}
 	for (int m = 0; m < nhid; m++) {
 		if (detect) for (int k = 0; k < nhid; k++) if (f_bounds(c, hid[k].wid, &before[k]) != 0) before[k].x = before[k].y = -1e9;
 		if (hid[m].follower) continue;
