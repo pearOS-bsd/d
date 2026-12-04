@@ -259,7 +259,7 @@ send_registered(u32 port)
 		for (i = 0; i < 10; i++) m[i] = 0;
 		m[0] = 0x13; m[1] = k == 2 ? 40 : 36; m[2] = port; m[5] = 0x9dd0 + k;
 		m[7] = 1;							/* body: 0, 1, 0 (and a fourth 0 for the third message) */
-		mach_msg(m, 1 | 0x80 /* MACH_SEND_TIMEOUT */, m[1], 0, 0, 100, 0);
+		mach_msg(m, 1 | 0x10 /* MACH_SEND_TIMEOUT */, m[1], 0, 0, 0, 0);
 	}
 	out("carender-stub: sent the three notifications to port "); hex(port, 8); out("\n");
 }
@@ -284,7 +284,7 @@ send_fence_msg(u32 port, u32 id, unsigned long long *ids, u32 nids)
 	m[0] = 0x80000013; m[1] = id == 0x726d6663 ? 52 : 72; m[2] = port; m[5] = id;
 	m[6] = 1; *(unsigned long *)&m[7] = (unsigned long)ids; m[9] = 0x01000100; m[10] = nids * 8;
 	if (id == 0x726d6663) m[11] = 0;			/* the pid of the server at 0x2c (send_rmfc_msg); 0 and 0 match every deferred commit in CA::Context::send_deferrals */
-	return mach_msg(m, 1 | 0x80, m[1], 0, 0, 100, 0);
+	return mach_msg(m, 1 | 0x10, m[1], 0, 0, 0, 0);
 }
 
 /* 'gflr' as the Mac's client receives it (captured with SwiftUI/tools/msgtrace.c, dispatch_mach_msg_get_msg): complex, size 0x48, two descriptors: the out-of-line names (u64) and a MOVE_SEND port (a fence port for the deferred commits),
@@ -306,7 +306,7 @@ send_gflr(u32 port, unsigned long long *ids, u32 nids)
 	*(unsigned long *)&m[7] = (unsigned long)ids; m[9] = 0x01000100; m[10] = nids * 8;
 	m[11] = fp; m[13] = 0x00110000;
 	*(double *)&m[16] = now;
-	return mach_msg(m, 1 | 0x80, 72, 0, 0, 100, 0);
+	return mach_msg(m, 1 | 0x10, 72, 0, 0, 0, 0);
 }
 
 /* 'cfmr' goes out about 0.5 s after the answer of ApplyFenceTransaction on the Mac (ftimeout_callback of the server, armed in applyTransaction); sent at once the client has no deferred commit yet and ignores it */

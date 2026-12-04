@@ -359,14 +359,14 @@ poll_events(void)
 					t->bits = 0x13; t->size = 0x30 + pad; t->remote = evch[k].tapport; t->local = 0; t->voucher = 0; t->id = 1;
 					for (i = 0; i < 8; i++) tb[0x18 + i] = wbuf[0x18 + i];
 					for (i = 0; i < 16 + dl; i++) tb[0x20 + i] = wbuf[0x28 + i];
-					{ static int tl; int kr = mach_msg(t, MACH_SEND_MSG | 0x80, t->size, 0, 0, 0, 0); if (tl < 20) { tl++; out("wsbridge: tap data to port "); outx(evch[k].tapport); out(" size "); outx(t->size); out(" kr "); outx((u32)kr); out("\n"); } }
+					{ static int tl; int kr = mach_msg(t, MACH_SEND_MSG | 0x10, t->size, 0, 0, 0, 0); if (tl < 20) { tl++; out("wsbridge: tap data to port "); outx(evch[k].tapport); out(" size "); outx(t->size); out(" kr "); outx((u32)kr); out("\n"); } }
 					continue;
 				}
 			}
 			h->bits = (h->bits & 0x80000000u) | 0x13;		/* a copy of the send right that this program holds */
 			h->remote = evch[k].port; h->local = 0; h->voucher = 0;
 			h->size = (u32)n;
-			{ static int logged; int kr = mach_msg(h, MACH_SEND_MSG | 0x80 /* MACH_SEND_TIMEOUT */, (u32)n, 0, 0, 0, 0);
+			{ static int logged; int kr = mach_msg(h, MACH_SEND_MSG | 0x10 /* MACH_SEND_TIMEOUT */, (u32)n, 0, 0, 0, 0);
 			  if (logged < 5) { logged++; out("wsbridge: event message id "); outx(h->id); out(" size "); outx((u32)n); out(" to port "); outx(evch[k].port); out(" kr "); outx((u32)kr); out("\n"); } }
 		}
 	}
@@ -436,7 +436,7 @@ transaction_complete(void)
 	m.h.bits = 0x11;						/* MOVE_SEND: the send right that came with the request */
 	m.h.size = sizeof m; m.h.remote = w[7]; m.h.local = 0; m.h.voucher = 0; m.h.id = 0x7767 + 100;
 	m.ts = mach_absolute_time();
-	{ int kr = mach_msg(&m, MACH_SEND_MSG | 0x80 /* MACH_SEND_TIMEOUT */, sizeof m, 0, 0, 0, 0);
+	{ int kr = mach_msg(&m, MACH_SEND_MSG | 0x10 /* MACH_SEND_TIMEOUT */, sizeof m, 0, 0, 0, 0);
 	  static int logged; if (kr != 0 || logged < 3) { logged++; out("wsbridge:   transaction completion to port "); outx(w[7]); out(" kr "); outx((u32)kr); out("\n"); }
 	  return kr == 0 ? 0 : -1; }
 }
