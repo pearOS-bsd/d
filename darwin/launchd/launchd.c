@@ -206,6 +206,44 @@ xstr(const char *k, const char *v)
 	xn += (n + 3) / 4;
 }
 
+static void
+xdata(const char *k, const void *v, u32 n)
+{
+	u32 i;
+
+	xkey(k);
+	xw[xn++] = 0x8000; xw[xn++] = n;
+	for (i = 0; i < ((n + 3) & ~3u); i++) ((char *)&xw[xn])[i] = i < n ? ((const char *)v)[i] : 0;
+	xn += (n + 3) / 4;
+}
+
+static void
+xbool(const char *k, int v)
+{
+	xkey(k); xw[xn++] = 0x2000; xw[xn++] = v ? 1 : 0;
+}
+
+/* a dictionary inside the answer: xnest_begin, the entries (xstr, xbool, ...), xnest_end; the entries are counted apart from the answer's own */
+static u32 nest_sizeat, nest_countat, nest_saved;
+static void
+xnest_begin(const char *k)
+{
+	xkey(k);
+	nest_saved = xcount;
+	xw[xn++] = 0xf000;
+	nest_sizeat = xn; xw[xn++] = 0;
+	nest_countat = xn; xw[xn++] = 0;
+	xcount = 0;
+}
+
+static void
+xnest_end(void)
+{
+	xw[nest_sizeat] = (xn - nest_sizeat - 1) * 4;
+	xw[nest_countat] = xcount;
+	xcount = nest_saved;
+}
+
 static void xemptydict(const char *k) { xkey(k); xw[xn++] = 0xf000; xw[xn++] = 4; xw[xn++] = 0; }
 static void xport(const char *k, u32 type) { xkey(k); xw[xn++] = type; }
 
@@ -288,8 +326,8 @@ static struct svc svcs[256];
  * RunAtLoad (started now; otherwise at the first look-up of one of its names, the on-demand start of the Mac's launchd), UserName (the job runs as that user:
  * started through chroot(8) -u -g / (in the foreground, the same pid); a check-in for one of its names is accepted from that user's processes).
  */
-struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][160]; int nenv; char out[160], err[160]; };
-static struct ljob ljobs[32];
+struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][160]; int nenv; char out[160], err[160]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; };
+static struct ljob ljobs[64];
 static int nljobs;
 static char plbuf[16384], pwbuf[16384];		/* the property list being read; /etc/passwd */
 
@@ -371,13 +409,35 @@ static struct { u32 pid, port; char name[96]; } preg[64];	/* names registered by
 static struct svc *svc_add(const char *n, u32 port, int own);
 static struct svc *svc_find(const char *n);
 
+/* the XPCService dictionary of the bundle's Info.plist (JoinExistingSession, RunLoopType ...) as the job plist carries it: booleans and strings; the XPC service asks launchd for it (0x2ce) */
+static void
+xps_load(struct ljob *j)
+{
+	int i, e, k;
+
+	if ((i = pl_value_of(plbuf, "XPCService")) < 0 || (i = pl_find(plbuf, i, "<dict>")) < 0) return;
+	e = pl_find(plbuf, i, "</dict>");
+	while (j->nxs < 8 && (k = pl_find(plbuf, i, "<key>")) >= 0 && (e < 0 || k < e)) {
+		int n = 0, t;
+
+		while (plbuf[k] && plbuf[k] != '<' && n < 39) j->xskey[j->nxs][n++] = plbuf[k++];
+		j->xskey[j->nxs][n] = 0;
+		t = pl_find(plbuf, k, "</key>");
+		while (plbuf[t] && plbuf[t] != '<') t++;
+		if (plbuf[t + 1] == 't' || plbuf[t + 1] == 'f') { j->xstype[j->nxs] = 'b'; j->xsval[j->nxs][0] = plbuf[t + 1] == 't'; i = t + 1; }
+		else if (plbuf[t + 1] == 's') { j->xstype[j->nxs] = 's'; if ((i = pl_string(plbuf, t, j->xsval[j->nxs], 64)) < 0) break; }
+		else break;
+		j->nxs++;
+	}
+}
+
 static void
 job_load(const char *path)
 {
 	struct ljob *j;
 	int fd, n, i, e;
 
-	if (nljobs >= 32 || (fd = open(path, 0)) < 0) { out("launchd: cannot read the job "); out(path); out("\n"); return; }
+	if (nljobs >= 64 || (fd = open(path, 0)) < 0) { out("launchd: cannot read the job "); out(path); out("\n"); return; }
 	n = (int)read(fd, plbuf, sizeof(plbuf) - 1);
 	close(fd);
 	if (n <= 0) return;
@@ -416,6 +476,7 @@ job_load(const char *path)
 			j->nenv++;
 		}
 	}
+	xps_load(j);
 	if (j->nargs == 0) { out("launchd: job without a program: "); out(path); out("\n"); return; }
 	nljobs++;
 	if ((i = pl_value_of(plbuf, "MachServices")) >= 0 && (i = pl_find(plbuf, i, "<dict>")) >= 0) {
@@ -529,7 +590,7 @@ reap(char **envp)
 		for (i = 0; i < nljobs; i++)
 			if (ljobs[i].pid == pid) {
 				ljobs[i].pid = 0;
-				out("launchd: the job "); out(ljobs[i].label); out(" exited\n");
+				out("launchd: the job "); out(ljobs[i].label); out(" exited, status "); outx((u32)st); out("\n");
 				{	/* its pid file goes (runningboardd must not give the label to a later process with the same pid) */
 					char pf[200]; int q, n = 0;
 
@@ -746,10 +807,10 @@ main(int argc, char **argv, char **envp)
 		static const char *dflt[] = { "/usr/sbin/notifyd", 0 };
 		const char **progs = dflt;
 		int i, n = argc > 1 ? argc - 1 : 1;
-		static const char *given[40];
+		static const char *given[100];
 
 		if (argc > 1) {
-			for (i = 0; i < argc - 1 && i < 39; i++) given[i] = argv[i + 1];
+			for (i = 0; i < argc - 1 && i < 99; i++) given[i] = argv[i + 1];
 			given[i] = 0; progs = given;
 		}
 		for (i = 0; i < n && progs[i]; i++) {
@@ -863,6 +924,35 @@ main(int argc, char **argv, char **envp)
 				reply(&rq.h, 1, 45);	/* not supported */
 			continue;
 		}
+		if ((rq.h.id & 0xfff) == 0x2c7) {		/* xpc_copy_bootstrap() of an XPC service (ViewBridge's NSViewServiceApplication calls it: without an answer libxpc traps): {type 5, handle: pid, self: true}
+								 * -> {"bootstrap": the service's dictionary, "creator": 32 bytes = the audit token of the process that made launchd start the instance} */
+			u32 pid = trailer_of(&rq.h)[10]; int ji;
+
+			for (ji = 0; ji < nljobs; ji++) if (ljobs[ji].pid == (int)pid) break;
+			if (ji < nljobs && ljobs[ji].hascreator) {
+				out("launchd:   bootstrap of "); out(ljobs[ji].label); out("\n");
+				xbegin(&rq.h, 0); xdict(); xemptydict("bootstrap"); xdata("creator", ljobs[ji].creator, 32); vouch(&rq.h); xsend();
+			} else
+				reply(&rq.h, 1, 3);
+			continue;
+		}
+		if ((rq.h.id & 0xfff) == 0x2ce) {		/* the XPC service's own description ({type 6, self true}): {"identifier": the bundle identifier, "xpcservice-dict": the XPCService dictionary of its Info.plist} */
+			u32 pid = trailer_of(&rq.h)[10]; int ji;
+
+			for (ji = 0; ji < nljobs; ji++) if (ljobs[ji].pid == (int)pid) break;
+			if (ji < nljobs && ljobs[ji].nxs > 0) {
+				int q;
+
+				out("launchd:   xpcservice-dict of "); out(ljobs[ji].label); out("\n");
+				xbegin(&rq.h, 0); xdict(); xstr("identifier", ljobs[ji].label);
+				xnest_begin("xpcservice-dict");
+				for (q = 0; q < ljobs[ji].nxs; q++) { if (ljobs[ji].xstype[q] == 'b') xbool(ljobs[ji].xskey[q], ljobs[ji].xsval[q][0]); else xstr(ljobs[ji].xskey[q], ljobs[ji].xsval[q]); }
+				xnest_end();
+				vouch(&rq.h); xsend();
+			} else
+				reply(&rq.h, 1, 3);
+			continue;
+		}
 		if ((rq.h.id & 0xfff) == 0x2c8) {		/* xpc_connection attrs of a process (BoardServices asks for the peer of a connection): an empty set of attributes */
 			xbegin(&rq.h, 0); xdict(); xemptydict("attrs"); xsend();
 			continue;
@@ -914,7 +1004,15 @@ main(int argc, char **argv, char **envp)
 						    mach_port_allocate(mach_task_self_, 1, &p) == 0 && mach_port_insert_right(mach_task_self_, p, p, 20) == 0) {
 							sv->port = p; sv->claimed = 0; ljobs[sv->job - 1].started = 0;
 						}
-						if (!ljobs[sv->job - 1].started) job_start(sv->job - 1, envp);
+						if (!ljobs[sv->job - 1].started) {
+							if (rt == 0x324) {	/* the look-up of an XPC service by its bundle identifier (type 5): the requester is the creator of the instance */
+								const u32 *t = trailer_of(&rq.h); int q;
+
+								for (q = 0; q < 8; q++) ljobs[sv->job - 1].creator[q] = t[5 + q];
+								ljobs[sv->job - 1].hascreator = 1;
+							}
+							job_start(sv->job - 1, envp);
+						}
 					}
 					if (rt == 0xcc) {		/* register (bootstrap_register2): a name for a send right that the process gives; HIServices registers its accessibility server port as
 								 * com.apple.axserver in the domain of the process (flags 1) and drops its own send right, so the right must stay here: without it the port has no sender,
