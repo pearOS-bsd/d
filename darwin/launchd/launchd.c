@@ -33,6 +33,8 @@ extern int posix_spawn_file_actions_destroy(void **fa);
 extern int wait4(int pid, int *status, int options, void *rusage);
 extern int unlink(const char *path);
 extern int close(int fd);
+extern int access(const char *path, int mode);
+extern int mach_port_destroy(u32 task, u32 name);
 
 #define	MACH_SEND_MSG	1
 #define	MACH_RCV_MSG	2
@@ -443,6 +445,11 @@ job_load(const char *path)
 	if (n <= 0) return;
 	plbuf[n] = 0;
 	j = &ljobs[nljobs];
+	{	/* the slot of an earlier job that was not kept must be clean */
+		char *z = (char *)j; unsigned long q;
+
+		for (q = 0; q < sizeof(*j); q++) z[q] = 0;
+	}
 	if ((i = pl_value_of(plbuf, "Label")) >= 0) pl_string(plbuf, i, j->label, sizeof(j->label));
 	if ((i = pl_value_of(plbuf, "ProgramArguments")) >= 0) {
 		e = pl_find(plbuf, i, "</array>");
@@ -478,6 +485,13 @@ job_load(const char *path)
 	}
 	xps_load(j);
 	if (j->nargs == 0) { out("launchd: job without a program: "); out(path); out("\n"); return; }
+	if (j->args[0][0] == '/' && access(j->args[0], 1 /* X_OK */) != 0) {
+		/* the program is not on this system (Apple's own programs come from the cache disk of macdeps, and that disk may lack them): the job is not loaded and its
+		 * names are not registered, so a look-up fails at once (BOOTSTRAP_UNKNOWN_SERVICE, as on a system without the service) instead of handing out a port that nobody
+		 * will ever read: the Finder waited for ever in a ViewBridge request of this kind (ISO 18) */
+		out("launchd: job "); out(j->label); out(" not loaded: no program "); out(j->args[0]); out("\n");
+		return;
+	}
 	nljobs++;
 	if ((i = pl_value_of(plbuf, "MachServices")) >= 0 && (i = pl_find(plbuf, i, "<dict>")) >= 0) {
 		/* the keys at depth 1 are the names; a value may be a dictionary (HideUntilCheckIn, ResetAtClose) */
@@ -512,6 +526,28 @@ job_load(const char *path)
 		}
 	}
 	out("launchd: job "); out(j->label); out(" ("); out(j->args[0]); out(")\n");
+}
+
+/* A job that ended (or could not be spawned) without having checked in: the requests that wait in the ports of its names will never be answered.  The ports are destroyed
+ * (the messages go with them: the send-once right of every waiting request dies, so a client that waits for a reply gets an error at once, as it does when the Mac's launchd
+ * cannot run a job) and made again, so the next look-up starts the job again.  A job that has checked in a name keeps that name: it is a normal exit. */
+static void
+job_fail_ports(int idx)
+{
+	int i, any = 0;
+
+	for (i = 0; i < 256; i++) if (svcs[i].used && svcs[i].job == idx + 1 && svcs[i].claimed) any = 1;
+	if (any) return;
+	for (i = 0; i < 256; i++) {
+		u32 p = 0;
+
+		if (!svcs[i].used || svcs[i].job != idx + 1 || svcs[i].own) continue;
+		if (mach_port_destroy(mach_task_self_, svcs[i].port) != 0) continue;
+		if (mach_port_allocate(mach_task_self_, 1, &p) == 0 && mach_port_insert_right(mach_task_self_, p, p, 20) == 0) {
+			svcs[i].port = p; svcs[i].claimed = 0; ljobs[idx].started = 0;	/* the next look-up starts the job again */
+			out("launchd:   dropped the waiting requests of "); out(svcs[i].name); out("\n");
+		}
+	}
 }
 
 static void
@@ -572,6 +608,7 @@ job_start(int idx, char **envp)
 		if (fd >= 0) { write(fd, b + 16 - n, n); write(fd, "\n", 1); close(fd); }
 	}
 	out(j->started ? "launchd: started the job " : "launchd: cannot start the job "); out(j->label); out("\n");
+	if (!j->started) job_fail_ports(idx);
 }
 
 /* the children that ended (launchd is the parent of every job): reaped, so none stays a zombie; a job with KeepAlive starts again at once, another one
@@ -591,6 +628,7 @@ reap(char **envp)
 			if (ljobs[i].pid == pid) {
 				ljobs[i].pid = 0;
 				out("launchd: the job "); out(ljobs[i].label); out(" exited, status "); outx((u32)st); out("\n");
+				if (st != 0) job_fail_ports(i);		/* an exit that failed before the check-in: nobody will answer the requests that wait */
 				{	/* its pid file goes (runningboardd must not give the label to a later process with the same pid) */
 					char pf[200]; int q, n = 0;
 
@@ -1013,6 +1051,7 @@ main(int argc, char **argv, char **envp)
 							}
 							job_start(sv->job - 1, envp);
 						}
+						if (!ljobs[sv->job - 1].started) sv = 0;	/* the program could not be spawned: not found (the waiting requests were dropped), no port that nobody reads */
 					}
 					if (rt == 0xcc) {		/* register (bootstrap_register2): a name for a send right that the process gives; HIServices registers its accessibility server port as
 								 * com.apple.axserver in the domain of the process (flags 1) and drops its own send right, so the right must stay here: without it the port has no sender,
