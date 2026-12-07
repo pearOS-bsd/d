@@ -52,6 +52,8 @@ static void describe_action(id a)
 		L(@"  action type=%ld windowIDs=%@ spaceID=%llu props=%@ ordering=%@", (long)(NSInteger)[a performSelector:NSSelectorFromString(@"actionType")],
 		  [a performSelector:NSSelectorFromString(@"windowIDs")], (unsigned long long)(NSUInteger)[a performSelector:NSSelectorFromString(@"spaceID")],
 		  dumpobj([a performSelector:NSSelectorFromString(@"properties")]), dumpobj([a performSelector:NSSelectorFromString(@"orderingInfo")]));
+		id rt = [a performSelector:NSSelectorFromString(@"requestingTilingPositionActionInfo")]; if (rt) L(@"  tiling request: %@", dumpobj(rt));
+		id cr = [a performSelector:NSSelectorFromString(@"clientResizeWindowResponseActionInfo")]; if (cr) L(@"  client resize response: %@", dumpobj(cr));
 	} @catch (id e) { L(@"  action: %@ (%@)", a, e); }
 }
 
@@ -90,8 +92,25 @@ static void apply_frame(NSString *u)
 	if (rc == 0 && rg) { rc = p_setshape(p_cid(), [w unsignedIntValue], rg); if (p_relrgn) p_relrgn(rg); }
 	L(@"frame window %@: %g,%g %gx%g (screen height %g) region rc -> %d", w, f.x, H - (f.y + f.h), f.w, f.h, H, rc);
 }
+static id gClient;			/* the remote target of the last connection: the client's callbacks (WMXPCClientInterface) */
+typedef struct { double x, y, w, h; } TRect;
+static void tile_test(id a)
+{
+	id info = [a performSelector:NSSelectorFromString(@"requestingTilingPositionActionInfo")]; if (!info || !gClient) { L(@"tile: no info %p or client %p", info, gClient); return; }
+	NSString *u = [info valueForKey:@"windowID"]; NSUInteger pos = [[info valueForKey:@"tilingPosition"] unsignedIntegerValue];
+	TRect f = { 0, 80, 640, 690 }; if (pos == 4) f.x = 640;
+	L(@"tile: window %@ position %lu -> frame %g,%g %gx%g (AppKit coordinates)", u, (unsigned long)pos, f.x, f.y, f.w, f.h);
+	Class gc = NSClassFromString(@"_WMResizeTargetGeometry"), rq = NSClassFromString(@"_WMClientResizeWindowRequest"), sp = NSClassFromString(@"_WMSpringAnimationSettings");
+	id geo = ((id (*)(id, SEL, TRect, long))objc_msgSend)(gc, NSSelectorFromString(@"targetGeometryWithFrame:contentsGravity:"), f, 0);
+	id spring = ((id (*)(id, SEL, double, double, double, double))objc_msgSend)([sp alloc], NSSelectorFromString(@"initWithMass:stiffness:damping:epsilon:"), 1.0, 300.0, 30.0, 0.01);
+	id req = ((id (*)(id, SEL, id, id, id, id, BOOL))objc_msgSend)([rq alloc], NSSelectorFromString(@"initWithRequestID:windowID:targetGeometry:springSettings:requiresResponse:"), [[NSUUID UUID] UUIDString], u, geo, spring, YES);
+	L(@"tile: request %@ -> %@", req, gClient);
+	@try { ((void (*)(id, SEL, id))objc_msgSend)(gClient, NSSelectorFromString(@"performResizeWindowRequest:"), req); L(@"tile: sent"); } @catch (id e) { L(@"tile: EXCEPTION %@", e); }
+}
 static void apply_action(id a)
 {
+	if ([[a performSelector:NSSelectorFromString(@"requestingTilingPositionActionInfo")] class]) tile_test(a);
+	if (!getenv("WMSTUB_APPLY")) return;
 	long type = (long)(NSInteger)[a performSelector:NSSelectorFromString(@"actionType")];
 	id props = [a performSelector:NSSelectorFromString(@"properties")];
 	if (type == 2 || type == 1) {
@@ -146,6 +165,7 @@ static void apply_action(id a)
 	};
 	[c performSelector:NSSelectorFromString(@"configureConnection:") withObject:b];
 	[c performSelector:NSSelectorFromString(@"activate")];
+	@try { gClient = [c performSelector:NSSelectorFromString(@"remoteTarget")]; L(@"remoteTarget %@ (%@)", gClient, [gClient class]); } @catch (id e) { L(@"remoteTarget EXCEPTION %@", e); }
 }
 @end
 
