@@ -203,7 +203,7 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 				if ((long)mem != -1) {
 					volatile u64 *q = (volatile u64 *)mem;
 
-					q[0] = 0; q[1] = 1; q[2] = 1;			/* the page also has to be touched (an untouched anonymous mapping has no object yet: the memory entry needs one); what the client reads in it (SkyLight: _SLSGetActiveSpace, get_space_state_snapshot): +8 the seed of the state of the spaces, +0x10 the active space.  With zeros AppKit finds no active space, takes every window for one that is not on it and does not draw it */
+					q[0] = 1; q[1] = 1; q[2] = 1;			/* +0 the space management mode (SLSGetSpaceManagementMode: 1 = the displays have separate Spaces, the default of macOS 12 and later; AppKit's +[NSScreen _spacePerDisplay] is that, and Window > Move & Resize > Fill, Center, Top, Bottom, the quarters and the arrangements stay disabled without it).  The page also has to be touched (an untouched anonymous mapping has no object yet: the memory entry needs one); what the client reads in it (SkyLight: _SLSGetActiveSpace, get_space_state_snapshot): +8 the seed of the state of the spaces, +0x10 the active space.  With zeros AppKit finds no active space, takes every window for one that is not on it and does not draw it */
 				}
 
 				if ((long)mem != -1 && mach_make_memory_entry_64(mach_task_self_, &sz, (u64)(unsigned long)mem, 3, &entry, 0) == 0) {
