@@ -855,6 +855,9 @@ static int classify(xpc_object_t m)	/* 1 is not used (Apple's number for a reque
 				if (first && ![_known containsObject:first]) { [_known addObject:first]; nl = YES; }
 			}
 		}
+		/* a published list is answered as it is: looking at everything again costs 440 ms on the VM (stat of every bundle of the application and Services folders), AppKit waits 0.4 s for the answer while
+		 * it fills the Services menu and then takes pbs for missing for the life of the program (_sPBSIsMIA).  Changes come from watchFolders (the folders), the database change notification and get_and_update. */
+		if (_currentData && !nl) break;
 		[self refreshAskingLS:!_currentData newLocalization:nl];
 		break;
 	}
