@@ -60,14 +60,20 @@ static char oolpool[1 << 20];		/* the out-of-line payloads of the replies in fli
 static unsigned long oolpos;
 static u32 set;
 
+/* The tables of the bridge.  They had 64 clients, 256 ports and 64 event channels; the ports table was full after the first hour of a session: NotificationCenter alone made 7753 ports (every reply that carries a port
+ * descriptor is a new port of this program, 48 523 in that hour) and every one took a slot until its client was gone.  Only the ports that stand for a descriptor (a socket of a connection) are looked up (see
+ * the lookup below: fd >= 0), so only those are recorded now; the table is larger, and a full table is logged. */
+#define NCLI 256
+#define NPMAP 2048
+#define NEVCH 256
 /* one socket to WindowServer for each client process (the window server counts a connection for each client) */
-static struct { u32 pid; int fd; int shaken; } clients[64];		/* shaken: NewConnectionPort went over this socket (WindowServer refuses a second one on it) */
+static struct { u32 pid; int fd; int shaken; } clients[NCLI];		/* shaken: NewConnectionPort went over this socket (WindowServer refuses a second one on it) */
 static int reply_conn_fd = -1;						/* the socket of a connection that is being made: the connection port of the reply stands for it */
 /* the ports that this program made for ports of WindowServer's replies: the port, the client that got it, and the descriptor that stands for it at WindowServer (-1: none, the socket of the client) */
-static struct { u32 port; u32 pid; int fd; } pmap[256];
+static struct { u32 port; u32 pid; int fd; } pmap[NPMAP];
 
 /* the event channels: WindowServer sends events on a socket (the end that this program keeps), and they go as Mach messages to the port that the client gave in its request (a send right that this program holds) */
-static struct { int fd; u32 port; u32 pid; u32 tapport; u32 sema; } evch[64];		/* tapport: the port a client gave to PlaceTap (event taps): WindowServer's tap data goes there as the CGYEventTap message that the client library expects */
+static struct { int fd; u32 port; u32 pid; u32 tapport; u32 sema; } evch[NEVCH];		/* tapport: the port a client gave to PlaceTap (event taps): WindowServer's tap data goes there as the CGYEventTap message that the client library expects */
 static u32 cur_pid;									/* the client whose request is being forwarded */
 #define WSD_NOTE_TAP_DATA 0x54415044u
 
@@ -82,7 +88,7 @@ reap_clients(void)
 
 	if (now == last) return;
 	last = now;
-	for (i = 0; i < 64; i++) {
+	for (i = 0; i < NCLI; i++) {
 		u32 pid = clients[i].fd != 0 ? clients[i].pid : 0;
 		int k;
 
@@ -90,8 +96,8 @@ reap_clients(void)
 		int cfd = clients[i].fd;
 		out("wsbridge: client gone, its connections closed\n");
 		close(cfd); clients[i].fd = 0; clients[i].pid = 0; clients[i].shaken = 0;
-		for (k = 0; k < 256; k++) if (pmap[k].port != 0 && pmap[k].pid == pid) { if (pmap[k].fd > 0 && pmap[k].fd != cfd) close(pmap[k].fd); pmap[k].port = 0; pmap[k].pid = 0; pmap[k].fd = 0; }
-		for (k = 0; k < 64; k++) if (evch[k].fd != 0 && evch[k].pid == pid) { close(evch[k].fd); evch[k].fd = 0; evch[k].port = 0; evch[k].pid = 0; evch[k].tapport = 0; evch[k].sema = 0; }
+		for (k = 0; k < NPMAP; k++) if (pmap[k].port != 0 && pmap[k].pid == pid) { if (pmap[k].fd > 0 && pmap[k].fd != cfd) close(pmap[k].fd); pmap[k].port = 0; pmap[k].pid = 0; pmap[k].fd = 0; }
+		for (k = 0; k < NEVCH; k++) if (evch[k].fd != 0 && evch[k].pid == pid) { close(evch[k].fd); evch[k].fd = 0; evch[k].port = 0; evch[k].pid = 0; evch[k].tapport = 0; evch[k].sema = 0; }
 	}
 }
 
@@ -103,7 +109,7 @@ wsd_socket(u32 pid)
 	const char *p = getenv("WS_SOCKET");
 	unsigned k;
 
-	for (i = 0; i < 64; i++)
+	for (i = 0; i < NCLI; i++)
 		if (clients[i].fd != 0 && clients[i].pid == pid) return (clients[i].fd);
 	if (p == 0) p = "/tmp/WindowServer.sock";
 	for (k = 0; k < sizeof(sa); k++) ((char *)&sa)[k] = 0;
@@ -115,7 +121,7 @@ wsd_socket(u32 pid)
 		if (fd >= 0) close(fd);
 		return (-1);
 	}
-	for (i = 0; i < 64; i++)
+	for (i = 0; i < NCLI; i++)
 		if (clients[i].fd == 0) { clients[i].pid = pid; clients[i].fd = fd; break; }
 	{						/* the hello: WindowServer knows the peer of the socket (this program), not the client whose requests go over it */
 		u32 hello[7] = { 0, 28, 0, 0, 0, 0x50494400, pid };
@@ -153,8 +159,11 @@ new_port(u32 pid, int fd)
 
 	if (mach_port_allocate(mach_task_self_, 1, &p) != 0 || mach_port_insert_right(mach_task_self_, p, p, 20) != 0 || mach_port_move_member(mach_task_self_, p, set) != 0)
 		return (0);
-	for (i = 0; i < 256; i++)
+	if (fd < 0)
+		return (p);						/* a port that is only a name: nothing is routed through it (a request on a port is looked up with fd >= 0), no slot */
+	for (i = 0; i < NPMAP; i++)
 		if (pmap[i].port == 0) { pmap[i].port = p; pmap[i].pid = pid; pmap[i].fd = fd; break; }
+	if (i == NPMAP) out("wsbridge: the table of ports is full: a request on a new connection of a client goes to its first socket\n");
 	return (p);
 }
 
@@ -291,7 +300,7 @@ send_complex(int fd)
 				if (i == 0) {
 					if (socketpair(1, 5, 0, sv) != 0) return (-1);
 					fds[nfds++] = sv[1];
-					for (k = 0; k < 64; k++)
+					for (k = 0; k < NEVCH; k++)
 						if (evch[k].fd == 0) { evch[k].fd = sv[0]; evch[k].port = name; evch[k].pid = cur_pid; evch[k].tapport = 0; evch[k].sema = 0; break; }
 					out("wsbridge:   event channel for the notification port "); outx(name); out("\n");
 				}
@@ -302,15 +311,15 @@ send_complex(int fd)
 			if (rq.h.id == 30038) {				/* ReenableUpdateForConnectionSync: the port is a semaphore of the client (SkyLight waits on it until the displays were updated); WindowServer gets one end of a socketpair and a datagram or the close of it makes this program signal the semaphore (poll_events) */
 				if (socketpair(1, 5, 0, sv) != 0) return (-1);
 				fds[nfds++] = sv[1];
-				for (k = 0; k < 64; k++)
+				for (k = 0; k < NEVCH; k++)
 					if (evch[k].fd == 0) { evch[k].fd = sv[0]; evch[k].port = name; evch[k].pid = cur_pid; evch[k].tapport = 0; evch[k].sema = 1; break; }
-				if (k == 64) { semaphore_signal(name); close(sv[0]); }		/* no room: do not leave the client waiting */
+				if (k == NEVCH) { semaphore_signal(name); close(sv[0]); }		/* no room: do not leave the client waiting */
 				*(u32 *)d = (u32)nfds;
 				off += 12;
 				continue;
 			}
 			if (rq.h.id == 32028 || rq.h.id == 32029) {			/* PlaceTap: the port of the tap; remembered for the event channel of this client */
-				for (k = 0; k < 64; k++) if (evch[k].fd != 0 && evch[k].pid == cur_pid) evch[k].tapport = name;
+				for (k = 0; k < NEVCH; k++) if (evch[k].fd != 0 && evch[k].pid == cur_pid) evch[k].tapport = name;
 				out("wsbridge:   tap port "); outx(name); out(" of pid "); outx(cur_pid); out("\n");
 			}
 			if (nfds == 0)
@@ -318,7 +327,7 @@ send_complex(int fd)
 			else {
 				if (socketpair(1, 5, 0, sv) != 0) return (-1);
 				fds[nfds++] = sv[1];
-				for (k = 0; k < 64; k++)
+				for (k = 0; k < NEVCH; k++)
 					if (evch[k].fd == 0) { evch[k].fd = sv[0]; evch[k].port = name; evch[k].sema = 0; break; }
 				out("wsbridge:   event channel for the port "); outx(name); out("\n");
 			}
@@ -356,7 +365,7 @@ poll_events(void)
 {
 	int k;
 
-	for (k = 0; k < 64; k++) {
+	for (k = 0; k < NEVCH; k++) {
 		long n;
 
 		if (evch[k].fd == 0) continue;
@@ -400,11 +409,11 @@ forward(const u32 *tr, u32 via_port)
 
 	cur_pid = pid;
 
-	for (i = 0; via_port != 0 && i < 256; i++)
+	for (i = 0; via_port != 0 && i < NPMAP; i++)
 		if (pmap[i].port == via_port && pmap[i].fd >= 0) fd = pmap[i].fd;
 	reply_conn_fd = -1;
 	if (fd < 0 && rq.h.id == 32000) {					/* a connection of the client that already has one: a socket of its own */
-		for (i = 0; i < 64; i++)
+		for (i = 0; i < NCLI; i++)
 			if (clients[i].fd != 0 && clients[i].pid == pid && clients[i].shaken) { fd = wsd_socket_new(pid); reply_conn_fd = fd; out("wsbridge:   one more connection of pid "); outx(pid); out(": a socket of its own\n"); break; }
 	}
 	if (fd < 0)
@@ -412,7 +421,7 @@ forward(const u32 *tr, u32 via_port)
 	if (fd < 0)
 		goto fail;
 	if (rq.h.id == 32000 && reply_conn_fd < 0)
-		for (i = 0; i < 64; i++)
+		for (i = 0; i < NCLI; i++)
 			if (clients[i].fd == fd) clients[i].shaken = 1;
 	if (rq.h.bits & 0x80000000u) {
 		if (send_complex(fd) != 0) {
