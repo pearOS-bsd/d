@@ -32,6 +32,7 @@ extern long recv(int s, void *buf, unsigned long len, int flags);
 extern int socketpair(int domain, int type, int protocol, int *sv);
 extern int close(int fd);
 extern int kill(int pid, int sig);
+extern void *signal(int sig, void *handler);
 extern int *__error(void);
 extern unsigned long time(void *t);
 extern long lseek(int fd, long off, int whence);
@@ -505,6 +506,9 @@ main(void)
 	u32 port = 0;
 	int kr;
 
+	/* A write to a socket that WindowServer closed (it drops a connection whose request it refuses) must give an error, not the signal: SIGPIPE ended this program, every client lost its connection to the
+	 * window server at once and the screen turned grey (the Control Center collapse of the long e2e run, 2026-12-09), the programs themselves went on. */
+	signal(13 /* SIGPIPE */, (void *)1 /* SIG_IGN */);
 	if ((kr = mach_port_allocate(mach_task_self_, 3, &set)) != 0 ||
 	    (kr = bootstrap_check_in(bootstrap_port, "com.apple.windowserver.active", &port)) != 0 ||
 	    (kr = mach_port_move_member(mach_task_self_, port, set)) != 0) {
