@@ -808,6 +808,11 @@ static NSString *restrictionKey(NSString *bid, NSString *title) { return bid && 
 		[_store writeCaches];
 	}
 }
+- (void)preload	/* the first look at everything, as the first request of a program would make it (English: the language of the Finder and of every program of the lab; another language is read at its first request) */
+{
+	[_known addObject:@"en"];
+	[self refreshAskingLS:YES newLocalization:YES];
+}
 static int classify(xpc_object_t m)	/* 1 is not used (Apple's number for a request that needs no work); 0 invalid */
 {
 	const char *c = xpc_dictionary_get_string(m, "command");
@@ -850,6 +855,9 @@ static int classify(xpc_object_t m)	/* 1 is not used (Apple's number for a reque
 				if (first && ![_known containsObject:first]) { [_known addObject:first]; nl = YES; }
 			}
 		}
+		/* a published list is answered as it is: looking at everything again costs 440 ms on the VM (stat of every bundle of the application and Services folders), AppKit waits 0.4 s for the answer while
+		 * it fills the Services menu and then takes pbs for missing for the life of the program (_sPBSIsMIA).  Changes come from watchFolders (the folders), the database change notification and get_and_update. */
+		if (_currentData && !nl) break;
 		[self refreshAskingLS:!_currentData newLocalization:nl];
 		break;
 	}
@@ -872,6 +880,38 @@ static int classify(xpc_object_t m)	/* 1 is not used (Apple's number for a reque
 	dbg = nil;
 }
 @end
+
+/* What the Mac's job gets from launchd: LaunchEvents of FSEvents matching on the application and Services folders (the job's plist), which wake pbs and make it look at everything again when an application
+ * or a Services bundle is added or removed (Launch Services registers it and posts com.apple.LaunchServices.DatabaseChange, the list changes, the seed moves, and the AppKit of every running program asks again).
+ * pearOS has no FSEvents and Launch Services does not watch the folders (an application that is copied into ~/Applications stays unknown to it), so nothing told a program that was already running (the
+ * Finder) about the new service: its Services menu kept the old list until it was restarted.  The stand-in: pbs looks at the modification times of the folders themselves (an entry added or removed changes them;
+ * a missing folder counts as time 0, so one that appears is seen) every 3 s and, on a change, does what its answer to the database change does. */
+static NSString *folderSignature(void)
+{
+	NSMutableString *sig = [NSMutableString string];
+	NSMutableArray *all = [NSMutableArray arrayWithArray:serviceDirs()];
+	NSUInteger i;
+
+	[all addObjectsFromArray:appFolders()];
+	for (i = 0; i < all.count; i++) {
+		NSString *p = [all objectAtIndex:i];
+
+		[sig appendString:[NSString stringWithFormat:@"%.6f,", mtimeOf(p)]];
+	}
+	return sig;
+}
+static void watchFolders(PBSServer *srv, dispatch_queue_t q, NSString *last)
+{
+	dispatch_after(dispatch_time(0, 3 * NSEC_PER_SEC), q, ^{
+		NSString *now = last;
+
+		@autoreleasepool {
+			now = folderSignature();
+			if (![now isEqualToString:last]) { DBG(@"a folder changed: looking at everything again"); [srv refreshAskingLS:YES newLocalization:NO]; }
+		}
+		watchFolders(srv, q, now);
+	});
+}
 
 static void serve(const char *name)
 {
@@ -905,6 +945,12 @@ static void serve(const char *name)
 		pending = 1;
 		dispatch_after(dispatch_time(0, 6 * NSEC_PER_SEC), q, ^{ pending = 0; @autoreleasepool { [srv refreshAskingLS:YES newLocalization:NO]; } });
 	});
+	/* AppKit waits 0.4 s for the answer while it builds the Services menu and, when it does not come, takes pbs for missing (_sPBSIsMIA) for the rest of the life of the program: its Services menu then says
+	 * "No Services Apply" for ever, whatever pbs publishes later.  The Mac's pbs is always running when a program asks (its job wakes with the Launch Services database and the folders at login); a pbs that starts
+	 * on the first request needs about 1.8 s (measured on the pearOS VM) and costs the program its Services menu.  So the job runs at load (launchd/com.apple.pbs.plist) and looks at everything, for the
+	 * language of the first request, before it answers anyone (the requests wait in the queue behind it). */
+	dispatch_async(q, ^{ @autoreleasepool { [srv preload]; } });
+	watchFolders(srv, q, folderSignature());
 	DBG(@"serving %s", name);
 	dispatch_main();
 }

@@ -4,7 +4,8 @@
      (/System/Library/CoreServices/pbs, run as the user in the Aqua session, started at the first look-up of com.apple.pbs.fetch_services).
      Same Label, Mach service and environment (NSRunningFromLaunchd=1 makes pbs a server; without it pbs is the command line).  The Mac's job
      also has LaunchEvents (notifyd, distnoted and FSEvents matching): the launchd of d has none, pbs looks at the Services folders and the
-     bundles it knows at every request instead (see pbs.m).  @USER@ = the console user. -->
+     bundles it knows at every request and every 3 s instead (see pbs.m).  RunAtLoad stands in for those events (on a Mac pbs is up when a program asks); AppKit gives pbs up for good when its
+     answer takes more than 0.4 s (_sPBSIsMIA), and a pbs that starts on the first request needs 1.8 s here: the Services menu of that program stays empty (docs/development/FINDER-PIXEL-DIFF.md, stab).  @USER@ = the console user. -->
 <plist version="1.0">
 <dict>
 	<key>EnvironmentVariables</key>
@@ -16,6 +17,8 @@
 	</dict>
 	<key>Label</key>
 	<string>com.apple.pbs</string>
+	<key>RunAtLoad</key>
+	<true/>
 	<key>MachServices</key>
 	<dict>
 		<key>com.apple.pbs.fetch_services</key>
