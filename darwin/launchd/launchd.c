@@ -634,6 +634,7 @@ reap(char **envp)
 		for (i = 0; i < nljobs; i++)
 			if (ljobs[i].pid == pid) {
 				ljobs[i].pid = 0;
+				ljobs[i].started = 0;		/* gone: the next look-up of one of its names starts it (a look-up that came between the exit and this wait saw the pid and started nothing) */
 				out("launchd: the job "); out(ljobs[i].label); out(" exited, status "); outx((u32)st); out("\n");
 				if (st != 0) job_fail_ports(i);		/* an exit that failed before the check-in: nobody will answer the requests that wait */
 				{	/* its pid file goes (runningboardd must not give the label to a later process with the same pid) */
