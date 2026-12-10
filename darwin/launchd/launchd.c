@@ -557,6 +557,13 @@ job_start(int idx, char **envp)
 	char *av[16];
 	int na = 0, k, pid = 0;
 
+	/* One instance per job label, as on the Mac's launchd: a job whose process is running (or was just spawned and has not checked in yet) is never started a second time, whatever asks
+	 * (a look-up of one of its names, the KeepAlive restart, RunAtLoad).  The pid is cleared by reap() when the process is gone. */
+	if (j->pid > 0) {
+		out("launchd: the job "); out(j->label); out(" runs already (pid "); outx((u32)j->pid); out("), not started again\n");
+		return;
+	}
+
 	static char pidfile[200];
 	{	/* /var/run/pearos-jobs/<label>.pid: the pid of the job's process, for runningboardd (the identity of a job: RBSOSServiceProcessIdentity with its label) */
 		int q, n = 0;
@@ -1040,9 +1047,15 @@ main(int argc, char **argv, char **envp)
 
 						if (sv->claimed && mach_port_type(mach_task_self_, sv->port, &ty) == 0 && (ty & 0x100000) &&
 						    mach_port_allocate(mach_task_self_, 1, &p) == 0 && mach_port_insert_right(mach_task_self_, p, p, 20) == 0) {
-							sv->port = p; sv->claimed = 0; ljobs[sv->job - 1].started = 0;
+							sv->port = p; sv->claimed = 0;
+							if (ljobs[sv->job - 1].pid == 0) ljobs[sv->job - 1].started = 0;	/* the instance that held the port ended: the next one starts below */
+							else {	/* the job's process runs (the KeepAlive instance that has not checked in yet, or one that dropped the right): launchd of the Mac gets the right back (port-destroyed
+								 * notification) and the look-up waits for the check-in of the same instance, it never starts a second one (two Docks).  A hidden name is not there until then. */
+								out("launchd:   the port of "); out(sv->name); out(" is dead, the job runs (pid "); outx((u32)ljobs[sv->job - 1].pid); out("): no second instance\n");
+								if (sv->hidden) sv = 0;
+							}
 						}
-						if (!ljobs[sv->job - 1].started) {
+						if (sv != 0 && !ljobs[sv->job - 1].started) {
 							if (rt == 0x324) {	/* the look-up of an XPC service by its bundle identifier (type 5): the requester is the creator of the instance */
 								const u32 *t = trailer_of(&rq.h); int q;
 
@@ -1051,7 +1064,7 @@ main(int argc, char **argv, char **envp)
 							}
 							job_start(sv->job - 1, envp);
 						}
-						if (!ljobs[sv->job - 1].started) sv = 0;	/* the program could not be spawned: not found (the waiting requests were dropped), no port that nobody reads */
+						if (sv != 0 && !ljobs[sv->job - 1].started) sv = 0;	/* the program could not be spawned: not found (the waiting requests were dropped), no port that nobody reads */
 					}
 					if (rt == 0xcc) {		/* register (bootstrap_register2): a name for a send right that the process gives; HIServices registers its accessibility server port as
 								 * com.apple.axserver in the domain of the process (flags 1) and drops its own send right, so the right must stay here: without it the port has no sender,
