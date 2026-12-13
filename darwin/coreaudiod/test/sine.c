@@ -50,6 +50,20 @@ render(u32 dev, const TimeStamp *now, const BufferList *in, const TimeStamp *int
 	return (0);
 }
 
+static OSStatus get(u32 obj, u32 sel, u32 scope, void *data, u32 *size);
+
+/* what a program sees of a device's output: its streams and their channels ('slay', an AudioBufferList) */
+static void
+show(u32 dev, const char *when)
+{
+	u32 streams[8], n = sizeof(streams), config[16], c = sizeof(config);
+	OSStatus r = get(dev, F('s', 't', 'm', '#'), F('o', 'u', 't', 'p'), streams, &n), r2;
+
+	config[0] = config[2] = 0;
+	r2 = get(dev, F('s', 'l', 'a', 'y'), F('o', 'u', 't', 'p'), config, &c);
+	SAY("%s: device %u: %d, %u output streams; configuration %d, %u buffers, %u channels\n", when, dev, r, r ? 0 : n / 4, r2, config[0], config[2]);
+}
+
 static OSStatus
 get(u32 obj, u32 sel, u32 scope, void *data, u32 *size)
 {
@@ -72,12 +86,8 @@ main(int argc, char **argv)
 
 		r = get(1, F('d', 'e', 'v', '#'), F('g', 'l', 'o', 'b'), list, &n);
 		SAY("devices: %d, %u\n", r, n / 4);
-		for (i = 0; !r && i < n / 4; i++) {
-			u32 streams[8], sn = sizeof(streams);
-
-			get(list[i], F('s', 't', 'm', '#'), F('o', 'u', 't', 'p'), streams, &sn);
-			SAY("  device %u: %u output streams\n", list[i], sn / 4);
-		}
+		for (i = 0; !r && i < n / 4; i++)
+			show(list[i], "before");
 		dev = 0;
 		size = 4;
 	}
@@ -98,6 +108,7 @@ main(int argc, char **argv)
 	SAY("start: %d\n", r);
 	if (r)
 		return (1);
+	show(dev, "running");
 	usleep((u32)seconds * 1000000);
 	SAY("calls %d frames %lu\n", calls, frames_done);
 	r = AudioDeviceStop(dev, id);

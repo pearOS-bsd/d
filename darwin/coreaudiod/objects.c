@@ -52,7 +52,7 @@ obj_class(u32 obj, u32 *cls, u32 *base)
 	switch (obj) {
 	case OBJ_SYSTEM: *cls = FOURCC('a', 's', 'y', 's'); return (1);
 	case OBJ_DEVICE: *cls = FOURCC('a', 'd', 'e', 'v'); return (1);
-	case OBJ_STREAM: *cls = FOURCC('a', 's', 't', 'm'); return (1);
+	case OBJ_STREAM: *cls = FOURCC('a', 's', 't', 'r'); return (1);	/* kAudioStreamClassID: the client keeps no other stream */
 	case OBJ_VOLUME: *cls = FOURCC('v', 'l', 'm', 'e'); *base = FOURCC('l', 'e', 'v', 'l'); return (1);
 	case OBJ_MUTE: *cls = FOURCC('m', 'u', 't', 'e'); *base = FOURCC('t', 'o', 'g', 'l'); return (1);
 	}

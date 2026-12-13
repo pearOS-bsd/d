@@ -9,5 +9,6 @@ void oss_set_volume(float v);
 int oss_mute(void);
 void oss_set_mute(int on);
 int oss_open_output(int rate, int channels);	/* the descriptor, or -1 */
+int oss_queued_frames(int fd);		/* what the card has not played yet, -1: not a card */
 void oss_write_float(int fd, const float *frames, u32 count, int channels);
 #endif

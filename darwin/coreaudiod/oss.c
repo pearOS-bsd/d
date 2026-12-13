@@ -7,6 +7,7 @@
 #define SNDCTL_DSP_SETFMT	0xc0045005UL
 #define SNDCTL_DSP_CHANNELS	0xc0045006UL
 #define SNDCTL_DSP_SETFRAGMENT	0xc004500aUL
+#define SNDCTL_DSP_GETODELAY	0x40045017UL
 #define AFMT_S16_LE		0x00000010
 #define MIXER_READ_VOLUME	0x40044d00UL
 #define MIXER_WRITE_VOLUME	0xc0044d00UL
@@ -28,13 +29,13 @@ mixer_path(void)
 	return (p ? p : "/dev/mixer");
 }
 
-/* The description of the default unit in /dev/sndstat: "pcm0: <Intel HDA ...> (play/rec) default". */
+/* The description of the default unit in /dev/sndstat: "pcm0: <Intel HDA ...> (play/rec) default" (the first one when none is marked). */
 const char *
 oss_device_name(void)
 {
 	static char name[128];
 	static char buf[4096];
-	int fd, n, i, j;
+	int fd, n, i, j, line, open_at = -1, close_at, first = -1, pick = -1;
 
 	if (name[0])
 		return (name);
@@ -47,13 +48,28 @@ oss_device_name(void)
 	if (n <= 0)
 		return (name);
 	buf[n] = 0;
-	for (i = 0; i + 5 < n; i++)
-		if (buf[i] == ':' && buf[i + 1] == ' ' && buf[i + 2] == '<') {
-			for (j = 0, i += 3; i < n && buf[i] != '>' && j < (int)sizeof(name) - 1; i++)
-				name[j++] = buf[i];
-			name[j] = 0;
-			break;
+	for (line = 0, i = 0; i <= n; i++) {
+		if (i < n && buf[i] == '<' && open_at < 0)
+			open_at = i;
+		if (i < n && buf[i] != '\n')
+			continue;
+		if (open_at >= line) {
+			if (first < 0)
+				first = open_at;
+			for (j = open_at; j + 9 <= i; j++)
+				if (!memcmp(buf + j, ") default", 9))
+					pick = open_at;
 		}
+		line = i + 1;
+		open_at = -1;
+	}
+	if (pick < 0)
+		pick = first;
+	if (pick >= 0) {
+		for (j = 0, close_at = pick + 1; close_at < n && buf[close_at] != '>' && j < (int)sizeof(name) - 1; close_at++)
+			name[j++] = buf[close_at];
+		name[j] = 0;
+	}
 	return (name);
 }
 
@@ -109,7 +125,7 @@ int
 oss_open_output(int rate, int channels)
 {
 	const char *p = getenv("COREAUDIOD_DSP");
-	int fd, fmt = AFMT_S16_LE, ch = channels, r = rate, frag = (4 << 16) | 11;	/* four fragments of 2048 bytes */
+	int fd, fmt = AFMT_S16_LE, ch = channels, r = rate, frag = (4 << 16) | 11;	/* four fragments of 2048 bytes: four periods */
 
 	fd = open(p ? p : "/dev/dsp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
@@ -119,6 +135,16 @@ oss_open_output(int rate, int channels)
 	ioctl(fd, SNDCTL_DSP_CHANNELS, &ch);
 	ioctl(fd, SNDCTL_DSP_SPEED, &r);
 	return (fd);
+}
+
+int
+oss_queued_frames(int fd)
+{
+	int bytes = 0;
+
+	if (fd < 0 || ioctl(fd, SNDCTL_DSP_GETODELAY, &bytes) != 0)
+		return (-1);
+	return (bytes / 4);	/* two channels of 16 bits */
 }
 
 void

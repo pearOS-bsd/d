@@ -8,6 +8,8 @@
 	<array>
 		<string>/usr/sbin/coreaudiod</string>
 	</array>
+	<key>UserName</key>
+	<string>_coreaudiod</string>
 	<key>MachServices</key>
 	<dict>
 		<key>com.apple.audio.audiohald</key>

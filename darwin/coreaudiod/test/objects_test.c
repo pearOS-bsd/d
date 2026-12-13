@@ -49,7 +49,7 @@ main(void)
 	CHECK(get(OBJ_IOCONTEXT, FOURCC('g', 'r', 'i', 'd'), OUTP, &v) == 0 && v.len == 56);
 	CHECK(get(OBJ_IOCONTEXT, FOURCC('g', 'r', 'i', 'd'), INPT, &v) == 0 && v.len == 0);
 	CHECK(get(0x20, FOURCC('c', 'l', 'a', 's'), GLOB, &v) == FOURCC('!', 'o', 'b', 'j'));
-	CHECK(obj_class(OBJ_STREAM, &cls, &base) && cls == FOURCC('a', 's', 't', 'm') && base == FOURCC('a', 'o', 'b', 'j'));
+	CHECK(obj_class(OBJ_STREAM, &cls, &base) && cls == FOURCC('a', 's', 't', 'r') && base == FOURCC('a', 'o', 'b', 'j'));
 	printf("objects_test: %d failures\n", failures);
 	return (failures != 0);
 }
