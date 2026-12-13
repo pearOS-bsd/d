@@ -1,0 +1,11 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1351
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ dyld_stub_binder, _bootstrap_port, _mach_task_self_, _bootstrap_check_in, _mach_msg, _mach_port_allocate, _mach_port_insert_right, _mach_port_insert_member, _mach_port_deallocate, _mach_port_type,
+                       _vm_allocate, _vm_deallocate, _mach_make_memory_entry_64, _semaphore_signal, _semaphore_timedwait, _mach_absolute_time, _mach_wait_until,
+                       _write, _open, _read, _close, _ioctl, _vsnprintf, _snprintf, _memcpy, _memset, _bzero, ___bzero, _memmove, _strcmp, _strlen, _getenv, _exit, _pthread_create, _pthread_join ]
+...

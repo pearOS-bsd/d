@@ -1,0 +1,107 @@
+/* sine: plays a tone through the real CoreAudio client API (AudioObject*, IOProc) on the default output device, the way a Mac program does.  sine [seconds] [hz]
+ * Freestanding (no header of Apple's): the few declarations are written here.  BSD-2-Clause. */
+typedef unsigned int u32;
+typedef int OSStatus;
+typedef struct { u32 selector, scope, element; } Address;
+typedef struct { u32 channels, bytes; void *data; } Buffer;
+typedef struct { u32 count; Buffer buffers[1]; } BufferList;
+typedef struct { double sample; unsigned long host; double scalar; unsigned long word; unsigned char smpte[24]; u32 flags, reserved; } TimeStamp;
+typedef OSStatus (*IOProc)(u32, const TimeStamp *, const BufferList *, const TimeStamp *, BufferList *, const TimeStamp *, void *);
+
+extern OSStatus AudioObjectGetPropertyData(u32 obj, const Address *a, u32 qsize, const void *qual, u32 *size, void *data);
+extern OSStatus AudioDeviceCreateIOProcID(u32 dev, IOProc proc, void *ctx, IOProc *id);
+extern OSStatus AudioDeviceStart(u32 dev, IOProc id);
+extern OSStatus AudioDeviceStop(u32 dev, IOProc id);
+extern OSStatus AudioDeviceDestroyIOProcID(u32 dev, IOProc id);
+extern int snprintf(char *s, unsigned long n, const char *fmt, ...);
+extern long write(int fd, const void *buf, unsigned long n);
+extern int usleep(u32 us);
+extern int atoi(const char *s);
+extern double sin(double x);
+
+#define F(a, b, c, d) ((u32)(a) << 24 | (u32)(b) << 16 | (u32)(c) << 8 | (u32)(d))
+#define SAY(...) do { char b_[256]; int n_ = snprintf(b_, sizeof(b_), __VA_ARGS__); write(1, b_, n_); } while (0)
+
+static double phase, step;
+static volatile unsigned long frames_done;
+static volatile int calls;
+
+static OSStatus
+render(u32 dev, const TimeStamp *now, const BufferList *in, const TimeStamp *intime, BufferList *out, const TimeStamp *outtime, void *ctx)
+{
+	u32 b, i, c;
+
+	for (b = 0; out && b < out->count; b++) {
+		float *p = out->buffers[b].data;
+		u32 ch = out->buffers[b].channels, n = out->buffers[b].bytes / (4 * ch);
+
+		for (i = 0; i < n; i++) {
+			float s = (float)(0.5 * sin(phase));
+
+			phase += step;
+			if (phase > 6.283185307179586)
+				phase -= 6.283185307179586;
+			for (c = 0; c < ch; c++)
+				*p++ = s;
+		}
+		frames_done += n;
+	}
+	calls++;
+	return (0);
+}
+
+static OSStatus
+get(u32 obj, u32 sel, u32 scope, void *data, u32 *size)
+{
+	Address a = { sel, scope, 0 };
+
+	return (AudioObjectGetPropertyData(obj, &a, 0, 0, size, data));
+}
+
+int
+main(int argc, char **argv)
+{
+	u32 dev = 0, size = 4;
+	double rate = 0;
+	IOProc id = 0;
+	int seconds = argc > 1 ? atoi(argv[1]) : 3, hz = argc > 2 ? atoi(argv[2]) : 440;
+	OSStatus r;
+
+	{
+		u32 list[16], n = sizeof(list), i;
+
+		r = get(1, F('d', 'e', 'v', '#'), F('g', 'l', 'o', 'b'), list, &n);
+		SAY("devices: %d, %u\n", r, n / 4);
+		for (i = 0; !r && i < n / 4; i++) {
+			u32 streams[8], sn = sizeof(streams);
+
+			get(list[i], F('s', 't', 'm', '#'), F('o', 'u', 't', 'p'), streams, &sn);
+			SAY("  device %u: %u output streams\n", list[i], sn / 4);
+		}
+		dev = 0;
+		size = 4;
+	}
+	r = get(1, F('d', 'O', 'u', 't'), F('g', 'l', 'o', 'b'), &dev, &size);
+	SAY("default output: %d device %u\n", r, dev);
+	if (r || !dev)
+		return (1);
+	size = 8;
+	r = get(dev, F('n', 's', 'r', 't'), F('g', 'l', 'o', 'b'), &rate, &size);
+	SAY("nominal rate: %d %.0f\n", r, rate);
+	step = 6.283185307179586 * hz / (rate ? rate : 48000);
+	r = AudioDeviceCreateIOProcID(dev, render, 0, &id);
+	SAY("create IOProc: %d\n", r);
+	if (r)
+		return (1);
+	SAY("AudioDeviceStart at %p\n", (void *)AudioDeviceStart);
+	r = AudioDeviceStart(dev, id);
+	SAY("start: %d\n", r);
+	if (r)
+		return (1);
+	usleep((u32)seconds * 1000000);
+	SAY("calls %d frames %lu\n", calls, frames_done);
+	r = AudioDeviceStop(dev, id);
+	SAY("stop: %d\n", r);
+	AudioDeviceDestroyIOProcID(dev, id);
+	return (0);
+}
