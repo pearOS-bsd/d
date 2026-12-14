@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics'
+current-version: 1
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ _CGEventGetIntegerValueField, _CGEventGetFlags, _CGEventGetType, _CGEventTapCreate, _CGEventTapEnable, _CGEventCreateFromData, _CGSInitialize, _CGSNewConnection ]
+...

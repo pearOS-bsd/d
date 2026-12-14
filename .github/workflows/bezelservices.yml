@@ -1,0 +1,22 @@
+name: bezelservices
+on:
+  push:
+    paths: ['darwin/bezelservices/**', '.github/workflows/bezelservices.yml']
+  pull_request:
+    paths: ['darwin/bezelservices/**', '.github/workflows/bezelservices.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: The keys and the steps
+        run: |
+          clang -Wall -o /tmp/keys_test darwin/bezelservices/test/keys_test.c
+          /tmp/keys_test
+      - name: Build the agent (Mach-O, cross compiled)
+        run: |
+          export CC=clang LD=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/bezelservices/build.sh "$PWD/out"
+          file out/bezelservices out/bsreplay | grep -c "Mach-O 64-bit x86_64 executable" | grep -qx 2

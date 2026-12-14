@@ -11,8 +11,8 @@ The audio daemon of pearOS: it serves `com.apple.audio.audiohald` with the MIG m
 With the Mac's programs from the cache disk as launchd jobs (`launchd/`, files brought by `macdeps/system-resources.sh`): `AudioComponentRegistrar` (needed by `AudioQueue`, `AVAudioPlayer`, `afplay`) and `systemsoundserverd` (`AudioServicesPlaySystemSound`).
 
 ## Known limits
-* **A mono file played through `AudioQueue` (`afplay`, `AVAudioPlayer`) crashes the program**: AudioToolbox sends mono through Apple's spatial mixer, whose presets are chosen by the Mac's HDA layout id and acoustic id, which this machine does not have.  Stereo content plays.
-* No volume keys (nothing on pearOS turns the key events into a volume change), no TCC question before recording, no `NSSound`/`NSBeep` in our AppKit, no aggregate devices or taps, the rate change does not pause running clients.
+* The Mac's frameworks choose their vector code by `sysctlbyname("hw.optional.*")`: darwinator must answer (it does since 2026-12-14).  Without it every file whose rate is not the device's aborted the player (`AUMultiChannelMixer3.cpp: outputFrames == nFrames`, Apple's scalar resampler, which no Intel Mac runs); this was first seen with mono files and taken for a spatial-mixer problem.
+* Volume keys: `darwin/bezelservices` (no on-screen display yet).  No TCC question before recording, no `NSSound`/`NSBeep` in our AppKit, no aggregate devices or taps, the rate change does not pause running clients.
 
 ## Needs
 * darwinator with `thread_policy_get` (the client's IO thread asks for it) and the real-time `thread_policy_set`.

@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation'
+current-version: 1
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ _CFURLCreateFromFileSystemRepresentation, _CFStringCreateWithCString, _CFPreferencesCopyAppValue, _CFPreferencesAppSynchronize, _kCFPreferencesAnyApplication, _CFGetTypeID, _CFBooleanGetTypeID, _CFNumberGetTypeID, _CFBooleanGetValue, _CFNumberGetValue, _CFRelease, _CFMachPortCreateRunLoopSource, _CFRunLoopGetCurrent, _CFRunLoopAddSource, _CFRunLoopRun, _kCFRunLoopCommonModes, _CFDataCreate ]
+...

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- the volume and mute keys of the session (d/darwin/bezelservices); the Mac has no such job, there it is a plug-in of loginwindow -->
+	<key>Label</key><string>org.pearos.bezelservices</string>
+	<key>ProgramArguments</key><array><string>/usr/libexec/pearos/bezelservices</string></array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>UserName</key><string>@USER@</string>
+</dict>
+</plist>
