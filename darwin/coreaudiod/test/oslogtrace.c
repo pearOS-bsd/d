@@ -13,7 +13,7 @@ say(int type, const char *fmt, const unsigned char *buf, u32 size)
 	int n = snprintf(line, sizeof(line), "oslog %d: %s |", type, fmt);
 	u32 i;
 
-	for (i = 0; i < size && i < 40 && n < (int)sizeof(line) - 4; i++)
+	for (i = 0; i < size && i < 96 && n < (int)sizeof(line) - 4; i++)
 		n += snprintf(line + n, sizeof(line) - (unsigned long)n, " %02x", buf[i]);
 	line[n++] = '\n';
 	write(2, line, (unsigned long)n);
@@ -28,10 +28,26 @@ extern void __cxa_throw(void *obj, void *type, void (*dtor)(void *)) __attribute
 static __attribute__((noreturn)) void
 my_throw(void *obj, void *type, void (*dtor)(void *))
 {
-	char line[300];
-	int n = snprintf(line, sizeof(line), "throw %s 0x%x\n", ((const char **)type)[1], ((const u32 *)obj)[2]);
+	char line[800];
+	const char *name = ((const char **)type)[1];
+	int n;
+
+	if (name[0] == 'S' && name[1] == 't')	/* the std errors keep their message after the vtable */
+		n = snprintf(line, sizeof(line), "throw %s: %.200s\n", name, ((const char **)obj)[1]);
+	else
+		n = snprintf(line, sizeof(line), "throw %s 0x%x\n", name, ((const u32 *)obj)[2]);
 
 	write(2, line, (unsigned long)n);
+	{	/* where from: the chain of frame pointers, with the address of a known symbol to take the slide of the cache */
+		void **fp = __builtin_frame_address(0);
+		int i;
+
+		n = snprintf(line, sizeof(line), "  frames (os_log at %p):", (void *)_os_log_impl);
+		for (i = 0; i < 24 && fp && fp[1]; i++, fp = fp[0])
+			n += snprintf(line + n, sizeof(line) - (unsigned long)n, " %p", fp[1]);
+		line[n++] = '\n';
+		write(2, line, (unsigned long)n);
+	}
 	__cxa_throw(obj, type, dtor);
 }
 
@@ -40,3 +56,38 @@ INTERPOSE(i1, my_log, _os_log_impl)
 INTERPOSE(i2, my_error, _os_log_error_impl)
 INTERPOSE(i3, my_enabled, os_log_type_enabled)
 INTERPOSE(i4, my_throw, __cxa_throw)
+
+/* and the files it looks for and does not find */
+extern int open(const char *path, int flags, ...);
+extern int stat(const char *path, void *buf) __asm("_stat$INODE64");
+
+static void
+missing(const char *what, const char *path)
+{
+	char line[600];
+	int n = snprintf(line, sizeof(line), "%s missing: %.500s\n", what, path);
+
+	write(2, line, (unsigned long)n);
+}
+
+static int
+my_open(const char *path, int flags, int mode)
+{
+	int fd = open(path, flags, mode);
+
+	if (fd < 0 && path[0] == '/')
+		missing("open", path);
+	return (fd);
+}
+
+static int
+my_stat(const char *path, void *buf)
+{
+	int r = stat(path, buf);
+
+	if (r && path[0] == '/')
+		missing("stat", path);
+	return (r);
+}
+INTERPOSE(i5, my_open, open)
+INTERPOSE(i6, my_stat, stat)

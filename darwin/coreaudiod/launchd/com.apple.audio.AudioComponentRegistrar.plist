@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- the Mac's agent (/System/Library/LaunchAgents): Apple's program from the cache disk (macdeps/system-resources.sh); AudioToolbox asks it for the audio components (codecs, units) -->
+	<key>Label</key><string>com.apple.audio.AudioComponentRegistrar</string>
+	<key>ProgramArguments</key><array><string>/System/Library/Frameworks/AudioToolbox.framework/AudioComponentRegistrar</string></array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.audio.AudioComponentRegistrar</key><true/>
+		<key>com.apple.audio.AudioComponentPrefs</key><true/>
+	</dict>
+	<key>UserName</key><string>@USER@</string>
+</dict>
+</plist>

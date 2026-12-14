@@ -1,4 +1,4 @@
-/* sine: plays a tone through the real CoreAudio client API (AudioObject*, IOProc) on the default output device, the way a Mac program does.  sine [seconds] [hz]
+/* sine: plays a tone through the real CoreAudio client API (AudioObject*, IOProc) on the default output device, the way a Mac program does.  sine [seconds] [hz] [sample rate to set] [buffer frames to set]
  * Freestanding (no header of Apple's): the few declarations are written here.  BSD-2-Clause. */
 typedef unsigned int u32;
 typedef int OSStatus;
@@ -8,6 +8,7 @@ typedef struct { u32 count; Buffer buffers[1]; } BufferList;
 typedef struct { double sample; unsigned long host; double scalar; unsigned long word; unsigned char smpte[24]; u32 flags, reserved; } TimeStamp;
 typedef OSStatus (*IOProc)(u32, const TimeStamp *, const BufferList *, const TimeStamp *, BufferList *, const TimeStamp *, void *);
 
+extern OSStatus AudioObjectSetPropertyData(u32 obj, const Address *a, u32 qsize, const void *qual, u32 size, const void *data);
 extern OSStatus AudioObjectGetPropertyData(u32 obj, const Address *a, u32 qsize, const void *qual, u32 *size, void *data);
 extern OSStatus AudioDeviceCreateIOProcID(u32 dev, IOProc proc, void *ctx, IOProc *id);
 extern OSStatus AudioDeviceStart(u32 dev, IOProc id);
@@ -95,6 +96,22 @@ main(int argc, char **argv)
 	SAY("default output: %d device %u\n", r, dev);
 	if (r || !dev)
 		return (1);
+	if (argc > 3 && atoi(argv[3])) {
+		double want = atoi(argv[3]);
+		Address a = { F('n', 's', 'r', 't'), F('g', 'l', 'o', 'b'), 0 };
+
+		SAY("set rate %.0f: %d\n", want, AudioObjectSetPropertyData(dev, &a, 0, 0, 8, &want));
+		usleep(300000);
+	}
+	if (argc > 4 && atoi(argv[4])) {
+		u32 want = (u32)atoi(argv[4]), got = 0;
+		Address a = { F('f', 's', 'i', 'z'), F('g', 'l', 'o', 'b'), 0 };
+
+		r = AudioObjectSetPropertyData(dev, &a, 0, 0, 4, &want);
+		size = 4;
+		get(dev, F('f', 's', 'i', 'z'), F('g', 'l', 'o', 'b'), &got, &size);
+		SAY("set buffer %u: %d, reads %u\n", want, r, got);
+	}
 	size = 8;
 	r = get(dev, F('n', 's', 'r', 't'), F('g', 'l', 'o', 'b'), &rate, &size);
 	SAY("nominal rate: %d %.0f\n", r, rate);
@@ -110,7 +127,7 @@ main(int argc, char **argv)
 		return (1);
 	show(dev, "running");
 	usleep((u32)seconds * 1000000);
-	SAY("calls %d frames %lu\n", calls, frames_done);
+	SAY("calls %d frames %lu (%u frames each)\n", calls, frames_done, calls ? (u32)(frames_done / (unsigned)calls) : 0);
 	r = AudioDeviceStop(dev, id);
 	SAY("stop: %d\n", r);
 	AudioDeviceDestroyIOProcID(dev, id);

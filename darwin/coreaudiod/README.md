@@ -3,15 +3,20 @@
 The audio daemon of pearOS: it serves `com.apple.audio.audiohald` with the MIG messages of the Mac's `coreaudiod`, so that the **real CoreAudio client** (`CoreAudio.framework` of the user's Mac, in the dyld shared cache) talks to it, and it plays through FreeBSD `sound(4)` (`/dev/dsp`).  The protocol, message by message, is in [`CoreAudio/docs/HAL-PROTOCOL.md`](https://github.com/pearOS-bsd/CoreAudio/blob/main/docs/HAL-PROTOCOL.md).
 
 ## What it does
-* One output device (the default unit of `/dev/sndstat`), its stream, volume and mute, with the ids and sizes of a Mac (`objects.c`).
-* The IO contexts: the shared memory (status page, buffer table, buffers) and the cycle, woken by two semaphores or by messages, whichever `Start` the client uses (`io.c`).
-* One engine thread for the device, real-time (`THREAD_TIME_CONSTRAINT_POLICY`): it wakes the clients, mixes their buffers and writes the sum; the card's clock paces it, three periods of sound stay ahead of the card.
-* Volume and mute through `/dev/mixer` (`oss.c`).
+* Devices: every card of `sound(4)` is an output device and, when it records, an input device (`/dev/sndstat`, rescanned: a plugged USB card appears); the default ones can be changed by a client.  Ids, classes and sizes as a Mac answers (`objects.c`).
+* Volume and mute of each through its mixer (`oss.c`), with the listeners told (the Mac's message 1010500, `notify.c`), also when another program (`mixer(8)`, the Control Center of today) changes them.
+* The IO contexts: the shared memory (status page, buffer table, buffers) and the cycle, woken by two semaphores or by messages, whichever `Start` the client uses; playing and recording; 44.1, 48, 88.2, 96 kHz; client buffers of 128 to 4096 frames (`io.c`).
+* One real-time engine thread per device that does IO: it wakes the clients, mixes their buffers (a ring per client) and lets the card's queue set the pace.
 
-Not yet: input, more devices, sample rates other than 48000, device and property change notifications, aggregate devices, taps, settings, `AudioComponentRegistrar` / system sounds, `AudioToolbox`.
+With the Mac's programs from the cache disk as launchd jobs (`launchd/`, files brought by `macdeps/system-resources.sh`): `AudioComponentRegistrar` (needed by `AudioQueue`, `AVAudioPlayer`, `afplay`) and `systemsoundserverd` (`AudioServicesPlaySystemSound`).
+
+## Known limits
+* **A mono file played through `AudioQueue` (`afplay`, `AVAudioPlayer`) crashes the program**: AudioToolbox sends mono through Apple's spatial mixer, whose presets are chosen by the Mac's HDA layout id and acoustic id, which this machine does not have.  Stereo content plays.
+* No volume keys (nothing on pearOS turns the key events into a volume change), no TCC question before recording, no `NSSound`/`NSBeep` in our AppKit, no aggregate devices or taps, the rate change does not pause running clients.
 
 ## Needs
 * darwinator with `thread_policy_get` (the client's IO thread asks for it) and the real-time `thread_policy_set`.
+* For AudioToolbox: the audio components' `Info.plist` files and the two programs above, from the owner's Mac.
 * The launchd of `../launchd` and the job `launchd/com.apple.audio.coreaudiod.plist` (two Mach services, user `_coreaudiod`, started on demand); the binary is `/usr/sbin/coreaudiod`.  The image build (`iso/build.sh`) installs both.
 
 ## Build
@@ -21,6 +26,7 @@ Not yet: input, more devices, sample rates other than 48000, device and property
 
 ## Test
 * `test/objects_test.c`: the property model, on any host.
+* Test clients (real CoreAudio API of the cache): `sine` (tone; rate and buffer size as arguments), `props` (devices, default, volume, mute, listeners), `record` (input), `syssound` (system sound), `avplay` (AVAudioPlayer); `afplay` of the Mac works too.
 * `test/run.sh OUTDIR LAUNCHD [SECONDS] [INSERT]`: on a pearOS system, as root: `sine` plays 440 Hz through `AudioDeviceCreateIOProcID` / `AudioDeviceStart`.
 * With a QEMU VM that records its card, check the recording with `test/checkwav.py`:
 
