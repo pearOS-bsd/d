@@ -16,6 +16,8 @@ extern int mach_port_names(u32 task, u32 **names, u32 *ncnt, u32 **types, u32 *t
 extern int mach_vm_map(u32 task, u64 *addr, u64 size, u64 mask, int flags, u32 object, u64 offset, int copy, int cur, int max, int inherit);
 extern int mach_vm_deallocate(u32 task, u64 addr, u64 size);
 extern long write(int fd, const void *buf, unsigned long n);
+extern void *dlopen(const char *path, int mode);
+extern void *dlsym(void *handle, const char *name);
 
 static void out(const char *s) { unsigned long n = 0; while (s[n]) n++; write(2, s, n); }
 extern int open(const char *, int, ...);
@@ -39,6 +41,38 @@ static void ca_connect(void)
 	sa.len = sizeof(sa); sa.family = 1;
 	cafd = socket(1, 1, 0);			/* AF_UNIX, SOCK_STREAM */
 	if (cafd >= 0 && connect(cafd, &sa, sizeof(sa)) != 0) { close(cafd); cafd = -1; }
+}
+
+/*
+ * A CALayer whose contents is an IOSurface (RenderBox's surfaces): the commit carries a port of the surface (IOSurfaceCreateMachPort), not a memory entry, and the
+ * Surface object of the stream has no size.  The surface's id is looked up from the port and sent in place of the memory, as "IOSURFID" and the u32 id (a type 2
+ * record like every out-of-line data: src/ca_scene.c of the WindowServer knows the mark and maps the surface through /dev/iosurface).  0: the port is no surface.
+ */
+static u32 surface_of_port(u32 port)
+{
+	static void *(*lookup)(u32);
+	static u32 (*get_id)(void *);
+	static void (*release)(void *);
+	static int tried;
+	void *s;
+	u32 id;
+
+	if (!tried) {
+		void *io = dlopen("/System/Library/Frameworks/IOSurface.framework/Versions/A/IOSurface", 1);
+		void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation", 1);
+
+		tried = 1;
+		if (io && cf) {
+			lookup = (void *(*)(u32))dlsym(io, "IOSurfaceLookupFromMachPort");
+			get_id = (u32 (*)(void *))dlsym(io, "IOSurfaceGetID");
+			release = (void (*)(void *))dlsym(cf, "CFRelease");
+		}
+		if (!lookup || !get_id || !release) out("carender-stub: no IOSurface framework: the contents of IOSurface layers stay empty\n");
+	}
+	if (!lookup || !get_id || !release || (s = lookup(port)) == 0) return 0;
+	id = get_id(s);
+	release(s);
+	return id;
 }
 
 /*
@@ -421,6 +455,15 @@ main(void)
 							}
 
 							if (trace) { out("carender-stub: port descriptor "); hex(k, 4); out(" name "); hex(*(u32 *)dsc, 8); out(mr == 0 ? " mapped, size " : " is not a memory entry "); hex((u32)sz, 8); out("\n"); }
+							if (mr != 0) {
+								u32 sid = surface_of_port(*(u32 *)dsc);
+
+								if (sid) {
+									u32 hd[2], rec[3]; hd[0] = nmsg; hd[1] = k; rec[0] = 0x55534f49u /* "IOSU" */; rec[1] = 0x44494652u /* "RFID" */; rec[2] = sid;
+									ca_send(2, hd, 8, rec, 12);
+									mach_port_destroy(mach_task_self_, *(u32 *)dsc);
+								}
+							}
 							if (mr == 0) {
 								u32 hd[2]; hd[0] = nmsg; hd[1] = k;
 								if (trace) {	/* the first bytes of every shared memory of a commit: /tmp/ca-shm-<message>-<descriptor>.bin (the layout of an image queue was found this way) */

@@ -33,3 +33,7 @@ After these the Dock stops in an assertion of its own QuartzCore, `(scheduled)` 
 - atom: u8 (< 0xfe the id), 0xfe + u16, else u64 length + bytes.
 - CFObject: u8 type: 1 null, 2 string (u8 present, u64 length, bytes), 3 number (u8 kind, u64), 4 bool, 5 data, 6 array (u64 count), 7 dictionary (u64 count, key and value pairs).
 - What the Dock sends so far: a window layer of 1280x800 and a handful of layers (items of 52x52 and 56x56 at x = 599, 639.5, 681...); no images yet.
+
+## Out-of-line data of a commit sent to WindowServer
+A port descriptor that is a memory entry is mapped and sent whole.  A port that is **not** one but names an IOSurface (`IOSurfaceLookupFromMachPort`: the contents of RenderBox's layers) is sent as the 12 bytes `IOSURFID` + the surface's u32 id; WindowServer's `src/ca_scene.c` maps the surface.
+
