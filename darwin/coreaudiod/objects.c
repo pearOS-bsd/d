@@ -306,7 +306,7 @@ device_get(int i, struct address a, struct value *v)
 	case FOURCC('l', 'm', 'a', 'k'): return (puts_(v, "pearOS"));
 	case FOURCC('u', 'i', 'd', ' '): return (puts_(v, d->uid));
 	case FOURCC('m', 'u', 'i', 'd'): return (puts_(v, d->input ? "Microphone" : "Speaker"));
-	case FOURCC('t', 'r', 'a', 'n'): return (put32(v, FOURCC('n', 'i', 't', 'l')));
+	case FOURCC('t', 'r', 'a', 'n'): return (put32(v, FOURCC('p', 'c', 'i', ' ')));	/* not 'built-in': the Mac's libraries then expect Apple's speakers, their acoustic ID and tunings */
 	case FOURCC('s', 't', 'd', 'v'): return (put32(v, OBJ_SYSTEM));
 	case FOURCC('a', 'k', 'i', 'n'): { u32 self = DEVICE_ID(i); return (put(v, &self, 4)); }
 	case FOURCC('c', 'l', 'k', 'd'): return (put32(v, 0));
@@ -318,7 +318,8 @@ device_get(int i, struct address a, struct value *v)
 	case FOURCC('o', 'i', 'n', 'k'): return (put32(v, 0xffffffffu));	/* hog mode: pid -1 */
 	case FOURCC('l', 't', 'n', 'c'):
 	case FOURCC('s', 'a', 'f', 't'):
-	case FOURCC('h', 'i', 'd', 'n'): return (put32(v, 0));
+	case FOURCC('h', 'i', 'd', 'n'):
+	case FOURCC('s', 'p', 's', 'i'): return (put32(v, 0));
 	case FOURCC('s', 't', 'm', '#'): return (put(v, &stream, mine ? 4 : 0));
 	case FOURCC('c', 't', 'r', 'l'): return (put(v, controls, mine ? sizeof(controls) : 0));
 	case FOURCC('o', 'w', 'n', 'd'): return (put(v, owned, sizeof(owned)));
@@ -336,6 +337,13 @@ device_get(int i, struct address a, struct value *v)
 	case FOURCC('f', 's', 'z', '#'): { struct range r = { MIN_FRAMES, MAX_FRAMES }; return (put(v, &r, sizeof(r))); }
 	case FOURCC('b', 's', 'z', '#'): { struct range r = { MIN_FRAMES * 4 * CHANNELS, MAX_FRAMES * 4 * CHANNELS }; return (put(v, &r, sizeof(r))); }
 	case FOURCC('d', 'c', 'h', '2'): return (put(v, chans, sizeof(chans)));
+	case FOURCC('s', 'r', 'n', 'd'): {	/* the preferred channel layout: an AudioChannelLayout with a left and a right channel described */
+		struct { u32 tag, bitmap, count; struct { u32 label, flags; float at[3]; } c[2]; } l = { 0, 0, 2, { { 1, 0, { 0, 0, 0 } }, { 2, 0, { 0, 0, 0 } } } };
+
+		if (!mine)
+			break;
+		return (put(v, &l, sizeof(l)));
+	}
 	case FOURCC('i', 'o', 'c', 't'):	/* the description of the IO context of this device: the client edits it and sends it back with CreateIOContext */
 		v->len = (u32)snprintf((char *)v->data, sizeof(v->data),
 		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>uid</key><string>%s</string><key>master</key><string>%s</string>"

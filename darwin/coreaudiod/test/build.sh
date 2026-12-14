@@ -11,6 +11,10 @@ for p in props record; do
 "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/$p" "$O/$p.o" "$H/CoreAudio.tbd" -L"$H" -lSystem
 done
 cp "$H/later.sh" "$O/later.sh"; chmod 755 "$O/later.sh"
+"$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -Wall -c "$H/syssound.c" -o "$O/syssound.o"
+"$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/syssound" "$O/syssound.o" "$H/AudioToolbox.tbd" "$H/CoreFoundation.tbd" -L"$H" -lSystem
+"$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -Wall -Wno-unused-function -c "$H/avplay.c" -o "$O/avplay.o"
+"$LD" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/avplay" "$O/avplay.o" "$H/libobjc.tbd" "$H/CoreFoundation.tbd" -L"$H" -lSystem
 # the tracer of os_log (debugging): DYLD_INSERT_LIBRARIES=oslogtrace.dylib
 "$CC" --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/oslogtrace.c" -o "$O/oslogtrace.o"
 "$LD" -arch x86_64 -platform_version macos 12.0 12.0 -dylib -install_name /usr/local/lib/oslogtrace.dylib -o "$O/oslogtrace.dylib" "$O/oslogtrace.o" "$H/libcxxabi.tbd" -L"$H" -lSystem

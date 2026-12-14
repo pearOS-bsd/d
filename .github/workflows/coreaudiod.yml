@@ -16,7 +16,7 @@ jobs:
           export CC=clang LD=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
           sh darwin/coreaudiod/build.sh "$PWD/out"
           sh darwin/coreaudiod/test/build.sh "$PWD/out"
-          file out/coreaudiod out/sine | grep -c 'Mach-O 64-bit x86_64 executable' | grep -qx 2
+          file out/coreaudiod out/sine out/props out/record out/syssound out/avplay | grep -c "Mach-O 64-bit x86_64 executable" | grep -qx 6
       - name: The property model
         run: |
           cd darwin/coreaudiod/test

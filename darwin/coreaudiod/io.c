@@ -62,6 +62,7 @@ struct context {
 	double sample;			/* the sample time of its next cycle */
 	u32 head, level;		/* the ring, in frames */
 	int lost;
+	u64 woken;			/* host time of the last wake */
 };
 
 static struct context contexts[CONTEXTS];
@@ -203,6 +204,7 @@ wake(struct context *c, u32 rate)
 		semaphore_signal(c->wake);
 	}
 	c->waiting = 1;
+	c->woken = mach_absolute_time();
 }
 
 /* has the client said something: 1 when it has just done the cycle it was woken for */
@@ -222,11 +224,19 @@ poll_client(struct context *c)
 		done = c->waiting && m.id;
 		c->waiting = 0;
 	} else if (c->waiting) {
-		/* the client also signals before its first cycle: done counts only once it has taken this cycle */
-		while (!done && semaphore_timedwait(c->done, 0) == 0)
-			done = s->client_cycle == c->cycle;
-		if (done)
-			c->waiting = 0;
+		/* done counts when the client has taken this cycle.  Its IO thread zeroes the counters of the page when it starts, so a first cycle given too early is lost: a signal that comes with our
+		 * number gone (or, for a client that skipped the cycle, a signal after two buffers' time) wakes it again with the next number, which it takes */
+		while (semaphore_timedwait(c->done, 0) == 0) {
+			if (s->client_cycle == c->cycle) {
+				done = 1;
+				c->waiting = 0;
+				break;
+			}
+			if (s->cycle != c->cycle || mach_absolute_time() - c->woken > 2 * c->size * 1000000000ul / 48000) {
+				c->waiting = 0;
+				break;
+			}
+		}
 	}
 	return (done);
 }
@@ -297,7 +307,9 @@ lead(const struct context *c)
 static void
 lost_one(struct context *c)
 {
-	if (++c->lost > LOST_CYCLES) {
+	if (++c->lost % 50 == 0 && (dead(c->control_port) || dead(c->client_port)))	/* it exited */
+		c->active = 0;
+	else if (c->lost > LOST_CYCLES) {
 		logf_("coreaudiod: the client of context %u stopped answering\n", c->id);
 		c->active = 0;
 	}
@@ -475,6 +487,14 @@ io_start(u32 id, u32 client_port, u32 wake_sem, u32 done_sem, u32 *server_port, 
 	if (ring)
 		c->ring = (float *)ring;
 	memset((void *)c->memory, 0, MEMORY_BYTES);
+	{	/* the client reads the buffer size from the status page as soon as it has mapped it: before the first cycle */
+		volatile struct status *st = (void *)c->memory;
+
+		st->rate = devices[device].rate;
+		st->samples_per_tick = devices[device].rate / 1e9;
+		st->rate_scalar = 1.0;
+		st->buffer_frames = c->size;
+	}
 	table = (u32 *)(c->memory + PAGE);
 	if (!devices[device].input) {
 		table[0] = 1;			/* one output buffer */

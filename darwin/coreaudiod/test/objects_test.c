@@ -68,7 +68,7 @@ main(void)
 	mic = *(u32 *)v.data;
 	other = DEVICE_ID(1);
 	CHECK(other != out && other != mic);
-	CHECK(get(out, FOURCC('t', 'r', 'a', 'n'), GLOB) == 0 && *(u32 *)v.data == FOURCC('n', 'i', 't', 'l'));
+	CHECK(get(out, FOURCC('t', 'r', 'a', 'n'), GLOB) == 0 && *(u32 *)v.data == FOURCC('p', 'c', 'i', ' '));
 	CHECK(get(out, FOURCC('l', 'n', 'a', 'm'), GLOB) == 0 && v.is_string && v.len == 13);
 	CHECK(get(out, FOURCC('s', 't', 'm', '#'), OUTP) == 0 && v.len == 4);
 	CHECK(get(out, FOURCC('s', 't', 'm', '#'), INPT) == 0 && v.len == 0);
