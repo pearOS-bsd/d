@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1351
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ dyld_stub_binder, __os_log_impl, __os_log_error_impl, _os_log_type_enabled, __os_feature_enabled_simple_impl, _strcmp, _snprintf, _write, _usleep, _atoi, _sin, ___bzero, _memset, _memcpy ]
+...
