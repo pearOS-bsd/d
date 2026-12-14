@@ -17,13 +17,14 @@ struct bs_action {
 	int	toggle_mute;
 	int	feedback;	/* play volume.aiff (after a toggle: only when it unmuted) */
 	int	settings;	/* Option alone: the Sound settings */
+	int	show;		/* the on-screen display: 1 the press (or a repeat), 2 the release, 0 none */
 };
 
 /* feedback_pref: the global default com.apple.sound.beep.feedback; Shift alone inverts it */
 static inline struct bs_action
 bs_decide(long long data1, unsigned long long flags, int feedback_pref)
 {
-	struct bs_action a = { 0, 0, 0, 0, 0 };
+	struct bs_action a = { 0, 0, 0, 0, 0, 0 };
 	int key = (int)(data1 >> 16), state = (int)(data1 >> 8) & 0xff, repeat = (int)data1 & 1;
 	int shift = (flags & BS_SHIFT) != 0, control = (flags & BS_CONTROL) != 0, option = (flags & BS_OPTION) != 0, command = (flags & BS_COMMAND) != 0;
 	int feedback = (feedback_pref != 0) != (shift && !control && !option && !command);
@@ -34,6 +35,7 @@ bs_decide(long long data1, unsigned long long flags, int feedback_pref)
 		a.settings = state == BS_STATE_DOWN && !repeat;
 		return (a);
 	}
+	a.show = state == BS_STATE_DOWN ? 1 : state == BS_STATE_UP ? 2 : 0;
 	if (key == BS_KEY_MUTE) {
 		a.toggle_mute = state == BS_STATE_DOWN && !repeat;
 		a.feedback = a.toggle_mute && feedback;

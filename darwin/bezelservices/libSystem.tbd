@@ -5,5 +5,5 @@ install-name:    '/usr/lib/libSystem.B.dylib'
 current-version: 1
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ dyld_stub_binder, _sleep, _printf, _puts, _memset, _memcpy, _memcmp, _strlen, ___bzero ]
+    symbols:         [ dyld_stub_binder, _sleep, _printf, _puts, _memset, _memcpy, _memcmp, _strlen, ___bzero, _dlopen, _dlsym ]
 ...

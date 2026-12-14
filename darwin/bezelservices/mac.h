@@ -27,4 +27,9 @@ extern long long CGEventGetIntegerValueField(CGEventRef, u32);
 extern u64 CGEventGetFlags(CGEventRef);
 extern u32 CGEventGetType(CGEventRef);
 
+extern u32 CGMainDisplayID(void);
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+#define	RTLD_DEFAULT	((void *)-2)
+
 void bs_handle_event(CGEventRef);

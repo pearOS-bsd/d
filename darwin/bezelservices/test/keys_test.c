@@ -1,6 +1,7 @@
 /* cc -o keys_test keys_test.c && ./keys_test */
 #include <stdio.h>
 #include "../keys.h"
+#include "../osd.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
@@ -38,6 +39,14 @@ main(void)
 	CHECK(v == 1.0f);
 	for (i = 0; i < 64; i++) v = (float)(int)(bs_step_volume(v, -1, 1) * 100.0f + 0.5f) / 100.0f;
 	CHECK(v == 0.0f);
+
+	/* the on-screen display: what loginwindow's log showed on the Mac */
+	a = bs_decide(D1(0, 0x0a, 0), 0, 1); CHECK(a.show == 1);
+	a = bs_decide(D1(0, 0x0a, 1), 0, 1); CHECK(a.show == 1);
+	a = bs_decide(D1(7, 0x0b, 0), 0, 1); CHECK(a.show == 2);
+	a = bs_decide(D1(0, 0x0a, 0), BS_OPTION, 0); CHECK(a.show == 0);
+	CHECK(bs_osd_image(0, 0) == 23 && bs_osd_image(0, 1) == 4 && bs_osd_image(1, 0) == 5 && bs_osd_image(1, 1) == 4);
+	CHECK(bs_osd_chiclets(0.9375f, 0) == 9375 && bs_osd_chiclets(0.5f, 1) == 0 && bs_osd_chiclets(1.0f, 0) == 10000 && bs_osd_chiclets(0.0625f, 0) == 625);
 
 	printf("keys: %d failures\n", failures);
 	return (failures != 0);

@@ -2,6 +2,7 @@
  * ('vmvc') and kAudioDevicePropertyMute ('mute'); the feedback sound is the file of its own bundle (from the Mac, macdeps), played as a system sound. */
 #include "keys.h"
 #include "mac.h"
+#include "osd.h"
 
 #define	FIELD_SUBTYPE	0x53	/* the CGEvent fields that carry an NSSystemDefined event's subtype and data1 */
 #define	FIELD_DATA1	0x95
@@ -68,11 +69,39 @@ play_feedback(void)
 		AudioServicesPlaySystemSound(sound);
 }
 
+/* The display: what BezelServices calls, +[OSDManager sharedManager] of the Mac's own OSD.framework.  The framework picks the server (com.apple.SystemBanner, ControlCenter; else com.apple.OSDUIHelper)
+ * and drops the first request of a new connection, on the Mac as here. */
+static void
+show_osd(long long image, u32 msec, u32 chiclets)
+{
+	static void *manager, *(*send)(void *, void *, ...);
+	static void *show;
+	static int tried;
+
+	if (!tried) {
+		void *(*cls)(const char *), *(*sel)(const char *);
+
+		tried = 1;
+		if (dlopen("/System/Library/PrivateFrameworks/OSD.framework/OSD", 1 /* RTLD_LAZY */) == 0)
+			return;
+		cls = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "objc_getClass");
+		sel = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
+		send = (void *(*)(void *, void *, ...))dlsym(RTLD_DEFAULT, "objc_msgSend");
+		if (cls == 0 || sel == 0 || send == 0 || cls("OSDManager") == 0)
+			return;
+		show = sel("showImage:onDisplayID:priority:msecUntilFade:filledChiclets:totalChiclets:locked:");
+		manager = send(cls("OSDManager"), sel("sharedManager"));
+	}
+	if (manager != 0)
+		((void (*)(void *, void *, long long, u32, u32, u32, u32, u32, signed char))send)(manager, show, image, CGMainDisplayID(), BS_OSD_PRIORITY, msec, chiclets, BS_OSD_CHICLETS, 0);
+}
+
 void
 bs_handle_event(CGEventRef event)
 {
+	static long long image = BS_OSD_VOLUME;	/* of the last press: the release shows it again */
 	struct bs_action act;
-	u32 dev, muted = 0, m;
+	u32 dev, muted = 0, was_muted, m;
 	float v;
 
 	if (CGEventGetType(event) != 14 /* NX_SYSDEFINED */ || CGEventGetIntegerValueField(event, FIELD_SUBTYPE) != 8 /* NX_SUBTYPE_AUX_CONTROL_BUTTONS */)
@@ -81,18 +110,28 @@ bs_handle_event(CGEventRef event)
 	if ((dev = default_output()) == 0)
 		return;
 	(void)get(dev, FOURCC('m', 'u', 't', 'e'), &muted);
+	was_muted = muted;
 	if (act.step != 0 && get(dev, FOURCC('v', 'm', 'v', 'c'), &v)) {
 		v = bs_step_volume(v, act.step, act.fine);
 		/* a level above zero unmutes, zero mutes */
 		m = v <= 0.0f;
 		if (m != muted)
 			set(dev, FOURCC('m', 'u', 't', 'e'), &m);
+		muted = m;
 		set(dev, FOURCC('v', 'm', 'v', 'c'), &v);
 	}
 	if (act.toggle_mute) {
 		m = !muted;
 		set(dev, FOURCC('m', 'u', 't', 'e'), &m);
 		act.feedback = act.feedback && muted;
+		muted = m;
+	}
+	if (act.show != 0) {
+		if (act.show == 1)
+			image = bs_osd_image(was_muted != 0, muted != 0);
+		v = 0.0f;
+		(void)get(dev, FOURCC('v', 'm', 'v', 'c'), &v);
+		show_osd(image, act.show == 1 ? BS_OSD_MSEC_DOWN : BS_OSD_MSEC_UP, bs_osd_chiclets(v, muted != 0));
 	}
 	if (act.feedback)
 		play_feedback();

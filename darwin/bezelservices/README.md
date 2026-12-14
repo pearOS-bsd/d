@@ -21,6 +21,12 @@ evdev KEY_VOLUMEUP/DOWN/MUTE -> WindowServer: NSSystemDefined subtype 8 (no key 
 | mute | toggles mute |
 | release of a volume key, unmuting | `volume.aiff` of the plug-in's bundle, when the global default `com.apple.sound.beep.feedback` is on; Shift inverts it |
 | Option + volume or mute | opens the Sound settings |
+| press, repeat, release of volume or mute | the on-screen display (below) |
+
+The display is `-[OSDManager showImage:onDisplayID:priority:msecUntilFade:filledChiclets:totalChiclets:locked:]` of `OSD.framework`:
+image 23 (volume), 4 (muted, also a level of zero), 5 (the press that unmutes), priority 500, 4000 ms on a press or repeat and
+1000 ms on the release, chiclets = level x 10000 of 10000.  On macOS 26 the framework sends it to ControlCenter
+(`com.apple.SystemBanner`), which draws it (pearOS: `apps/controlcenter-cocoa/CCBanner.m`; `docs/development/VOLUME-HUD.md`).
 
 Registration differs: BezelServices reserves symbolic hot keys (`CGSSetSymbolicHotKeyWithExclusion`); WindowServer does not
 deliver hot keys yet, so the agent uses an event tap for `NSSystemDefined`, which sees the same events.
@@ -29,7 +35,7 @@ deliver hot keys yet, so the agent uses an event tap for `NSSystemDefined`, whic
 
 ## Not done
 
-The on-screen volume display, Option + key opening the Sound settings, the repeated beeps at full volume, the brightness and
+Option + key opening the Sound settings, the repeated beeps at full volume, the brightness and
 media keys, and "Play feedback when volume is changed" in a settings window.
 
 ## Test
