@@ -91,3 +91,16 @@ my_stat(const char *path, void *buf)
 }
 INTERPOSE(i5, my_open, open)
 INTERPOSE(i6, my_stat, stat)
+extern void CAAssertRtn(const char *file, int line, const char *fmt, ...);
+static void
+my_assert(const char *file, int line, const char *fmt, const char *a, const char *b)
+{
+	char l[600];
+	int n = snprintf(l, sizeof(l), "CAAssert %s:%d: ", file, line);
+
+	n += snprintf(l + n, sizeof(l) - (unsigned long)n, fmt, a, b);
+	l[n++] = '\n';
+	write(2, l, (unsigned long)n);
+	CAAssertRtn(file, line, "%s", "traced");
+}
+INTERPOSE(i7, my_assert, CAAssertRtn)
