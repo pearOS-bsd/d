@@ -3,6 +3,8 @@
 #include "mach.h"
 #include "objects.h"
 #include "io.h"
+#include "notify.h"
+#include "cf.h"
 
 #define SEND_MSG 1
 #define RCV_MSG 2
@@ -148,8 +150,43 @@ get_property(u32 rp, u32 id, u32 obj, struct address a, const void *qual, u32 ql
 }
 
 /* ---- one request ---- */
+/* the device a description of an IO context names: its "device id", or its "uid" */
+static int
+description_device(const u8 *data, u32 len)
+{
+	CFDataRef d = CFDataCreate(0, data, (long)len);
+	CFTypeRef p = d ? CFPropertyListCreateWithData(0, d, 0, 0, 0) : 0;
+	int device = -1, part, n = 0, i;
+
+	if (p && CFGetTypeID(p) == CFDictionaryGetTypeID()) {
+		CFStringRef key = CFStringCreateWithCString(0, "device id", kCFStringEncodingUTF8), uid_key = CFStringCreateWithCString(0, "uid", kCFStringEncodingUTF8);
+		CFTypeRef v = CFDictionaryGetValue(p, key);
+		struct device *dev = 0;
+
+		if (v && CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue(v, 3 /* SInt32 */, &n))
+			dev = device_of((u32)n, &part);
+		if (dev && part == PART_DEVICE)
+			device = (int)(dev - devices);
+		else if ((v = CFDictionaryGetValue(p, uid_key)) && CFGetTypeID(v) == CFStringGetTypeID()) {
+			char uid[64];
+
+			if (CFStringGetCString(v, uid, sizeof(uid), kCFStringEncodingUTF8))
+				for (i = 0; i < MAX_DEVICES; i++)
+					if (devices[i].used && !strcmp(devices[i].uid, uid))
+						device = i;
+		}
+		CFRelease(key);
+		CFRelease(uid_key);
+	}
+	if (p)
+		CFRelease(p);
+	if (d)
+		CFRelease(d);
+	return (device);
+}
+
 static void
-request(u32 *m)
+request(u32 *m, u32 pid)
 {
 	u32 id = m[5], rp = m[2];
 	int complex = (m[0] & 0x80000000u) != 0;
@@ -159,10 +196,13 @@ request(u32 *m)
 	switch (id) {
 	case 1010000: case 1010037: case 1010053: case 1010060: case 1010061: case 1010062: case 1010066: case 1010071:	/* System_Open and its later forms */
 		if (log_requests)
-			logf_("coreaudiod: open %u\n", id);
+			logf_("coreaudiod: open %u by %u\n", id, pid);
+		if (complex)		/* the port the client hears of changes on */
+			client_open(pid, m[7]);
 		reply(rp, id, 0);
 		return;
 	case 1010001:
+		client_close(pid);
 		reply(rp, id, 0);
 		return;
 	case 1010002: {			/* System_GetObjectInfo: the object's port, class and base class */
@@ -179,21 +219,21 @@ request(u32 *m)
 		ndr(r + 10);
 		r[12] = cls;
 		r[13] = base;
-		if (log_requests)
-			logf_("coreaudiod: object info of %u\n", obj);
+
 		send_reply(r, rp, id, 0x38, 1);
 		return;
 	}
 	case 1010003: {			/* System_CreateIOContext: a property list that describes it */
-		u32 ctx;
-		int ret = io_context_create(&ctx);
+		u32 ctx = 0;
+		int ret = FOURCC('!', 'd', 'a', 't');
 
 		if (complex) {
 			u64 p;
 
 			memcpy(&p, m + 7, 8);
-			if (log_requests && m[10] < 3000)
-				logf_("coreaudiod: create IO context (%u bytes of description) -> %u\n", m[10], ctx);
+			ret = io_context_create(description_device((const u8 *)p, m[10]), &ctx);
+			if (log_requests)
+				logf_("coreaudiod: create IO context (%u bytes of description) -> %u, 0x%x\n", m[10], ctx, ret);
 			vm_deallocate(mach_task_self_, p, m[10]);
 		}
 		reply_value(rp, id, ret, &ctx, 4);
@@ -296,9 +336,12 @@ request(u32 *m)
 			vm_deallocate(mach_task_self_, data, m[14]);
 		return;
 	}
-	case 1010035: case 1010036:	/* listeners: nothing changes yet */
+	case 1010035: case 1010036:	/* Object_AddPropertyListener, RemovePropertyListener: one-way messages */
 		a.selector = m[9]; a.scope = m[10]; a.element = m[11];
-		log_prop(id, m[8], a, 0, 0);
+		if (id == 1010035)
+			listener_add(pid, m[8], a);
+		else
+			listener_remove(pid, m[8], a);
 		reply(rp, id, 0);
 		return;
 	}
@@ -311,6 +354,7 @@ int
 main(int argc, char **argv)
 {
 	static u32 buf[16384];
+	u64 polled = 0;
 	int kr;
 
 	(void)argc; (void)argv;
@@ -325,14 +369,24 @@ main(int argc, char **argv)
 	if (service)
 		mach_port_insert_member(mach_task_self_, service, pset);
 	service = hald;		/* the objects answer on the port the client found */
-	io_init(pset);
+	io_init();
+	notify_init();
+	devices_scan(1);
 	for (;;) {
-		kr = mach_msg(buf, RCV_MSG, 0, sizeof(buf), pset, 0, 0);
+		/* receive, with the sender's audit token (the clients are told apart by their process), and a timeout: the mixer and the cards are looked at twice a second */
+		kr = mach_msg(buf, RCV_MSG | 0x100 | (3 << 24), 0, sizeof(buf), pset, 500, 0);
+		if (mach_absolute_time() - polled > 400000000ul) {
+			polled = mach_absolute_time();
+			devices_scan(0);
+			devices_poll();
+		}
+		if (kr == 0x10004003)		/* MACH_RCV_TIMED_OUT */
+			continue;
 		if (kr) {
 			logf_("coreaudiod: receive 0x%x\n", kr);
 			continue;
 		}
-		if (!io_message(buf))
-			request(buf);
+		/* the trailer follows the message: type, size, sequence number, security token (2 words), audit token (8 words: the 6th is the process) */
+		request(buf, buf[(buf[1] + 3) / 4 + 10]);
 	}
 }

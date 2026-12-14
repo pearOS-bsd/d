@@ -5,5 +5,5 @@ install-name:    '/System/Library/Frameworks/CoreAudio.framework/Versions/A/Core
 current-version: 1
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ _AudioObjectGetPropertyData, _AudioDeviceCreateIOProcID, _AudioDeviceStart, _AudioDeviceStop, _AudioDeviceDestroyIOProcID ]
+    symbols:         [ _AudioObjectGetPropertyData, _AudioObjectSetPropertyData, _AudioObjectIsPropertySettable, _AudioObjectHasProperty, _AudioObjectAddPropertyListener, _AudioDeviceCreateIOProcID, _AudioDeviceStart, _AudioDeviceStop, _AudioDeviceDestroyIOProcID ]
 ...
