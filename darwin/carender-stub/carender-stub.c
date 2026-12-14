@@ -100,8 +100,8 @@ static void keep_port(u32 msg, u32 desc, u32 name)
 }
 static u32 nwatch;
 static u32 qdebug;
-static struct { u32 pid, port; } clients[64];	/* the client port of each registered client (the second port of CASRegisterClient: CA::Context::client_port), by the pid of the audit trailer */
-static u32 nclients;
+#include "client_ports.h"
+static client_ports_t clients;	/* the client ports of the registered clients (the second port of CASRegisterClient: CA::Context::client_port), by the pid of the audit trailer */
 /* the port that each registered client (each CAContext) commits to, and its context id: CASDeleteClient (0x9d0b, what CA::Context::destroy sends, QuartzCore of macOS 26.7.2) arrives on that port and names nothing else */
 #define NCTX 1024
 static struct { u32 port, id; } ctxs[NCTX];
@@ -144,16 +144,21 @@ static void ca_requests(void)
 					break;
 				}
 		}
-		if (type == 11 && len >= 16) {		/* the luma of a backdrop (WindowServer): BackdropDidChangeLuma, MIG simpleroutine 0x9dd9 (CA::OGL::update_backdrop_luma, decompiled): 44 bytes, NDR, u64 the layer, f32 the luma; on the client's port */
-			u32 pid = *(u32 *)(rb + 8), j, port = 0;
-			for (j = 0; j < nclients && j < 64; j++) if (clients[j].pid == pid) port = clients[j].port;
-			if (port) {
-				u32 lm[11], k2;
+		if (type == 11 && len >= 16) {		/* the luma of a backdrop (WindowServer): BackdropDidChangeLuma, MIG simpleroutine 0x9dd9 (CA::OGL::update_backdrop_luma, decompiled): 44 bytes, NDR, u64 the layer, f32 the luma */
+			u32 pid = *(u32 *)(rb + 8), j, sent = 0;
+			/* a program registers more than once (the Finder: once more for every menu it opens), and the record does not say which registration owns the layer: the report goes to every live port of the pid,
+			 * the program looks the layer up by its id (____Z23CABackdropDidChangeLumayf_block_invoke, process wide).  Only the newest port got it before: after a menu the window's glass heard nothing and kept the style of the last report it had */
+			for (j = 0; j < clients.n; j++) {
+				u32 lm[11], k2; int kr4;
+				if (clients.c[j].pid != pid || !clients.c[j].port) continue;
 				for (k2 = 0; k2 < 11; k2++) lm[k2] = 0;
-				lm[0] = 0x13; lm[1] = 44; lm[2] = port; lm[5] = 0x9dd9; lm[7] = 1;
+				lm[0] = 0x13; lm[1] = 44; lm[2] = clients.c[j].port; lm[5] = 0x9dd9; lm[7] = 1;
 				lm[8] = *(u32 *)(rb + 12); lm[9] = *(u32 *)(rb + 16); lm[10] = *(u32 *)(rb + 20);
-				{ int kr4 = mach_msg(lm, 0x11 /* SEND_MSG | SEND_TIMEOUT */, 44, 0, 0, 0, 0); if (qdebug) { out("carender-stub: luma to "); hex(port, 8); out(" kr "); hex((u32)kr4, 8); out("\n"); } }
-			} else if (qdebug) { out("carender-stub: luma for unknown pid "); hex(pid, 8); out("\n"); }
+				kr4 = mach_msg(lm, 0x11 /* SEND_MSG | SEND_TIMEOUT */, 44, 0, 0, 0, 0);
+				if (kr4 == 0x10000003 /* MACH_SEND_INVALID_DEST */) clients.c[j].port = 0; else sent++;
+				if (qdebug) { out("carender-stub: luma to "); hex(clients.c[j].port, 8); out(" kr "); hex((u32)kr4, 8); out("\n"); }
+			}
+			if (qdebug && !sent) { out("carender-stub: luma for unknown pid "); hex(pid, 8); out("\n"); }
 		}
 		for (i = 8 + len; i < rn; i++) rb[i - 8 - len] = rb[i];
 		rn -= 8 + len;
@@ -711,9 +716,8 @@ main(void)
 			}
 			if (buf[0] & 0x80000000) { send_registered(buf[7]); send_registered(buf[10]); }
 			{	/* the client's port by its pid (word 10 of the audit trailer) */
-				u32 tr = (buf[1] + 3) / 4, pid = tr + 10 < 4000 ? buf[tr + 10] : 0, j, slot = nclients < 64 ? nclients : 63;
-				for (j = 0; j < nclients && j < 64; j++) if (clients[j].pid == pid) slot = j;
-				clients[slot].pid = pid; clients[slot].port = buf[10]; if (slot == nclients && nclients < 64) nclients++;
+				u32 tr = (buf[1] + 3) / 4, pid = tr + 10 < 4000 ? buf[tr + 10] : 0;
+				client_ports_add(&clients, pid, buf[10]);
 				if (qdebug) { out("carender-stub: client pid "); hex(pid, 8); out(" port "); hex(buf[10], 8); out(" ports "); hex(buf[7], 8); out(" "); hex(buf[13], 8); out(" "); hex(buf[16], 8); out("\n"); }
 			}
 			out("carender-stub: answered the register, client "); hex(client_id, 8); out("\n");

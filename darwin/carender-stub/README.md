@@ -16,6 +16,10 @@ Found with the real Dock: the first message is id 40202 (0x9d0a), complex, 108 b
 
 After these the Dock stops in an assertion of its own QuartzCore, `(scheduled)` in `commit_transaction` (CAContextInternal.mm, line 3725).  `casid.sh`-style search: the function that sends an id has `movabsq $0xID00000000` in its code.
 
+## The luma of a backdrop (BackdropDidChangeLuma, 0x9dd9)
+
+The window server sends a record (pid, layer id, luma); the stub sends the message to every live client port registered by that pid (`client_ports.h`, `test_client_ports.c`).  A program registers more than once: the Finder registers one more render client for every menu it opens (seen on pearOS: "answered the register" goes up by one per File menu).  With one port per pid, newest wins, the reports went to the menu's port after the first menu; the window's Liquid Glass kept the style of the last report it had (after a live switch to Dark the toolbar capsules stayed light).  A port that answers MACH_SEND_INVALID_DEST is dropped.  Apple's server sends to the port of the context that owns the backdrop; which of the pid's registrations that is, the record does not say (not done).
+
 ## The command stream (0x9c42), what is known (REA on QuartzCore, `Server::server_thread`, `CmdStreamMsg::run`, `Decoder::Decoder`)
 
 - The message is not complex (bits 0x1100, no reply port); the body is `u32 0` (the descriptor count), then the stream from message offset 0x1c to its end.

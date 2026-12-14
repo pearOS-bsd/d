@@ -1,0 +1,15 @@
+name: carender-stub
+on:
+  push:
+    paths: ["darwin/carender-stub/**", ".github/workflows/carender-stub.yml"]
+  pull_request:
+    paths: ["darwin/carender-stub/**", ".github/workflows/carender-stub.yml"]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Client port table (host test)
+        run: cc -Wall -Wextra -o /tmp/test_client_ports darwin/carender-stub/test_client_ports.c && /tmp/test_client_ports
+      - name: Compile the Mach-O object
+        run: clang --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c darwin/carender-stub/carender-stub.c -o /tmp/carender-stub.o
