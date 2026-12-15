@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 jobs:
   live:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Apple's AE.framework against Apple's appleeventsd and against ours
