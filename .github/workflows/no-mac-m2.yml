@@ -1,0 +1,76 @@
+name: no-Mac M2 (daemons on our own libraries)
+# M2 of docs/development/NO-MAC-ROADMAP.md: launchd, notifyd and distnoted run on libSystem, libdispatch, libxpc, libobjc and libc++ that were built from source on FreeBSD,
+# under darwinator with the dyld cache refused, in a root that holds no Apple file (darwin/no-mac/m2.sh).  The Mac jobs run the same client against Apple's distnoted and ours.
+on:
+  push:
+    paths: ['darwin/no-mac/**', 'darwin/distnoted/**', 'darwin/notifyd/**', 'darwin/launchd/**', '.github/workflows/no-mac-m2.yml']
+  pull_request:
+    paths: ['darwin/no-mac/**', 'darwin/distnoted/**', '.github/workflows/no-mac-m2.yml']
+  workflow_dispatch:
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: dntest against Apple's distnoted and ours
+        run: sh darwin/distnoted/test/mac.sh "$RUNNER_TEMP/dn" 2>&1 | tee mac.log
+      - name: The two outputs are identical (except the TIME lines)
+        run: grep -q "IDENTICAL" mac.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "dntest-${{ matrix.os }}", path: "${{ runner.temp }}/dn/*.out" }
+  freebsd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: d }
+      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libsystem, ref: feat/no-mac-m2, path: libsystem } }
+      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libxpc, ref: feat/no-mac-m2, path: libxpc } }
+      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libdispatch, ref: feat/no-mac-m2, path: libdispatch } }
+      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libobjc, ref: feat/objc4, path: libobjc } }
+      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libcxx, ref: feat/no-mac-m2, path: libcxx } }
+      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/dyld, path: dyld } }
+      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/darwinator, path: darwinator } }
+      - name: Build everything and run m2.sh on FreeBSD
+        uses: cross-platform-actions/action@v1.7.0
+        with:
+          operating_system: freebsd
+          version: '14.5'
+          memory: 8G
+          cpu_count: 4
+          shell: sh
+          run: |
+            set -e
+            sudo pkg install -y git python3 perl5 llvm21 >/dev/null
+            REL="$(freebsd-version -u | sed 's/-p[0-9]*$//')"
+            fetch -q -o /tmp/src.txz "https://download.freebsd.org/releases/amd64/$REL/src.txz"
+            sudo tar -xf /tmp/src.txz -C / usr/src/sys
+            (cd darwinator && make SYSDIR=/usr/src/sys)
+            sudo kldload "$PWD/darwinator/darwinator.ko"
+            W=/tmp/oss; R=/tmp/root; M=/tmp/m2root; D=/tmp/dout; DY=$PWD/dyld
+            t0=$(date +%s)
+            sh libsystem/tools/build.sh "$DY" $W $R > libsystem.log 2>&1 || { tail -40 libsystem.log; exit 1; }
+            sh libobjc/tools/build.sh "$DY" $W $R > objc.log 2>&1 || { tail -40 objc.log; exit 1; }
+            export PEAR_LDEXTRA="-needed_library $R/usr/lib/libobjc.A.dylib"
+            sh libdispatch/tools/build.sh $W $R > dispatch.log 2>&1 || { tail -40 dispatch.log; exit 1; }
+            mkdir -p /tmp/xpcout; sh libxpc/tools/build.sh /tmp/xpcout $W > xpc.log 2>&1 || { tail -40 xpc.log; exit 1; }
+            cp /tmp/xpcout/libxpc.dylib $R/usr/lib/system/
+            unset PEAR_LDEXTRA
+            git clone -q --depth 1 --branch release/21.x --filter=blob:none --sparse https://github.com/llvm/llvm-project $W/llvm-libcxx
+            (cd $W/llvm-libcxx && git sparse-checkout set libcxx/include libcxx/src libcxx/vendor libcxxabi/include libcxxabi/src libunwind/include libunwind/src libc compiler-rt/lib/builtins compiler-rt/include)
+            sh libsystem/tools/compiler-rt.sh $W/llvm-libcxx $R $W > rt.log 2>&1 || { tail -40 rt.log; exit 1; }
+            sh libsystem/tools/small-libs.sh "$DY" $W $R libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl > small.log 2>&1 || { tail -40 small.log; exit 1; }
+            sh libsystem/tools/umbrella.sh "$DY" $W $R "libcompiler_rt libdispatch libxpc libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl" || exit 1
+            sh libcxx/tools/build.sh $W/llvm-libcxx $W $R > cxx.log 2>&1 || { tail -40 cxx.log; exit 1; }
+            mkdir -p $D; (cd d/darwin && sh distnoted/build.sh $D)
+            sh d/darwin/no-mac/assemble.sh $R "$PWD/d" $D $M | tee assemble.log
+            [ ! -s assemble.log ] || { echo "the root has imports that nothing exports"; exit 1; }
+            echo "build: $(( $(date +%s) - t0 )) s"
+            sudo sh d/darwin/no-mac/m2.sh $M /tmp/m2out | tee m2.log
+            grep "^OK" m2.log
