@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- the Mac's job (/System/Library/LaunchDaemons/com.apple.powerd.plist), with the program where the other daemons of pearOS are, without the XPC services that powerd of pearOS does not serve yet (README.md) -->
+	<key>Label</key><string>com.apple.powerd</string>
+	<key>Program</key><string>/usr/libexec/pearos/powerd</string>
+	<key>ProgramArguments</key><array><string>/usr/libexec/pearos/powerd</string></array>
+	<key>KeepAlive</key><true/>
+	<key>RunAtLoad</key><true/>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.PowerManagement.control</key><true/>
+	</dict>
+</dict>
+</plist>
