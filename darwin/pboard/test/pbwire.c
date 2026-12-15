@@ -203,7 +203,9 @@ main(int argc, char **argv)
 		{ const unsigned char *u = xpc_dictionary_get_uuid(r1, P "uuid"); if (u) { int i; for (i = 0; i < 16; i++) ub[i] = u[i]; } }
 		m = req(P "get-counts", pbuuid); r1 = xpc_connection_send_message_with_reply_sync(conn, m); gen = xpc_dictionary_get_uint64(r1, P "generation"); chg = xpc_dictionary_get_uint64(r1, P "change");
 		m = req(P "register-entries", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen); xpc_dictionary_set_uint64(m, P "change", chg);
-		a = xpc_array_create(0, 0); e = entry(1, "com.pearos.test.lazy", 0, 1); xpc_array_append_value(a, e); xpc_release(e);
+		a = xpc_array_create(0, 0); e = entry(1, "com.pearos.test.lazy", 0, 1);
+		{ unsigned char pu[16]; arc4random_buf(pu, 16); xpc_dictionary_set_uuid(e, "uuid", pu); }
+		xpc_array_append_value(a, e); xpc_release(e);
 		e = entry(1, "public.utf8-plain-text", "plain", 0); xpc_array_append_value(a, e); xpc_release(e);
 		xpc_dictionary_set_value(m, P "entry-array", a); xpc_release(a); step("A register-entries (one promise, one with data)", m);
 		m = req(P "refresh-cache", ub); xpc_dictionary_set_uint64(m, P "change", 0); xpc_dictionary_set_bool(m, P "includeAvailableData", 1);
