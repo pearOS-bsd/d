@@ -22,7 +22,7 @@ jobs:
           sh -n darwin/launchd/test/one-instance.sh
           grep -q 'runs already' darwin/launchd/launchd.c
           grep -q 'no second instance' darwin/launchd/launchd.c
-      - name: Multiple instances (the test needs the lab VM; here: the script is valid, the WebKit job plists parse and say _MultipleInstances)
+      - name: "Multiple instances (script valid, WebKit job plists parse and say _MultipleInstances)"
         run: |
           sh -n darwin/launchd/test/multi-instance.sh
           grep -q 'JSTATIC' darwin/launchd/launchd.c
