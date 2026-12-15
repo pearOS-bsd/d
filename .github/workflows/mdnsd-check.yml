@@ -1,0 +1,17 @@
+name: mdnsd-check
+on:
+  push:
+    paths: ['bsd/mdnsd/**', '.github/workflows/mdnsd-check.yml']
+  pull_request:
+    paths: ['bsd/mdnsd/**', '.github/workflows/mdnsd-check.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the check programs (Mach-O, cross compiled)
+        run: |
+          CC=clang sh bsd/mdnsd/check/build.sh "$PWD/out"
+          file out/dnssdcheck out/gai | grep -c "Mach-O 64-bit x86_64 executable" | grep -qx 2
