@@ -4,7 +4,7 @@
 D="${1:-/var/tmp/pearos-cups-smoke}"; B=/usr/local; PORT=19100; fail=0
 export CUPS_SERVER="$D/run/cupsd"
 ok() { echo "ok: $1"; }; no() { echo "FAIL: $1"; fail=1; }
-pkill -f "cupsd -c $D/conf" 2>/dev/null; rm -rf "$D"; mkdir -p "$D/conf" "$D/spool" "$D/log" "$D/cache" "$D/run" "$D/out"; chmod 755 "$D" "$D/out"
+pkill -f "cupsd -[cC] $D/conf" 2>/dev/null; rm -rf "$D"; mkdir -p "$D/conf" "$D/spool" "$D/log" "$D/cache" "$D/run" "$D/out"; chmod 755 "$D" "$D/out"
 cp "$(dirname "$0")/../cupsd.conf" "$D/conf/cupsd.conf.mac"
 sed -e "s|/private/var/run/cupsd|$D/run/cupsd|" -e '/^IdleExitTimeout/d' -e 's|^LogLevel warn|LogLevel info|' "$D/conf/cupsd.conf.mac" > "$D/conf/cupsd.conf"
 sed -e "s|^SystemGroup .*|SystemGroup wheel|" -e "s|^FileDevice no|FileDevice no|" -e "s|/private/var/log/cups|$D/log|" -e "s|/private/var/spool/cups/cache|$D/cache|" \
@@ -22,5 +22,5 @@ $B/bin/lp -d testq -o raw "$D/in.txt" > "$D/lp.out" 2>&1; grep -q "request id is
 for i in 1 2 3 4 5 6 7 8; do cmp -s "$D/in.txt" "$D/out/raw.out" && break; sleep 1; done
 cmp -s "$D/in.txt" "$D/out/raw.out" && ok "raw job: the printer got exactly the file" || no "raw job bytes: $(wc -c < "$D/out/raw.out") of $(wc -c < "$D/in.txt"); $(grep '^E' "$D/log/error_log" | tail -2)"
 $B/bin/lpstat -W completed -o | grep -q "^testq-" && ok "lpstat -W completed lists the job" || no "completed list empty"
-pkill -f "cupsd -c $D/conf"; pkill -f "nc -l $PORT"
+pkill -f "cupsd -[cC] $D/conf"; pkill -f "nc -l $PORT"
 [ $fail = 0 ] && echo "ALL OK" || echo "FAILURES"; exit $fail
