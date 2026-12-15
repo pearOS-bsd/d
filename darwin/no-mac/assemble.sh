@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Puts together the root that m2.sh runs in, from files that were all built from source:
+#   sh assemble.sh LIBS DREPO DNOTED ROOT
+#   LIBS    the OUT directory of libsystem/tools/build.sh (+ umbrella.sh, small-libs.sh, compiler-rt.sh), libdispatch, libxpc, libobjc and libcxx build.sh:
+#           holds usr/lib/dyld, libSystem.B.dylib, libobjc.A.dylib, libc++*.dylib and usr/lib/system/*
+#   DREPO   a checkout of pearOS-bsd/d (the launchd source and the job plists)
+#   DNOTED  where distnoted/build.sh wrote distnoted and dntest;  launchd and lookuptest are built here (make)
+# Lists, at the end, the symbols that a Mach-O of the root imports and no dylib of the root exports (names only): these must be none.
+set -e
+L=$1; D=$2; N=$3; R=$4
+[ -n "$R" ] || { echo "usage: $0 LIBS DREPO DNOTED ROOT"; exit 1; }
+rm -rf $R/usr/lib; mkdir -p $R/usr/lib $R/usr/libexec/pearos/jobs $R/tmp $R/dev $R/var/run/pearos-jobs $R/etc
+cp -R $L/usr/lib/dyld $L/usr/lib/libSystem.B.dylib $L/usr/lib/libobjc*.dylib $L/usr/lib/libc++* $L/usr/lib/system $R/usr/lib/
+(cd $D/darwin/launchd && make launchd lookuptest >/dev/null)
+cp $D/darwin/launchd/launchd $D/darwin/launchd/lookuptest $N/distnoted $N/dntest $R/usr/libexec/pearos/
+cp $D/darwin/distnoted/launchd/com.apple.distnoted.xpc.daemon.plist $R/usr/libexec/pearos/jobs/
+NM=${NM:-/usr/local/llvm21/bin/llvm-nm}; T=$(mktemp -d)
+find $R -name "*.dylib" -type f | while read f; do $NM -gU $f 2>/dev/null; done | awk '{print $NF}' | sort -u > $T/all.exp
+for f in $(find $R -type f \( -name "*.dylib" -o -path "*/libexec/pearos/*" \) ! -name "*.plist"); do
+	m=$($NM -u $f 2>/dev/null | awk '{print $NF}' | sort -u | comm -23 - $T/all.exp)
+	[ -z "$m" ] || { echo "== ${f#$R/}: $(echo "$m" | wc -l | tr -d ' ') imports that nothing in the root exports"; echo "$m" | tr '\n' ' '; echo; }
+done
+rm -rf $T
