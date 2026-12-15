@@ -6,7 +6,8 @@
 W=${1:?workdir}; H="$(cd "$(dirname "$0")" && pwd)"; mkdir -p "$W"; W=$(cd "$W" && pwd)
 U=$(id -u); D=gui/$U; E="$W/evidence.txt"
 { clang -fblocks -O1 -Wall -Wno-unused-function -o "$W/pboard" "$H/../pboard.c" "$H/../pbcore.c" &&
-  clang -O1 -o "$W/pbclient" "$H/pbclient.c" -framework ApplicationServices -framework CoreFoundation; } || exit 2
+  clang -O1 -o "$W/pbclient" "$H/pbclient.c" -framework ApplicationServices -framework CoreFoundation &&
+  clang -O1 -fobjc-arc -o "$W/nsclient" "$H/nsclient.m" -framework AppKit; } || exit 2
 say() { echo "## $*" | tee -a "$E"; }
 job() { launchctl print $D/com.apple.pboard 2>&1 | grep -E 'program =|state =|^\s+pid =|path =' | head -6 | tee -a "$E"; }
 scenario() {
@@ -18,6 +19,14 @@ scenario() {
 	echo "## get"; "$c" get
 	echo "## watch while another process changes it"; "$c" watch 3 & sleep 1; "$c" set "third" > /dev/null; wait
 	echo "## get"; "$c" get
+	# NSPasteboard (AppKit): the pasteboards applications use, each written by one process and read by another
+	n="$W/nsclient"
+	for pbn in general drag find font ruler com.pearos.named; do
+		echo "## NSPasteboard $pbn: set, then get from another process"; "$n" set $pbn "text for $pbn"; "$n" get $pbn
+	done
+	echo "## NSPasteboard general: a lazy owner (data on demand) and a reader in another process"
+	"$n" lazy general & sleep 1; "$n" get general; wait
+	echo "## the owner is gone: the promised data"; "$n" get general
 }
 say "domain"; launchctl print $D 2>&1 | head -3 | tee -a "$E"
 say "Apple's job before"; job
