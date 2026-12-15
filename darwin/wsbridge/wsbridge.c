@@ -38,8 +38,11 @@ extern unsigned long time(void *t);
 extern long lseek(int fd, long off, int whence);
 extern void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off);
 extern int ftruncate(int fd, long len);
+extern int munmap(void *addr, unsigned long len);
 extern int mach_make_memory_entry_64(u32 task, u64 *size, u64 offset, int perm, u32 *handle, u32 parent);
 extern char *getenv(const char *name);
+extern void *dlopen(const char *path, int mode);
+extern void *dlsym(void *handle, const char *name);
 
 #define	MACH_SEND_MSG	1
 #define	MACH_RCV_MSG	2
@@ -168,6 +171,63 @@ new_port(u32 pid, int fd)
 	return (p);
 }
 
+/* The IOSurface of a screen capture (HWCaptureDesktop, reply 30358): the client's SkyLight takes a port of an IOSurface and makes a CGImage of it (_SLSHWCaptureDesktop -> create_image_from_iosurface).
+ * WindowServer is a FreeBSD program and sends the pixels as shared memory; this program makes the surface with the calls of the frameworks and gives its port (the surface lives as long as a port does).
+ * The frameworks are loaded at the first capture only.  Returns the port, 0 on failure. */
+static u32
+capture_surface(int pfd, u32 w, u32 h)
+{
+	static void *(*cfnum)(void *, long, const void *), *(*cfstr)(void *, const char *, u32), *(*cfdict)(void *, const void **, const void **, long, const void *, const void *), *(*create)(void *);
+	static void (*cfrelease)(void *);
+	static int (*lock)(void *, u32, u32 *), (*unlock)(void *, u32, u32 *);
+	static unsigned char *(*base)(void *);
+	static unsigned long (*rowbytes)(void *);
+	static u32 (*mkport)(void *);
+	static const void *keycb, *valcb;
+	static const char *names[5] = { "IOSurfaceWidth", "IOSurfaceHeight", "IOSurfaceBytesPerElement", "IOSurfacePixelFormat", "IOSurfaceBytesPerRow" };
+	const void *keys[5], *vals[5];
+	int num[5], i;
+	void *props, *surface;
+	unsigned char *src, *dst;
+	unsigned long len = (unsigned long)w * 4 * h, row;
+	u32 port, y;
+
+	if (w == 0 || h == 0 || w > 16384 || h > 16384)
+		return (0);
+	if (!create) {
+		void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation", 2), *io = dlopen("/System/Library/Frameworks/IOSurface.framework/Versions/A/IOSurface", 2);
+
+		if (!cf || !io) { out("wsbridge: capture: CoreFoundation or IOSurface does not load\n"); return (0); }
+		*(void **)&cfnum = dlsym(cf, "CFNumberCreate"); *(void **)&cfstr = dlsym(cf, "CFStringCreateWithCString"); *(void **)&cfdict = dlsym(cf, "CFDictionaryCreate"); *(void **)&cfrelease = dlsym(cf, "CFRelease");
+		keycb = dlsym(cf, "kCFTypeDictionaryKeyCallBacks"); valcb = dlsym(cf, "kCFTypeDictionaryValueCallBacks");
+		*(void **)&lock = dlsym(io, "IOSurfaceLock"); *(void **)&unlock = dlsym(io, "IOSurfaceUnlock"); *(void **)&base = dlsym(io, "IOSurfaceGetBaseAddress");
+		*(void **)&rowbytes = dlsym(io, "IOSurfaceGetBytesPerRow"); *(void **)&mkport = dlsym(io, "IOSurfaceCreateMachPort");
+		*(void **)&create = dlsym(io, "IOSurfaceCreate");
+		if (!create || !cfnum || !cfstr || !cfdict || !lock || !base || !rowbytes || !mkport || !keycb || !valcb) { *(void **)&create = 0; out("wsbridge: capture: a call is missing\n"); return (0); }
+	}
+	num[0] = (int)w; num[1] = (int)h; num[2] = 4; num[3] = 0x42475241 /* 'BGRA' */; num[4] = (int)w * 4;
+	for (i = 0; i < 5; i++) { keys[i] = cfstr(0, names[i], 0x08000100 /* UTF-8 */); vals[i] = cfnum(0, 9 /* kCFNumberIntType */, &num[i]); }
+	props = cfdict(0, keys, vals, 5, keycb, valcb);
+	surface = create(props);
+	cfrelease(props);
+	for (i = 0; i < 5; i++) { cfrelease((void *)keys[i]); cfrelease((void *)vals[i]); }
+	if (!surface) { out("wsbridge: capture: no surface\n"); return (0); }
+	src = mmap(0, len, 1, 1, pfd, 0);
+	port = 0;
+	if ((long)src != -1 && lock(surface, 0, 0) == 0) {
+		dst = base(surface);
+		row = rowbytes(surface);
+		for (y = 0; y < h; y++)
+			copy(dst + y * row, src + (unsigned long)y * w * 4, (unsigned long)w * 4);
+		unlock(surface, 0, 0);
+		port = mkport(surface);
+	}
+	if ((long)src != -1)
+		munmap(src, len);
+	cfrelease(surface);
+	return (port);
+}
+
 /* the datagram of WindowServer (a message, then payloads, with descriptors from SCM_RIGHTS) -> a Mach message in rp for the client */
 static int
 get_reply(int fd, u32 pid, u32 reply_remote)
@@ -228,6 +288,21 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 				int pfd = (name >= 1 && (int)name <= nfds) ? fds[name - 1] : -1;
 				long fsz = pfd >= 0 ? lseek(pfd, 0, 2) : -1;		/* a memory object has a size; a socket does not */
 
+				if (rp.h.id == 30358 && i == 0 && fsz > 0) {		/* HWCaptureDesktop: the pixels become an IOSurface; the reply's rect (x, y, width, height at 0x30) gives its size */
+					const double *r = (const double *)((const char *)&rp + 0x30);
+					u32 sp = capture_surface(pfd, (u32)r[2], (u32)r[3]);
+
+					close(pfd);
+					if (sp != 0) {
+						*(u32 *)d = sp; d[10] = 17;		/* MOVE_SEND */
+						out("wsbridge:   capture -> IOSurface port "); outx(sp); out("\n");
+						off += 12;
+						continue;
+					}
+					*(u32 *)d = 0; d[10] = 17;
+					off += 12;
+					continue;
+				}
 				if (fsz > 0 && fsz < 4096 && ftruncate(pfd, 4096) == 0)
 					fsz = 4096;				/* the client maps more than the pixels of a window of 1x1 (the state of the window): at least a page */
 				if (fsz > 0) {						/* shared memory of WindowServer: a Mach memory entry for it, which the client maps with mach_vm_map */
