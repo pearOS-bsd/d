@@ -28,3 +28,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: pboard-live, path: '${{ runner.temp }}/live/*.*' }
+  wire:
+    # Apple's server code in CoreFoundation (in process) and ours, the same raw messages (pbwire), replies and pushes printed and diffed
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p "$RUNNER_TEMP/w"; cd darwin/pboard/test
+          clang -fblocks -O1 -w -undefined dynamic_lookup -o "$RUNNER_TEMP/w/pbwire" pbwire.c ../pbcore.c -framework CoreFoundation
+          for sc in 3 2; do
+            "$RUNNER_TEMP/w/pbwire" apple $sc > "$RUNNER_TEMP/w/apple-$sc.txt" 2>&1 || true
+            "$RUNNER_TEMP/w/pbwire" ours $sc > "$RUNNER_TEMP/w/ours-$sc.txt" 2>&1 || true
+            echo "=== scenario $sc: Apple"; cat "$RUNNER_TEMP/w/apple-$sc.txt"
+            echo "=== scenario $sc: diff Apple / ours"; diff "$RUNNER_TEMP/w/apple-$sc.txt" "$RUNNER_TEMP/w/ours-$sc.txt" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pboard-wire, path: '${{ runner.temp }}/w/*.txt' }
