@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit'
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ _IOPMAssertionCreateWithName, _IOPMAssertionRelease, _IOPMCopyAssertionsByProcess, _IOPMCopyAssertionsStatus, _IOPSCopyPowerSourcesInfo, _IOPSCopyPowerSourcesList, _IOPSGetPowerSourceDescription, _IOPSGetProvidingPowerSourceType, _IOPSGetTimeRemainingEstimate, _IOPSNotificationCreateRunLoopSource ]
+...

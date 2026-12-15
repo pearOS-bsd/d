@@ -1,0 +1,23 @@
+name: powerd
+on:
+  push:
+    paths: ['darwin/powerd/**', '.github/workflows/powerd.yml']
+  pull_request:
+    paths: ['darwin/powerd/**', '.github/workflows/powerd.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: The arithmetic of the battery
+        run: |
+          clang -Wall -Wextra -o /tmp/model_test darwin/powerd/test/model_test.c
+          /tmp/model_test
+      - name: Build the daemon and the test client (Mach-O, cross compiled)
+        run: |
+          export CC=clang LD=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/powerd/build.sh "$PWD/out"
+          file out/powerd out/pstest | grep -c "Mach-O 64-bit x86_64 executable" | grep -qx 2
+          python3 -c "import plistlib; d=plistlib.load(open('darwin/powerd/launchd/com.apple.powerd.plist','rb')); assert 'com.apple.PowerManagement.control' in d['MachServices']"
