@@ -21,7 +21,7 @@ stop_camd() { kill $(cat $T/camd.pid) 2>/dev/null; wait $(cat $T/camd.pid) 2>/de
 client() { rm -f $T/c.out; ./camclient $T/cam.sock > $T/c.out 2>&1 & echo $! > $T/c.pid; i=0; while [ ! -s $T/c.out ] && [ $i -lt 60 ]; do sleep 0.1; i=$((i+1)); done; }
 dev_held() {   # does the daemon hold the device open?
 	if [ -d /proc/$(cat $T/camd.pid)/fd ]; then ls -l /proc/$(cat $T/camd.pid)/fd 2>/dev/null | grep -q video0
-	else fstat -p $(cat $T/camd.pid) 2>/dev/null | grep -q video0; fi
+	else ino=$(ls -i $T/video0 | awk '{print $1}'); fstat -p $(cat $T/camd.pid) 2>/dev/null | awk -v i=$ino '$4 ~ /^[0-9]+$/ && $6 == i {f=1} END {exit !f}'; fi
 }
 end_client() { kill $(cat $T/c.pid) 2>/dev/null; wait $(cat $T/c.pid) 2>/dev/null; }
 
