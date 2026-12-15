@@ -12,8 +12,13 @@
  *     -> {success true, supressOAPP false, session 0}          (Apple's spelling "supressOAPP")
  *   any other command (or none): the connection is cancelled (the client sees XPC_ERROR_CONNECTION_INVALID / INTERRUPTED)
  * At start it posts the notify(3) name com.apple.coreservices.appleevents.startup (AE.framework reconnects on it), as Apple's does.
- * The check-ins are kept (pid, name, signature, port) for the routing of events between processes, which is not here yet: AESend to
- * another process does not go through appleeventsd in this version.
+ * The check-ins are kept (pid, name, signature, port, bundle identifier, ASN).  Events between processes do not pass through this daemon
+ * on the Mac either: AESendMessage asks it for the target's Apple Event port and then sends the Mach message itself.  The lookup is
+ * (decompiled from AE.framework, _AppleEventsLookupApplicationPortWithBlock / handleLookupApplicationPortReply, AppleEvents-944):
+ *   {command 300, [asn uint64 (high<<32|low)], [appName], [bundleID], [signature uint64], [pid int64], [session int64], options}
+ *     -> {success true, result: [ {asn uint64, pid int64, port (send right), bundleID, appName, signature int64, token, needsProcessAssertion bool} ]}
+ *   nothing found: {success true, result: []} (AE turns an empty array into a CFError, code -99)
+ * The system process (PSN {0,1}, asn 1) is the loginwindow that checked in.
  *
  *   appleeventsd [-v] [name=NAME]      (name=NAME serves another name, for tests on a Mac)
  * Our own code (BSD-2-Clause).
@@ -36,6 +41,30 @@ extern long long xpc_dictionary_get_int64(xpc_object_t d, const char *k);
 extern _Bool xpc_dictionary_get_bool(xpc_object_t d, const char *k);
 extern void xpc_dictionary_set_bool(xpc_object_t d, const char *k, _Bool v);
 extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long long v);
+extern xpc_object_t xpc_array_create(xpc_object_t *objs, size_t n);
+extern void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
+extern xpc_object_t xpc_dictionary_create(const char *const *keys, xpc_object_t *values, size_t n);
+extern void xpc_dictionary_set_value(xpc_object_t d, const char *k, xpc_object_t v);
+extern void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char *v);
+extern void xpc_dictionary_set_uint64(xpc_object_t d, const char *k, unsigned long long v);
+extern unsigned long long xpc_dictionary_get_uint64(xpc_object_t d, const char *k);
+extern unsigned int xpc_dictionary_copy_mach_send(xpc_object_t d, const char *k);
+extern void xpc_dictionary_set_mach_send(xpc_object_t d, const char *k, unsigned int p);
+extern int mach_port_deallocate(unsigned int task, unsigned int name);
+extern unsigned int mach_task_self_;
+extern int proc_pidpath(int pid, void *buf, unsigned int size);
+extern int strcmp(const char *a, const char *b);
+extern int strcasecmp(const char *a, const char *b);
+extern size_t strlen(const char *s);
+extern char *strstr(const char *a, const char *b);
+extern char *strdup(const char *s);
+extern void *memcpy(void *d, const void *s, size_t n);
+/* CoreFoundation: the bundle identifier of the application a process runs */
+extern void *CFURLCreateFromFileSystemRepresentation(void *a, const char *b, long n, unsigned char dir);
+extern void *CFBundleCreate(void *a, void *url);
+extern void *CFBundleGetIdentifier(void *b);
+extern unsigned char CFStringGetCString(void *s, char *buf, long n, unsigned int enc);
+extern void CFRelease(void *o);
 extern xpc_object_t xpc_retain(xpc_object_t o);
 extern void xpc_release(xpc_object_t o);
 extern void *xpc_get_type(xpc_object_t o);
@@ -50,11 +79,13 @@ extern void free(void *p);
 
 #define XPC_CONNECTION_MACH_SERVICE_LISTENER 1
 #define AE_CHECK_IN 100
+#define AE_LOOKUP 300
+#define SYSTEM_ASN 1ULL		/* PSN {0, kSystemProcess} */
 
 static int verbose;
 
 /* the processes that checked in: the message is kept (it holds the send right of the process's Apple Event port) */
-struct client { struct client *next; xpc_object_t conn, checkin; int pid; };
+struct client { struct client *next; xpc_object_t conn, checkin; int pid; char *bundle; unsigned long long asn; };
 static struct client *clients;
 
 static void
@@ -63,7 +94,78 @@ forget(xpc_object_t c)
 	struct client **p, *k;
 
 	for (p = &clients; (k = *p) != 0; p = &k->next)
-		if (k->conn == c) { *p = k->next; if (k->checkin) xpc_release(k->checkin); xpc_release(k->conn); free(k); return; }
+		if (k->conn == c) { *p = k->next; if (k->checkin) xpc_release(k->checkin); xpc_release(k->conn); free(k->bundle); free(k); return; }
+}
+
+/* the bundle identifier of the application whose executable is at path (.../X.app/Contents/MacOS/x), strdup'd, or 0 */
+static char *
+bundle_of(const char *path)
+{
+	char app[1024], id[256];
+	const char *e = strstr(path, ".app/");
+	void *url, *b, *s;
+	size_t n;
+
+	if (e == 0) return 0;
+	n = (size_t)(e - path) + 4;
+	if (n >= sizeof app) return 0;
+	memcpy(app, path, n); app[n] = 0;
+	if ((url = CFURLCreateFromFileSystemRepresentation(0, app, (long)n, 1)) == 0) return 0;
+	b = CFBundleCreate(0, url);
+	CFRelease(url);
+	if (b == 0) return 0;
+	s = CFBundleGetIdentifier(b);
+	id[0] = 0;
+	if (s) CFStringGetCString(s, id, sizeof id, 0x08000100);
+	CFRelease(b);
+	return id[0] ? strdup(id) : 0;
+}
+
+static const char *
+tail(const char *p)
+{
+	const char *s = p, *q;
+
+	for (q = p; *q; q++) if (*q == '/') s = q + 1;
+	return s;
+}
+
+/* command 300: the entries of the processes that match every given key */
+static xpc_object_t
+lookup(xpc_object_t m)
+{
+	unsigned long long asn = xpc_dictionary_get_value(m, "asn") ? xpc_dictionary_get_uint64(m, "asn") : 0;
+	unsigned long long sig = xpc_dictionary_get_value(m, "signature") ? xpc_dictionary_get_uint64(m, "signature") : 0;
+	long long pid = xpc_dictionary_get_value(m, "pid") ? xpc_dictionary_get_int64(m, "pid") : 0;
+	const char *bid = xpc_dictionary_get_string(m, "bundleID"), *nm = xpc_dictionary_get_string(m, "appName");
+	xpc_object_t arr = xpc_array_create(0, 0);
+	struct client *k;
+
+	for (k = clients; k; k = k->next) {
+		xpc_object_t c = k->checkin, e;
+		const char *cn = xpc_dictionary_get_string(c, "appName");
+		long long csig = xpc_dictionary_get_int64(c, "signature");
+		unsigned int port;
+
+		if (asn && k->asn != asn) continue;
+		if (bid && (k->bundle == 0 || strcasecmp(bid, k->bundle) != 0)) continue;
+		if (nm && (cn == 0 || strcasecmp(nm, cn) != 0)) continue;
+		if (sig && (unsigned long long)csig != sig) continue;
+		if (pid && k->pid != pid) continue;
+		if ((port = xpc_dictionary_copy_mach_send(c, "port")) == 0) continue;
+		e = xpc_dictionary_create(0, 0, 0);
+		xpc_dictionary_set_uint64(e, "asn", k->asn);
+		xpc_dictionary_set_int64(e, "pid", k->pid);
+		xpc_dictionary_set_mach_send(e, "port", port);
+		mach_port_deallocate(mach_task_self_, port);
+		if (k->bundle) xpc_dictionary_set_string(e, "bundleID", k->bundle);
+		if (cn) xpc_dictionary_set_string(e, "appName", cn);
+		xpc_dictionary_set_int64(e, "signature", csig);
+		xpc_dictionary_set_bool(e, "needsProcessAssertion", xpc_dictionary_get_bool(c, "needsProcessAssertions"));
+		xpc_array_append_value(arr, e);
+		xpc_release(e);
+	}
+	return arr;
 }
 
 static void
@@ -72,6 +174,18 @@ message(xpc_object_t c, xpc_object_t m)
 	long long cmd = xpc_dictionary_get_value(m, "command") ? xpc_dictionary_get_int64(m, "command") : -1;
 	xpc_object_t r;
 
+	if (cmd == AE_LOOKUP) {
+		xpc_object_t arr = lookup(m);
+
+		if ((r = xpc_dictionary_create_reply(m)) == 0) return;
+		xpc_dictionary_set_bool(r, "success", 1);
+		xpc_dictionary_set_value(r, "result", arr);
+		xpc_release(arr);
+		if (verbose) dprintf(2, "appleeventsd: pid %d lookup answered\n", xpc_connection_get_pid(c));
+		xpc_connection_send_message(c, r);
+		xpc_release(r);
+		return;
+	}
 	if (cmd != AE_CHECK_IN) {
 		if (verbose) dprintf(2, "appleeventsd: pid %d command %lld: not served, connection cancelled (Apple's answer)\n", xpc_connection_get_pid(c), cmd);
 		xpc_connection_cancel(c);
@@ -81,7 +195,18 @@ message(xpc_object_t c, xpc_object_t m)
 		struct client *k = malloc(sizeof *k);
 		const char *n = xpc_dictionary_get_string(m, "appName");
 
-		if (k) { forget(c); k->conn = xpc_retain(c); k->checkin = xpc_retain(m); k->pid = xpc_connection_get_pid(c); k->next = clients; clients = k; }
+		if (k) {
+			char path[1024];
+
+			forget(c);
+			k->conn = xpc_retain(c); k->checkin = xpc_retain(m); k->pid = xpc_connection_get_pid(c); k->bundle = 0; k->asn = 0;
+			if (proc_pidpath(k->pid, path, sizeof path) > 0) {
+				k->bundle = bundle_of(path);
+				/* the system process is the loginwindow */
+				if (strcmp(tail(path), "loginwindow") == 0 || (k->bundle && strcmp(k->bundle, "com.apple.loginwindow") == 0)) k->asn = SYSTEM_ASN;
+			}
+			k->next = clients; clients = k;
+		}
 		if (verbose) dprintf(2, "appleeventsd: pid %d checks in: %s signature %lld%s\n", xpc_connection_get_pid(c), n ? n : "?",
 		    xpc_dictionary_get_int64(m, "signature"), xpc_dictionary_get_bool(m, "needsProcessAssertions") ? " needsProcessAssertions" : "");
 	}
