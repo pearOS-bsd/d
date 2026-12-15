@@ -13,17 +13,20 @@
 #ifndef CAM_DEVICE
 #define CAM_DEVICE "/dev/video0"
 #endif
+#ifndef CAM_WS_EXE
+#define CAM_WS_EXE "/usr/local/sbin/WindowServer"    /* the program that must be at the other end of the socket */
+#endif
 #define CAM_WS_MSG_INDICATOR 59001      /* WindowServer/include/ws_indicator.h */
 
 struct cam_sys {
 	int ws_fd;            /* the connection that holds the indicator: -1 when there is none */
 	int dev_fd;
-	unsigned cur_uid;     /* the user of the client being served (set before cam_attach) */
-	char cur_exe[1024];   /* the executable of that client */
 };
 void cam_sys_init(struct cam_sys *s);
 struct cam_ops cam_sys_ops(struct cam_sys *s);
 /* the peer of a unix socket: pid and uid; 0 on success */
 int cam_peer(int fd, int *pid, unsigned *uid);
 int cam_exe_of(int pid, char *out, size_t n);
+/* the user a process runs as; 0 on success */
+int cam_uid_of(int pid, unsigned *uid);
 #endif

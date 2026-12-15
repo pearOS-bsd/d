@@ -10,8 +10,9 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 for v in 0 1 2; do printf '#!/bin/sh\necho "preflight: auth_value %s auth_reason 4"\n' $v > $T/tccd$v; chmod 755 $T/tccd$v; done; cp $T/tccd2 $T/tccd
 : > $T/video0
+FWS=$(pwd -P)/fakews; WSEXE=$FWS
 build() {   # tccd path, device path
-	${CC:-cc} -O1 -Wall -std=gnu99 -DCAM_WS_SOCKET="\"$T/ws.sock\"" -DCAM_TCCD="\"$1\"" -DCAM_DEVICE="\"$2\"" -DCAM_SOCKET="\"$T/cam.sock\"" \
+	${CC:-cc} -O1 -Wall -std=gnu99 -DCAM_RECHECK_MS=300 -DCAM_WS_EXE="\"$WSEXE\"" -DCAM_WS_SOCKET="\"$T/ws.sock\"" -DCAM_TCCD="\"$1\"" -DCAM_DEVICE="\"$2\"" -DCAM_SOCKET="\"$T/cam.sock\"" \
 		-o $T/camd main.c backends.c camcore.c || exit 1
 }
 start_ws() { : > $T/ws.log; ./fakews $T/ws.sock "$1" $T/ws.log & echo $! > $T/ws.pid; i=0; while ! grep -q ready $T/ws.log && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; }
@@ -90,6 +91,26 @@ kill -9 $(cat $T/camd.pid); wait $(cat $T/camd.pid) 2>/dev/null; sleep 0.5
 check "kill -9: WindowServer saw the connection close (the dot goes)" 'grep -q closed $T/ws.log'
 check "kill -9: the client's connection ended" 'grep -qx closed $T/c.out'
 rm -f $T/cam.sock; stop_ws
+
+# 8. who is at the socket: a program that is not the window server (here: the expected executable is another one) is never told
+build $T/tccd $T/video0; WSEXE=/usr/local/sbin/WindowServer-not-this; build $T/tccd $T/video0; start_ws 0; start_camd; client
+check "wrong peer at the window server socket: indicator" 'grep -qx indicator $T/c.out'
+check "wrong peer: no request was sent to it" '! grep -q request $T/ws.log'
+check "wrong peer: no device" '! dev_held'
+stop_camd; stop_ws; WSEXE=$FWS; build $T/tccd $T/video0
+
+# 9. tccd goes away (or the permission is taken away) while the camera is open: the client loses it, the device closes, the dot goes
+printf '#!/bin/sh\n[ -e %s/revoke ] && { echo "preflight: auth_value 0 auth_reason 2"; exit 0; }\n[ -e %s/down ] && exit 1\necho "preflight: auth_value 2 auth_reason 4"\n' $T $T > $T/tccdx; chmod 755 $T/tccdx
+build $T/tccdx $T/video0; start_ws 0; start_camd; client
+check "recheck: first ok" 'grep -qx ok $T/c.out'
+: > $T/down; i=0; while ! grep -qx revoked $T/c.out && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done
+check "tccd down while open: the client is told revoked" 'grep -qx revoked $T/c.out'
+check "tccd down while open: device closed" '! dev_held'
+check "tccd down while open: the dot is withdrawn" 'grep -q "on=0" $T/ws.log'
+rm -f $T/down; client; check "tccd back: a new client gets the camera" 'grep -qx ok $T/c.out'
+: > $T/revoke; i=0; while ! grep -qx revoked $T/c.out && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done
+check "permission taken away while open: revoked, device closed" 'grep -qx revoked $T/c.out && ! dev_held'
+rm -f $T/revoke; end_client; stop_camd; stop_ws
 
 echo "cameracaptured backends: $P passed, $F failed"
 [ $F -eq 0 ]

@@ -18,6 +18,7 @@
 #include <sys/param.h>
 #include <sys/sysctl.h>
 #include <sys/ucred.h>
+#include <sys/user.h>
 #endif
 
 void cam_sys_init(struct cam_sys *s) { memset(s, 0, sizeof *s); s->ws_fd = -1; s->dev_fd = -1; }
@@ -46,25 +47,39 @@ int cam_exe_of(int pid, char *out, size_t n)
 #endif
 }
 
+int cam_uid_of(int pid, unsigned *uid)
+{
+#ifdef __FreeBSD__
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid }; struct kinfo_proc kp; size_t l = sizeof kp;
+	if (sysctl(mib, 4, &kp, &l, NULL, 0) != 0 || l != sizeof kp || kp.ki_pid != pid) return -1;
+	*uid = kp.ki_uid; return 0;
+#else
+	char p[64]; struct stat st; snprintf(p, sizeof p, "/proc/%d", pid);
+	if (stat(p, &st) != 0) return -1;
+	*uid = st.st_uid; return 0;
+#endif
+}
+
 /* ---- the console session: the camera belongs to the user whose WindowServer it is (the owner of its socket) ---- */
 static int sys_session_ok(void *x, int pid)
 {
-	struct cam_sys *s = x; struct stat st; (void)pid;
+	struct stat st; unsigned uid; (void)x;
 	if (stat(CAM_WS_SOCKET, &st) != 0) return 0;                  /* no window server: no session */
-	return st.st_uid == s->cur_uid;
+	if (cam_uid_of(pid, &uid) != 0) return 0;                     /* the client went, or cannot be looked at */
+	return st.st_uid == uid;
 }
 
 /* ---- TCC: tccd -check EXE kTCCServiceCamera; only "auth_value 2" (allowed) counts ---- */
 static int sys_tcc_allowed(void *x, int pid)
 {
-	struct cam_sys *s = x; int p[2]; (void)pid;
-	if (!s->cur_exe[0] || pipe(p) != 0) return -1;
+	char exe[1024]; int p[2]; (void)x;
+	if (cam_exe_of(pid, exe, sizeof exe) != 0 || pipe(p) != 0) return -1;     /* the executable of that very pid, now */
 	pid_t k = fork();
 	if (k < 0) { close(p[0]); close(p[1]); return -1; }
 	if (k == 0) {
 		dup2(p[1], 1); close(p[0]); close(p[1]);
 		int nul = open("/dev/null", O_RDWR); if (nul >= 0) { dup2(nul, 0); dup2(nul, 2); }
-		char *av[] = { (char *)CAM_TCCD, (char *)"-check", s->cur_exe, (char *)"kTCCServiceCamera", NULL };
+		char *av[] = { (char *)CAM_TCCD, (char *)"-check", exe, (char *)"kTCCServiceCamera", NULL };
 		char *ev[] = { NULL };
 		execve(CAM_TCCD, av, ev); _exit(127);
 	}
@@ -115,6 +130,11 @@ static int sys_indicator(void *x, int on)
 			if (fd < 0) return -1;
 			if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0) { close(fd); return -1; }
 			fcntl(fd, F_SETFD, FD_CLOEXEC);
+			/* who is at the other end?  Only the window server of this session: its executable is the one built in and it runs
+			 * as the owner of the socket file.  Anything else (a program that took the socket path) never learns that a camera is in use. */
+			int wp; unsigned wu; char we[1024]; struct stat st;
+			if (cam_peer(fd, &wp, &wu) != 0 || cam_exe_of(wp, we, sizeof we) != 0 || strcmp(we, CAM_WS_EXE) != 0 ||
+			    stat(CAM_WS_SOCKET, &st) != 0 || st.st_uid != wu) { close(fd); return -1; }
 			s->ws_fd = fd;
 		}
 		int r = ws_call(s->ws_fd, 1);

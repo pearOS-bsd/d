@@ -55,6 +55,19 @@ int main(void)
 	for (int p = 100; p < 100 + CAM_MAXCLIENTS; p++) cam_attach(&c, p);
 	CHECK(c.n == CAM_MAXCLIENTS); CHECK(cam_attach(&c, 9999) == CAM_E_BUSY);
 
+	/* recheck: tccd killed / permission taken away while a session is open: that client loses the camera, the last one closes everything */
+	{
+		int out[4];
+		setup(&c, &f); cam_attach(&c, 10); cam_attach(&c, 11); f.log[0] = 0;
+		CHECK(cam_recheck(&c, out, 4) == 0); CHECK(f.log[0] == 0 && c.n == 2);              /* still allowed: nothing happens */
+		f.tcc = -1;                                                                         /* tccd gone */
+		CHECK(cam_recheck(&c, out, 4) == 2); CHECK(c.n == 0); CHECK(!strcmp(f.log, "D-I-")); CHECK(!f.dev && !f.dot);
+		setup(&c, &f); cam_attach(&c, 10); f.session = 0; f.log[0] = 0;                     /* the session went */
+		CHECK(cam_recheck(&c, out, 4) == 1 && out[0] == 10); CHECK(!f.dev && !f.dot);
+		setup(&c, &f); cam_attach(&c, 10); f.tcc = 0; f.log[0] = 0;                         /* revoked */
+		CHECK(cam_recheck(&c, out, 4) == 1); CHECK(!f.dev && !f.dot);
+	}
+
 	if (failures) { printf("test_core: %d failures\n", failures); return 1; }
 	printf("test_core: all passed\n"); return 0;
 }

@@ -20,6 +20,10 @@
 #define CAM_SOCKET "/var/run/cameracaptured.sock"
 #endif
 
+#ifndef CAM_RECHECK_MS
+#define CAM_RECHECK_MS 2000     /* while a client holds the camera, session and TCC are asked again this often */
+#endif
+
 static const char *const why[] = { "ok", "session", "denied", "indicator", "device", "busy" };
 
 int main(int argc, char **argv)
@@ -46,7 +50,7 @@ int main(int argc, char **argv)
 		pf[n++] = (struct pollfd){ ls, POLLIN, 0 };
 		pf[n++] = (struct pollfd){ sys.ws_fd, POLLIN, 0 };                 /* a negative descriptor is ignored */
 		for (int i = 0; i < nc; i++) pf[n++] = (struct pollfd){ cfd[i], POLLIN, 0 };
-		if (poll(pf, (nfds_t)n, -1) < 0) { if (errno == EINTR) continue; return 1; }
+		if (poll(pf, (nfds_t)n, nc > 0 ? CAM_RECHECK_MS : -1) < 0) { if (errno == EINTR) continue; return 1; }
 
 		if (sys.ws_fd >= 0 && (pf[1].revents & (POLLHUP | POLLERR | POLLIN))) {
 			/* nothing is ever sent on this connection except replies; data or a hangup mean the window server went */
@@ -71,13 +75,19 @@ int main(int argc, char **argv)
 			}
 			i++;
 		}
+		if (nc > 0) {                                                       /* the permission may have gone while the camera is open */
+			int gone[CAM_MAXCLIENTS], k = cam_recheck(&cam, gone, CAM_MAXCLIENTS);
+			for (int j = 0; j < k && j < CAM_MAXCLIENTS; j++)
+				for (int i = 0; i < nc; i++) if (cpid[i] == gone[j]) { (void)!write(cfd[i], "revoked", 7); close(cfd[i]); cfd[i] = cfd[nc - 1]; cpid[i] = cpid[nc - 1]; nc--; break; }
+			if (k) goto again;
+		}
 		if (pf[0].revents & POLLIN) {
 			int fd = accept(ls, NULL, NULL);
 			if (fd < 0) continue;
 			int pid; unsigned uid; int code;
 			if (nc >= CAM_MAXCLIENTS) code = CAM_E_BUSY;
-			else if (cam_peer(fd, &pid, &uid) != 0 || cam_exe_of(pid, sys.cur_exe, sizeof sys.cur_exe) != 0) code = CAM_E_DENIED;
-			else { sys.cur_uid = uid; code = cam_attach(&cam, pid); }
+			else if (cam_peer(fd, &pid, &uid) != 0) code = CAM_E_DENIED;
+			else { (void)uid; code = cam_attach(&cam, pid); }
 			char msg[32]; int l = snprintf(msg, sizeof msg, "%s", why[code]);
 			(void)!write(fd, msg, (size_t)l);
 			if (code == CAM_OK) { cfd[nc] = fd; cpid[nc] = pid; nc++; } else close(fd);

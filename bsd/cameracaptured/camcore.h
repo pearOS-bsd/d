@@ -30,4 +30,9 @@ void cam_detach(struct cam *c, int pid);       /* the last client closes the dev
 /* the connection to the window server died (it crashed or restarted): the device is closed first and every client is
  * dropped; the dot is not shown any more, so nothing may stay open.  Returns the number of clients dropped. */
 int cam_indicator_lost(struct cam *c);
+/* run again for every open client the checks that were made at attach (session and TCC): a client that fails one (tccd was
+ * killed or hangs, the user took the permission away, the session changed) loses the camera now, not at its next request.
+ * Fails closed: "unknown" counts as no.  The pids dropped go to out[] (at most max); the number dropped is returned.
+ * The device and the dot go with the last client. */
+int cam_recheck(struct cam *c, int *out, int max);
 #endif

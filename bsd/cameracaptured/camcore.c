@@ -46,3 +46,17 @@ int cam_indicator_lost(struct cam *c)
 	c->ind_on = 0; c->n = 0;                                                      /* the registration is gone with the connection */
 	return dropped;
 }
+
+int cam_recheck(struct cam *c, int *out, int max)
+{
+	int dropped = 0;
+	for (int i = 0; i < c->n; ) {
+		int pid = c->pids[i];
+		if (c->ops.session_ok(c->ops.ctx, pid) == 1 && c->ops.tcc_allowed(c->ops.ctx, pid) == 1) { i++; continue; }
+		if (dropped < max) out[dropped] = pid;
+		dropped++;
+		c->pids[i] = c->pids[--c->n];
+	}
+	if (dropped && c->n == 0) shutdown_all(c);
+	return dropped;
+}
