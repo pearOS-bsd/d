@@ -37,9 +37,11 @@ jobs:
       - run: |
           mkdir -p "$RUNNER_TEMP/w"; cd darwin/pboard/test
           clang -fblocks -O1 -w -undefined dynamic_lookup -o "$RUNNER_TEMP/w/pbwire" pbwire.c ../pbcore.c -framework CoreFoundation
-          for sc in 3 2; do
-            "$RUNNER_TEMP/w/pbwire" apple $sc > "$RUNNER_TEMP/w/apple-$sc.txt" 2>&1 || true
-            "$RUNNER_TEMP/w/pbwire" ours $sc > "$RUNNER_TEMP/w/ours-$sc.txt" 2>&1 || true
+          for sc in "3 0" "3 100" "3 300" "3 700" "3 1500" 3 2; do
+            n=$(echo $sc | tr ' ' _)
+            "$RUNNER_TEMP/w/pbwire" apple $sc > "$RUNNER_TEMP/w/apple-$n.txt" 2>&1 || true
+            "$RUNNER_TEMP/w/pbwire" ours $sc > "$RUNNER_TEMP/w/ours-$n.txt" 2>&1 || true
+            sc=$n
             echo "=== scenario $sc: Apple"; cat "$RUNNER_TEMP/w/apple-$sc.txt"
             echo "=== scenario $sc: diff Apple / ours"; diff "$RUNNER_TEMP/w/apple-$sc.txt" "$RUNNER_TEMP/w/ours-$sc.txt" || true
           done

@@ -116,6 +116,10 @@ dump(const char *path, xpc_object_t o)
 
 #define P "com.apple.pboard."
 static xpc_object_t conn, ep_ours;
+static int fulfil_delay = -1;
+static unsigned long g_gen, g_chg;
+extern long long dispatch_time(unsigned long long, long long);
+extern void dispatch_after(long long, void *, void (^)(void));
 extern void xpc_connection_send_message(xpc_object_t, xpc_object_t);
 static unsigned char pbuuid[16];
 static const char *NAME = "Apple CFPasteboard general";
@@ -183,7 +187,21 @@ main(int argc, char **argv)
 		__CFPasteboardStartInProcessServer();
 		conn = xpc_connection_create_from_endpoint(__CFPasteboardCreateInProcessPboardEndpointForTest());
 	}
-	xpc_connection_set_event_handler(conn, ^(xpc_object_t mm) { if (xpc_get_type(mm) == &_xpc_type_dictionary) dump("push", mm); });
+	xpc_connection_set_event_handler(conn, ^(xpc_object_t mm) {
+		if (xpc_get_type(mm) != &_xpc_type_dictionary) return;
+		dump("push", mm);
+		/* scenario 3 with a delay (pbwire SERVER 3 MS): the owner answers fulfill-promise MS milliseconds later by registering the data */
+		if (fulfil_delay >= 0 && !strcmp(xpc_dictionary_get_string(mm, P "message") ?: "", P "fulfill-promise")) {
+			dispatch_after(dispatch_time(0, (long long)fulfil_delay * 1000000LL), q, ^{
+				xpc_object_t m2 = req(P "register-entries", pbuuid), a2 = xpc_array_create(0, 0), e2 = entry(1, "com.pearos.test.lazy", "fulfilled", 0);
+
+				xpc_dictionary_set_uint64(m2, P "generation", g_gen); xpc_dictionary_set_uint64(m2, P "change", g_chg);
+				xpc_array_append_value(a2, e2); xpc_release(e2); xpc_dictionary_set_value(m2, P "entry-array", a2); xpc_release(a2);
+				xpc_connection_send_message(conn, m2);
+				printf("== (A registered the data %d ms after the push)\n", fulfil_delay); fflush(0);
+			});
+		}
+	});
 	xpc_connection_resume(conn);
 	printf("server %s\n", ours ? "ours" : "apple");
 	if (argc > 2 && argv[2][0] == '3') {	/* pbwire SERVER 3: a promise (entry without data): what the owner is sent when another client asks for the data, and when it answers */
@@ -202,6 +220,7 @@ main(int argc, char **argv)
 		m = req(P "create", cid); r1 = xpc_connection_send_message_with_reply_sync(connB, m); usleep(150000);
 		{ const unsigned char *u = xpc_dictionary_get_uuid(r1, P "uuid"); if (u) { int i; for (i = 0; i < 16; i++) ub[i] = u[i]; } }
 		m = req(P "get-counts", pbuuid); r1 = xpc_connection_send_message_with_reply_sync(conn, m); gen = xpc_dictionary_get_uint64(r1, P "generation"); chg = xpc_dictionary_get_uint64(r1, P "change");
+		g_gen = gen; g_chg = chg; if (argc > 3) fulfil_delay = atoi(argv[3]);
 		m = req(P "register-entries", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen); xpc_dictionary_set_uint64(m, P "change", chg);
 		a = xpc_array_create(0, 0); e = entry(1, "com.pearos.test.lazy", 0, 1);
 		{ unsigned char pu[16]; arc4random_buf(pu, 16); xpc_dictionary_set_uuid(e, "uuid", pu); }
@@ -214,6 +233,7 @@ main(int argc, char **argv)
 		e = entry(1, "com.pearos.test.lazy", 0, 0); xpc_dictionary_set_value(m, P "entry", e); xpc_release(e);
 		xpc_connection_send_message_with_reply(connB, m, q, ^(xpc_object_t rr) { printf("== B request-data reply (late)\n"); dump("reply", rr); fflush(0); });
 		{ int w; for (w = 0; w < 14; w++) { usleep(500000); if (w == 1 || w == 5 || w == 13) { printf("== (%.1f s)\n", (w + 1) * 0.5); fflush(0); } } }
+		if (fulfil_delay >= 0) { usleep(300000); return 0; }
 		/* A answers the way a client does: register the data (same generation) */
 		m = req(P "register-entries", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen); xpc_dictionary_set_uint64(m, P "change", chg);
 		a = xpc_array_create(0, 0); e = entry(1, "com.pearos.test.lazy", "fulfilled", 0); xpc_array_append_value(a, e); xpc_release(e);

@@ -366,9 +366,11 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		size_t i, n = a ? xpc_array_get_count(a) : 0, did = 0;
 
 		if (gen == s->generation) {
+			_Bool was_pending = s->owner == conn && s->owner_pending;
+
 			for (i = 0; i < n; i++) { store_put(s, xpc_array_get_value(a, i)); did++; }
 			if (s->owner == conn) s->owner_pending = 0;
-			entries_changed(s, conn);	/* measured: also after register-entries */
+			if (was_pending) entries_changed(s, conn);	/* measured: after has-entries the register-entries is announced; a plain one (also the data of a promise) is not (pbwire 3) */
 		}
 		LOG("%s: registered %zu of %zu entries for generation %lu (store is at %lu)\n", name, did, n, gen, s->generation);
 		r = reply_for(msg);	/* measured: the reply is empty, also for a stale generation */
