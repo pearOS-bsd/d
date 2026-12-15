@@ -11,3 +11,6 @@ lookuptest: lookuptest.o libSystem.tbd
 	$(LD) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o $@ lookuptest.o -L. -lSystem
 lookuptest.o: lookuptest.c
 	$(CC) --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c lookuptest.c -o $@
+xpcmulti: test/xpcmulti.c test/libSystem.tbd
+	$(CC) --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c test/xpcmulti.c -o test/xpcmulti.o
+	$(LD) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o $@ test/xpcmulti.o -Ltest -lSystem

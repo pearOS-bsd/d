@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Test job for test/multi-instance.sh: an XPC service with _MultipleInstances (the Info.plist key of WebKit's WebContent, Networking and GPU services).  svc-stub takes the
+     service's name at the check-in and stays. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.pearos.test.multi</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/root/cur/dout/svc-stub/out/svc-stub</string>
+		<string>com.pearos.test.multi</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.pearos.test.multi</key>
+		<true/>
+	</dict>
+	<key>XPCService</key>
+	<dict>
+		<key>ServiceType</key>
+		<string>Application</string>
+		<key>_MultipleInstances</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
