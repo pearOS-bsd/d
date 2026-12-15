@@ -1,0 +1,208 @@
+/* SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Alexandru Balan
+ *
+ * pbwire: the same raw pasteboard messages to Apple's pboard logic and to ours, replies printed in a canonical form, so the two can be diffed.
+ * No launchd and no Mach name: CoreFoundation of the cache has an in-process pboard (___CFPasteboardStartInProcessServer, an anonymous XPC
+ * listener, reached through ___CFPasteboardCreateInProcessPboardEndpointForTest); ours is pbcore.c behind an anonymous listener of this process.
+ *   pbwire apple     Apple's server code from the shared cache (the cache disk is needed, as for every Mac program)
+ *   pbwire ours      pbcore.c
+ * Output: one line per reply field, keys sorted, uuids and pointers replaced by <uuid>, so numbers that differ (generations, change counts, error
+ * codes, key sets) are exactly the differences between the two servers.  Built without an SDK: build-wire.sh. */
+#include "../pbcore.h"
+typedef unsigned long size_t;
+typedef void *dq;
+extern xpc_object_t xpc_connection_create(const char *, dq);
+extern xpc_object_t xpc_connection_create_from_endpoint(xpc_object_t);
+extern xpc_object_t xpc_endpoint_create(xpc_object_t);
+extern void xpc_connection_set_event_handler(xpc_object_t c, void (^h)(xpc_object_t));
+extern void xpc_connection_set_target_queue(xpc_object_t c, dq q);
+extern void xpc_connection_resume(xpc_object_t c);
+extern xpc_object_t xpc_connection_send_message_with_reply_sync(xpc_object_t c, xpc_object_t m);
+extern xpc_object_t xpc_retain(xpc_object_t o);
+extern void xpc_release(xpc_object_t o);
+extern void *xpc_get_type(xpc_object_t o);
+extern xpc_object_t xpc_dictionary_create(const char *const *k, const xpc_object_t *v, size_t n);
+extern _Bool xpc_dictionary_apply(xpc_object_t d, _Bool (^b)(const char *, xpc_object_t));
+extern _Bool xpc_array_apply(xpc_object_t a, _Bool (^b)(size_t, xpc_object_t));
+extern void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char *v);
+extern void xpc_dictionary_set_uint64(xpc_object_t d, const char *k, unsigned long v);
+extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long v);
+extern void xpc_dictionary_set_bool(xpc_object_t d, const char *k, _Bool v);
+extern void xpc_dictionary_set_value(xpc_object_t d, const char *k, xpc_object_t v);
+extern void xpc_dictionary_set_uuid(xpc_object_t d, const char *k, const unsigned char *u);
+extern const unsigned char *xpc_dictionary_get_uuid(xpc_object_t d, const char *k);
+extern xpc_object_t xpc_array_create(const xpc_object_t *o, size_t n);
+extern void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
+extern xpc_object_t xpc_data_create(const void *b, size_t n);
+extern long xpc_int64_get_value(xpc_object_t);
+extern unsigned long xpc_uint64_get_value(xpc_object_t);
+extern _Bool xpc_bool_get_value(xpc_object_t);
+extern const char *xpc_string_get_string_ptr(xpc_object_t);
+extern size_t xpc_data_get_length(xpc_object_t);
+extern const void *xpc_data_get_bytes_ptr(xpc_object_t);
+extern dq dispatch_queue_create(const char *label, void *attr);
+extern int usleep(unsigned);
+extern int printf(const char *fmt, ...);
+extern int strcmp(const char *, const char *);
+extern void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
+extern void *malloc(size_t);
+extern void arc4random_buf(void *, size_t);
+extern char _xpc_type_dictionary, _xpc_type_array, _xpc_type_string, _xpc_type_int64, _xpc_type_uint64, _xpc_type_bool, _xpc_type_data, _xpc_type_uuid, _xpc_type_connection, _xpc_type_error, _xpc_type_double;
+extern void __CFPasteboardStartInProcessServer(void);
+extern xpc_object_t __CFPasteboardCreateInProcessPboardEndpointForTest(void);
+
+static void dump(const char *path, xpc_object_t o);
+typedef struct kv { const char *k; xpc_object_t v; } kv;
+static int kvcmp(const void *a, const void *b) { return strcmp(((const kv *)a)->k, ((const kv *)b)->k); }
+
+static void
+dump(const char *path, xpc_object_t o)
+{
+	void *t = xpc_get_type(o);
+
+	if (t == &_xpc_type_dictionary) {
+		kv *a = malloc(sizeof(kv) * 64);
+		size_t n = 0, i;
+		__block size_t *np = &n;
+
+		xpc_dictionary_apply(o, ^_Bool(const char *k, xpc_object_t v) { a[*np].k = k; a[*np].v = v; (*np)++; return 1; });
+		qsort(a, n, sizeof(kv), kvcmp);
+		printf("%s {%zu}\n", path, n);
+		for (i = 0; i < n; i++) {
+			char sub[512], *p = sub;
+			const char *s = path, *k = a[i].k;
+
+			while (*s && p < sub + 200) *p++ = *s++;
+			*p++ = '.';
+			while (*k && p < sub + 500) *p++ = *k++;
+			*p = 0;
+			dump(sub, a[i].v);
+		}
+	} else if (t == &_xpc_type_array) {
+		__block size_t idx = 0;
+
+		printf("%s []\n", path);
+		xpc_array_apply(o, ^_Bool(size_t i, xpc_object_t v) { char sub[600]; int k = 0; const char *s = path; (void)idx; while (*s && k < 500) sub[k++] = *s++; sub[k++] = '['; sub[k++] = (char)('0' + (i % 10)); sub[k++] = ']'; sub[k] = 0; dump(sub, v); return 1; });
+	} else if (t == &_xpc_type_string) printf("%s string '%s'\n", path, xpc_string_get_string_ptr(o));
+	else if (t == &_xpc_type_int64) printf("%s int64 %ld\n", path, xpc_int64_get_value(o));
+	else if (t == &_xpc_type_uint64) {
+		size_t n = 0; while (path[n]) n++;
+		if (n >= 7 && !strcmp(path + n - 7, ".change")) printf("%s uint64 <random change count, 0 = %d>\n", path, xpc_uint64_get_value(o) == 0);	/* random per generation on Apple's: only "is zero" is comparable */
+		else printf("%s uint64 %lu\n", path, xpc_uint64_get_value(o));
+	}
+	else if (t == &_xpc_type_bool) printf("%s bool %d\n", path, xpc_bool_get_value(o));
+	else if (t == &_xpc_type_uuid) printf("%s uuid <uuid>\n", path);
+	else if (t == &_xpc_type_data) printf("%s data %zu '%.*s'\n", path, xpc_data_get_length(o), (int)(xpc_data_get_length(o) < 64 ? xpc_data_get_length(o) : 64), (const char *)xpc_data_get_bytes_ptr(o));
+	else if (t == &_xpc_type_error) printf("%s ERROR\n", path);
+	else printf("%s other type\n", path);
+}
+
+#define P "com.apple.pboard."
+static xpc_object_t conn;
+static unsigned char pbuuid[16];
+static const char *NAME = "Apple CFPasteboard general";
+
+static xpc_object_t
+req(const char *cmd, const unsigned char *uuid)
+{
+	xpc_object_t m = xpc_dictionary_create(0, 0, 0);
+
+	xpc_dictionary_set_string(m, P "message", cmd);
+	xpc_dictionary_set_string(m, P "pboardName", NAME);
+	xpc_dictionary_set_uuid(m, P "uuid", uuid);
+	return m;
+}
+static xpc_object_t
+entry(long id, const char *flavor, const char *data, _Bool promise)
+{
+	xpc_object_t d = xpc_dictionary_create(0, 0, 0);
+
+	xpc_dictionary_set_string(d, "flavorName", flavor);
+	xpc_dictionary_set_int64(d, "identifier", id);
+	xpc_dictionary_set_uint64(d, "dataflags", 0);
+	xpc_dictionary_set_bool(d, "hidden", 0);
+	xpc_dictionary_set_bool(d, "promise", promise);
+	if (data) { size_t n = 0; xpc_object_t x; while (data[n]) n++; x = xpc_data_create(data, n); xpc_dictionary_set_value(d, "data", x); xpc_release(x); }
+	return d;
+}
+static void
+step(const char *title, xpc_object_t m)
+{
+	xpc_object_t r = xpc_connection_send_message_with_reply_sync(conn, m);
+
+	usleep(150000);		/* let the daemon's pushes of this step arrive and print before the title: output order is then the same for both servers */
+	printf("== %s\n", title);
+	dump("reply", r);
+	if (title[0] == 'c' && title[1] == 'r') { const unsigned char *u = xpc_dictionary_get_uuid(r, P "uuid"); if (u) { int i; for (i = 0; i < 16; i++) pbuuid[i] = u[i]; } }
+	xpc_release(r);
+	xpc_release(m);
+}
+
+int
+main(int argc, char **argv)
+{
+	dq q = dispatch_queue_create("pbwire", 0);
+	unsigned char cid[16];
+	xpc_object_t m, a, e;
+	int ours = argc > 1 && argv[1][0] == 'o';
+
+	if (ours) {
+		xpc_object_t l = xpc_connection_create(0, q);
+
+		xpc_connection_set_event_handler(l, ^(xpc_object_t c) {
+			if (xpc_get_type(c) != &_xpc_type_connection) return;
+			xpc_retain(c);
+			pb_client_new(c);
+			xpc_connection_set_target_queue(c, q);
+			xpc_connection_set_event_handler(c, ^(xpc_object_t mm) { if (xpc_get_type(mm) == &_xpc_type_dictionary) pb_client_message(c, mm); else pb_client_gone(c); });
+			xpc_connection_resume(c);
+		});
+		xpc_connection_resume(l);
+		conn = xpc_connection_create_from_endpoint(xpc_endpoint_create(l));
+	} else {
+		__CFPasteboardStartInProcessServer();
+		conn = xpc_connection_create_from_endpoint(__CFPasteboardCreateInProcessPboardEndpointForTest());
+	}
+	xpc_connection_set_event_handler(conn, ^(xpc_object_t mm) { if (xpc_get_type(mm) == &_xpc_type_dictionary) dump("push", mm); });
+	xpc_connection_resume(conn);
+	printf("server %s\n", ours ? "ours" : "apple");
+
+	arc4random_buf(cid, 16);
+	step("create", req(P "create", cid));
+	step("get-counts", req(P "get-counts", pbuuid));
+	step("begin-generation", req(P "begin-generation", pbuuid));
+	step("get-counts after begin", req(P "get-counts", pbuuid));
+	/* the generation to use is the one the store reports now */
+	{
+		xpc_object_t c = req(P "get-counts", pbuuid), r = xpc_connection_send_message_with_reply_sync(conn, c);
+		extern unsigned long xpc_dictionary_get_uint64(xpc_object_t, const char *);
+		unsigned long gen = xpc_dictionary_get_uint64(r, P "generation"), chg = xpc_dictionary_get_uint64(r, P "change");
+
+		xpc_release(r); xpc_release(c);
+		m = req(P "register-entries", pbuuid);
+		xpc_dictionary_set_uint64(m, P "generation", gen);
+		xpc_dictionary_set_uint64(m, P "change", chg);
+		a = xpc_array_create(0, 0);
+		e = entry(1, "public.utf8-plain-text", "hello", 0); xpc_array_append_value(a, e); xpc_release(e);
+		e = entry(1, "com.apple.traditional-mac-plain-text", "hello", 0); xpc_array_append_value(a, e); xpc_release(e);
+		xpc_dictionary_set_value(m, P "entry-array", a); xpc_release(a);
+		step("register-entries", m);
+		step("get-counts after register", req(P "get-counts", pbuuid));
+		m = req(P "refresh-cache", pbuuid); xpc_dictionary_set_uint64(m, P "change", 0); xpc_dictionary_set_bool(m, P "includeAvailableData", 0); step("refresh-cache metadata", m);
+		m = req(P "refresh-cache", pbuuid); xpc_dictionary_set_uint64(m, P "change", 0); xpc_dictionary_set_bool(m, P "includeAvailableData", 1); step("refresh-cache with data", m);
+		m = req(P "request-data", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen);
+		e = entry(1, "public.utf8-plain-text", 0, 0); xpc_dictionary_set_value(m, P "entry", e); xpc_release(e); step("request-data", m);
+		m = req(P "request-data", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen);
+		e = entry(1, "no.such.flavor", 0, 0); xpc_dictionary_set_value(m, P "entry", e); xpc_release(e); step("request-data missing flavor", m);
+		m = req(P "request-data", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen + 7);
+		e = entry(1, "public.utf8-plain-text", 0, 0); xpc_dictionary_set_value(m, P "entry", e); xpc_release(e); step("request-data wrong generation", m);
+		m = req(P "register-entries", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen - 1); xpc_dictionary_set_uint64(m, P "change", chg);
+		a = xpc_array_create(0, 0); e = entry(9, "x.stale", "y", 0); xpc_array_append_value(a, e); xpc_release(e);
+		xpc_dictionary_set_value(m, P "entry-array", a); xpc_release(a); step("register-entries stale generation", m);
+		step("barrier", req(P "barrier", pbuuid));
+		step("set-data-flags (not implemented ours)", req(P "set-data-flags", pbuuid));
+		step("begin-generation again", req(P "begin-generation", pbuuid));
+		m = req(P "refresh-cache", pbuuid); xpc_dictionary_set_uint64(m, P "change", 0); step("refresh-cache after new generation", m);
+	}
+	return 0;
+}

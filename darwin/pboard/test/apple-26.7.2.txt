@@ -1,0 +1,90 @@
+server apple
+== create
+reply {4}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 0
+reply.com.apple.pboard.isOwner bool 1
+reply.com.apple.pboard.uuid uuid <uuid>
+== get-counts
+reply {2}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 0
+push {3}
+push.com.apple.pboard.generation uint64 1
+push.com.apple.pboard.message string 'com.apple.pboard.invalidate-cache'
+push.com.apple.pboard.uuid uuid <uuid>
+== begin-generation
+reply {2}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 1
+== get-counts after begin
+reply {2}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 1
+== register-entries
+reply {0}
+== get-counts after register
+reply {2}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 1
+== refresh-cache metadata
+reply {3}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.entry-array []
+reply.com.apple.pboard.entry-array[0] {3}
+reply.com.apple.pboard.entry-array[0].flavorName string 'public.utf8-plain-text'
+reply.com.apple.pboard.entry-array[0].hidden bool 0
+reply.com.apple.pboard.entry-array[0].identifier int64 1
+reply.com.apple.pboard.entry-array[1] {3}
+reply.com.apple.pboard.entry-array[1].flavorName string 'com.apple.traditional-mac-plain-text'
+reply.com.apple.pboard.entry-array[1].hidden bool 0
+reply.com.apple.pboard.entry-array[1].identifier int64 1
+reply.com.apple.pboard.generation uint64 1
+== refresh-cache with data
+reply {3}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.entry-array []
+reply.com.apple.pboard.entry-array[0] {4}
+reply.com.apple.pboard.entry-array[0].data data 5 'hello'
+reply.com.apple.pboard.entry-array[0].flavorName string 'public.utf8-plain-text'
+reply.com.apple.pboard.entry-array[0].hidden bool 0
+reply.com.apple.pboard.entry-array[0].identifier int64 1
+reply.com.apple.pboard.entry-array[1] {4}
+reply.com.apple.pboard.entry-array[1].data data 5 'hello'
+reply.com.apple.pboard.entry-array[1].flavorName string 'com.apple.traditional-mac-plain-text'
+reply.com.apple.pboard.entry-array[1].hidden bool 0
+reply.com.apple.pboard.entry-array[1].identifier int64 1
+reply.com.apple.pboard.generation uint64 1
+== request-data
+reply {1}
+reply.com.apple.pboard.entry {4}
+reply.com.apple.pboard.entry.data data 5 'hello'
+reply.com.apple.pboard.entry.flavorName string 'public.utf8-plain-text'
+reply.com.apple.pboard.entry.hidden bool 0
+reply.com.apple.pboard.entry.identifier int64 1
+== request-data missing flavor
+reply {1}
+reply.com.apple.pboard.error int64 -9
+== request-data wrong generation
+reply {1}
+reply.com.apple.pboard.error int64 -6
+== register-entries stale generation
+reply {0}
+== barrier
+reply {0}
+== set-data-flags (not implemented ours)
+reply {1}
+reply.com.apple.pboard.error int64 -5
+push {3}
+push.com.apple.pboard.generation uint64 2
+push.com.apple.pboard.message string 'com.apple.pboard.invalidate-cache'
+push.com.apple.pboard.uuid uuid <uuid>
+== begin-generation again
+reply {2}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 2
+== refresh-cache after new generation
+reply {3}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.entry-array []
+reply.com.apple.pboard.generation uint64 2

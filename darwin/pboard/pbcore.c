@@ -109,6 +109,16 @@ typedef struct store {
 static store *stores;
 static client *clients;
 
+/* the change count is a random number: Apple gives a new one to every generation (measured, pbwire) */
+static unsigned long
+new_change(void)
+{
+	unsigned int v;
+
+	do arc4random_buf(&v, sizeof v); while (v == 0);
+	return v;
+}
+
 static store *
 store_find(const char *name, _Bool make)
 {
@@ -120,7 +130,7 @@ store_find(const char *name, _Bool make)
 	s->name = strdup(name);
 	arc4random_buf(s->uuid, 16);
 	s->uuid[6] = (s->uuid[6] & 0x0f) | 0x40; s->uuid[8] = (s->uuid[8] & 0x3f) | 0x80;	/* a version 4 UUID */
-	s->generation = 1; s->change = 1;
+	s->generation = 0; s->change = new_change();	/* Apple (measured): a fresh store is at generation 0 with a random change count */
 	s->next = stores; stores = s;
 	return s;
 }
@@ -179,8 +189,8 @@ entry_to_xpc(const entry *e, _Bool with_data)
 	xpc_dictionary_set_string(d, "flavorName", e->flavor);
 	xpc_dictionary_set_bool(d, "hidden", e->hidden);
 	xpc_dictionary_set_int64(d, "identifier", e->id);
-	xpc_dictionary_set_uint64(d, "dataflags", e->flags);
-	xpc_dictionary_set_bool(d, "promise", e->promise);
+	if (e->flags) xpc_dictionary_set_uint64(d, "dataflags", e->flags);	/* Apple leaves out keys that are at their default (measured) */
+	if (e->promise) xpc_dictionary_set_bool(d, "promise", 1);
 	if (e->has_uuid) xpc_dictionary_set_uuid(d, "uuid", e->uuid);
 	if (with_data && e->data) xpc_dictionary_set_value(d, "data", e->data);
 	return d;
@@ -216,18 +226,18 @@ tell(xpc_object_t conn, store *s, const char *cmd, unsigned long gen)
 	xpc_object_t m = xpc_dictionary_create(0, 0, 0);
 
 	xpc_dictionary_set_string(m, K_MSG, cmd);
-	xpc_dictionary_set_string(m, K_NAME, s->name);
+	if (strcmp(cmd, "com.apple.pboard.invalidate-cache")) xpc_dictionary_set_string(m, K_NAME, s->name);	/* Apple's invalidate-cache carries only message, uuid, generation (measured) */
 	xpc_dictionary_set_uuid(m, K_UUID, s->uuid);
-	xpc_dictionary_set_int64(m, K_GEN, (long)gen);
+	xpc_dictionary_set_uint64(m, K_GEN, gen);
 	xpc_connection_send_message(conn, m);
 	xpc_release(m);
 }
 static void
-invalidate_others(store *s, xpc_object_t except)
+invalidate_others(store *s, xpc_object_t except, _Bool always)
 {
 	size_t i;
 
-	for (i = 0; i < s->nusers; i++) if (s->users[i] != except) tell(s->users[i], s, "com.apple.pboard.invalidate-cache", s->generation);
+	for (i = 0; i < s->nusers; i++) if (s->users[i] != except || always) tell(s->users[i], s, "com.apple.pboard.invalidate-cache", s->generation);
 }
 
 static xpc_object_t
@@ -305,31 +315,29 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 	if (!strcmp(cmd, "com.apple.pboard.create")) {
 		r = reply_for(msg);
 		xpc_dictionary_set_uuid(r, K_UUID, s->uuid);
-		xpc_dictionary_set_int64(r, K_GEN, (long)s->generation);
-		xpc_dictionary_set_int64(r, K_CHG, (long)s->change);
-		xpc_dictionary_set_bool(r, K_OWN, s->owner == conn);
+		xpc_dictionary_set_uint64(r, K_GEN, s->generation);
+		xpc_dictionary_set_uint64(r, K_CHG, s->change);
+		xpc_dictionary_set_bool(r, K_OWN, s->owner == conn || s->generation == 0);	/* measured: true for the first client of a fresh store; later creators: not measured */
 		send_reply(r);
 	} else if (!strcmp(cmd, "com.apple.pboard.get-counts")) {
 		r = reply_for(msg);
 		xpc_dictionary_set_uint64(r, K_GEN, s->generation);
 		xpc_dictionary_set_uint64(r, K_CHG, s->change);
-		xpc_dictionary_set_int64(r, K_ERR, 0);
 		send_reply(r);
 	} else if (!strcmp(cmd, "com.apple.pboard.begin-generation")) {
 		store_clear(s);
-		s->generation++; s->change = 1; s->owner_pending = 0;
+		s->generation++; s->change = new_change(); s->owner_pending = 0;
 		if (s->owner != conn) { if (s->owner) xpc_release(s->owner); s->owner = xpc_retain(conn); }
+		invalidate_others(s, conn, 1);	/* measured: every client, the sender too, hears it before the reply */
 		r = reply_for(msg);
 		xpc_dictionary_set_uint64(r, K_GEN, s->generation);
 		xpc_dictionary_set_uint64(r, K_CHG, s->change);
 		send_reply(r);
-		invalidate_others(s, conn);
 		run_waiters(s);
 	} else if (!strcmp(cmd, "com.apple.pboard.has-entries")) {
 		if (xpc_dictionary_get_uint64(msg, K_GEN) == s->generation) {
 			if (s->owner != conn) { if (s->owner) xpc_release(s->owner); s->owner = xpc_retain(conn); }
 			s->owner_pending = 1;
-			invalidate_others(s, conn);
 		}
 	} else if (!strcmp(cmd, "com.apple.pboard.register-entries")) {
 		unsigned long gen = xpc_dictionary_get_uint64(msg, K_GEN);
@@ -338,13 +346,10 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 
 		if (gen == s->generation) {
 			for (i = 0; i < n; i++) { store_put(s, xpc_array_get_value(a, i)); did++; }
-			if (did) s->change++;
 			if (s->owner == conn) s->owner_pending = 0;
-			invalidate_others(s, conn);
 		}
 		LOG("%s: registered %zu of %zu entries for generation %lu (store is at %lu)\n", name, did, n, gen, s->generation);
-		r = reply_for(msg);
-		xpc_dictionary_set_uint64(r, K_CHG, s->change);
+		r = reply_for(msg);	/* measured: the reply is empty, also for a stale generation */
 		send_reply(r);
 		run_waiters(s);
 	} else if (!strcmp(cmd, "com.apple.pboard.refresh-cache")) {
@@ -362,14 +367,13 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 
 		if (!replayed && s->owner_pending && s->owner != conn && (!e || !e->data)) { defer(s, msg); return; }
 		r = reply_for(msg);
-		if (gen != s->generation || !e || !e->data) {
-			xpc_dictionary_set_int64(r, K_ERR, e && !e->data ? 11 : 2);	/* EAGAIN for a promise nobody fulfilled, else ENOENT: not decompiled, the client treats any non-zero as "no data" */
-		} else {
+		if (gen != s->generation) xpc_dictionary_set_int64(r, K_ERR, -6);	/* measured: wrong generation -6, unknown flavor -9 (names not known) */
+		else if (!e || !e->data) xpc_dictionary_set_int64(r, K_ERR, -9);
+		else {
 			xpc_object_t d = entry_to_xpc(e, 1);
 
-			xpc_dictionary_set_value(r, K_ENT, d);
+			xpc_dictionary_set_value(r, K_ENT, d);	/* measured: no error key on success */
 			xpc_release(d);
-			xpc_dictionary_set_int64(r, K_ERR, 0);
 		}
 		send_reply(r);
 	} else if (!strcmp(cmd, "com.apple.pboard.barrier")) {
@@ -378,13 +382,12 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 	} else if (!strcmp(cmd, "com.apple.pboard.release")) {
 		store_unuse(s, conn);
 	} else {
-		/* the other commands: acknowledged with the counts so the client does not wait; not implemented (see the header comment) */
-		LOG("%s: not implemented, acknowledged only\n", cmd);
+		/* the other commands: not implemented (see the header comment).  Measured for set-data-flags without arguments: error -5 (bad argument);
+		 * the others are answered the same so no client waits. */
+		LOG("%s: not implemented, answered with error -5\n", cmd);
 		r = reply_for(msg);
 		if (r) {
-			xpc_dictionary_set_int64(r, K_ERR, 0);
-			xpc_dictionary_set_uint64(r, K_GEN, s->generation);
-			xpc_dictionary_set_uint64(r, K_CHG, s->change);
+			xpc_dictionary_set_int64(r, K_ERR, -5);
 			send_reply(r);
 		}
 	}

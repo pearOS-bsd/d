@@ -36,9 +36,10 @@ int main(void)
 
 	pb_client_new(A); pb_client_new(B);
 	r = call(A, mx_msg(A, P "create", NAME));
-	CHECK(r && xpc_dictionary_get_int64(r, P "generation") >= 1, "create returns a generation");
+	CHECK(r && xpc_dictionary_get_uint64(r, P "generation") == 0, "a fresh store is at generation 0 (measured on Apple's)");
 	gen0 = xpc_dictionary_get_uint64(r, P "generation");
-	CHECK(!xpc_dictionary_get_bool(r, P "isOwner"), "a new client does not own the generation");
+	CHECK(xpc_dictionary_get_bool(r, P "isOwner"), "the first client of a fresh store is the owner (measured)");
+	CHECK(xpc_dictionary_get_uint64(r, P "change") != 0, "random change count");
 	xpc_release(r);
 	r = call(B, mx_msg(B, P "create", NAME)); xpc_release(r);
 
@@ -54,7 +55,7 @@ int main(void)
 	e = entry(1, "NSStringPboardType", "hello", 0); xpc_array_append_value(arr, e); xpc_release(e);
 	xpc_dictionary_set_value(m, P "entry-array", arr); xpc_release(arr);
 	r = call(A, m);
-	CHECK(r && xpc_dictionary_get_uint64(r, P "change") == chg + 1, "register-entries raises the change count");
+	CHECK(r && !xpc_dictionary_get_value(r, P "change") && !xpc_dictionary_get_value(r, P "error"), "register-entries answers with an empty reply (measured)");
 	xpc_release(r);
 	CHECK(pb_debug_entries(NAME) == 2, "two entries stored");
 
@@ -71,7 +72,7 @@ int main(void)
 	m = mx_msg(B, P "request-data", NAME); xpc_dictionary_set_uint64(m, P "generation", gen0 + 1);
 	e = entry(1, "public.utf8-plain-text", 0, 0); xpc_dictionary_set_value(m, P "entry", e); xpc_release(e);
 	r = call(B, m);
-	CHECK(xpc_dictionary_get_int64(r, P "error") == 0, "request-data succeeds");
+	CHECK(!xpc_dictionary_get_value(r, P "error"), "request-data succeeds with no error key (measured)");
 	e = xpc_dictionary_get_dictionary(r, P "entry");
 	CHECK(e && xpc_data_get_length(xpc_dictionary_get_value(e, "data")) == 5 && !memcmp(xpc_data_get_bytes_ptr(xpc_dictionary_get_value(e, "data")), "hello", 5), "the data comes back");
 	xpc_release(r);
@@ -79,6 +80,7 @@ int main(void)
 	/* a lazy owner: has-entries first, B's refresh waits and the owner is asked to flush */
 	r = call(A, mx_msg(A, P "begin-generation", NAME)); xpc_release(r);
 	while ((r = mx_take(B))) xpc_release(r);
+	while ((r = mx_take(A))) xpc_release(r);
 	m = mx_msg(A, P "has-entries", NAME); xpc_dictionary_set_uint64(m, P "generation", gen0 + 2); pb_client_message(A, m); xpc_release(m);
 	m = mx_msg(B, P "refresh-cache", NAME); xpc_dictionary_set_uint64(m, P "change", 0);
 	pb_client_message(B, m); xpc_release(m);
