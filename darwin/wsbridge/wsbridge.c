@@ -20,6 +20,8 @@ extern int mach_msg(void *msg, int option, u32 send_size, u32 rcv_size, u32 rcv_
 extern int mach_port_allocate(u32 task, u32 right, u32 *name);
 extern int mach_port_insert_right(u32 task, u32 name, u32 poly, u32 poly_poly);
 extern int mach_port_move_member(u32 task, u32 member, u32 after);
+extern int mach_port_mod_refs(u32 task, u32 name, u32 right, int delta);
+extern int mach_port_request_notification(u32 task, u32 name, int id, u32 sync, u32 notify, u32 disp, u32 *previous);
 extern int semaphore_signal(u32 sem);
 extern int bootstrap_check_in(u32 bp, const char *name, u32 *port);
 extern long write(int fd, const void *buf, unsigned long n);
@@ -38,6 +40,7 @@ extern unsigned long time(void *t);
 extern long lseek(int fd, long off, int whence);
 extern void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off);
 extern int ftruncate(int fd, long len);
+extern int munmap(void *addr, unsigned long len);
 extern int mach_make_memory_entry_64(u32 task, u64 *size, u64 offset, int perm, u32 *handle, u32 parent);
 extern char *getenv(const char *name);
 
@@ -151,17 +154,23 @@ wsd_socket_new(u32 pid)
 	return (fd);
 }
 
-/* a new port for the client: this program holds the receive right (in the set that it listens on) and the client gets a send right made from it */
+/* a new port for the client: this program holds the receive right (in the set that it listens on) and the reply makes the client's send right from it (MAKE_SEND).  A port that is only a name asks to be
+ * told when the client has given it back (MACH_NOTIFY_NO_SENDERS) and is destroyed then (main): they were kept for ever, 53000 of them after two hours (one for each GetWindowShmemReference of a program
+ * that polls), and every message to this program searched that many names. */
 static u32
 new_port(u32 pid, int fd)
 {
-	u32 p = 0;
+	u32 p = 0, prev = 0;
 	int i;
 
-	if (mach_port_allocate(mach_task_self_, 1, &p) != 0 || mach_port_insert_right(mach_task_self_, p, p, 20) != 0 || mach_port_move_member(mach_task_self_, p, set) != 0)
+	if (mach_port_allocate(mach_task_self_, 1, &p) != 0 || mach_port_move_member(mach_task_self_, p, set) != 0)
 		return (0);
-	if (fd < 0)
-		return (p);						/* a port that is only a name: nothing is routed through it (a request on a port is looked up with fd >= 0), no slot */
+	if (fd < 0) {							/* a port that is only a name: nothing is routed through it (a request on a port is looked up with fd >= 0), no slot */
+		(void)mach_port_request_notification(mach_task_self_, p, 70 /* MACH_NOTIFY_NO_SENDERS */, 1, p, 21 /* MAKE_SEND_ONCE */, &prev);
+		return (p);
+	}
+	if (mach_port_insert_right(mach_task_self_, p, p, 20) != 0)
+		return (0);
 	for (i = 0; i < NPMAP; i++)
 		if (pmap[i].port == 0) { pmap[i].port = p; pmap[i].pid = pid; pmap[i].fd = fd; break; }
 	if (i == NPMAP) out("wsbridge: the table of ports is full: a request on a new connection of a client goes to its first socket\n");
@@ -176,7 +185,7 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 	char ctl[128];
 	struct msghdr mh;
 	long n;
-	int fds[8], nfds = 0, i;
+	int fds[8], kept[8] = { 0 }, nfds = 0, i;
 	u32 size, ndesc, off, tail;
 	unsigned long k;
 
@@ -193,6 +202,10 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 			if (nfds > 8) nfds = 8;
 			for (i = 0; i < nfds; i++) fds[i] = ((int *)(ctl + 16))[i];
 		}
+	}
+	if (reply_remote == 0) {					/* a routine without a reply: nothing is made of the answer (a port made for it would never reach a client) */
+		for (i = 0; i < nfds; i++) close(fds[i]);
+		return (0);
 	}
 	copy(&rp, wbuf, (unsigned long)n < sizeof(rp) ? (unsigned long)n : sizeof(rp));
 	size = rp.h.size;
@@ -219,6 +232,7 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 				if ((long)mem != -1 && mach_make_memory_entry_64(mach_task_self_, &sz, (u64)(unsigned long)mem, 3, &entry, 0) == 0) {
 					*(u32 *)d = entry; d[10] = 17;
 					out("wsbridge:   second port of the connection: a memory entry "); outx(entry); out("\n");
+					(void)munmap(mem, 0x1000);		/* the entry holds the pages */
 					off += 12;
 					continue;
 				}
@@ -238,12 +252,15 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 					if ((long)mem != -1 && mach_make_memory_entry_64(mach_task_self_, &sz, (u64)(unsigned long)mem, 3, &entry, 0) == 0) {
 						*(u32 *)d = entry; d[10] = 17;		/* MOVE_SEND */
 						out("wsbridge:   port descriptor "); outx(name); out(" -> memory entry "); outx(entry); out(" of "); outx((u32)fsz); out(" bytes\n");
+						(void)munmap(mem, (unsigned long)fsz);	/* the entry holds the object; the descriptor is closed below (855 of them were open after two hours) */
 						off += 12;
 						continue;
 					}
 					out("wsbridge:   no memory entry for the descriptor\n");
 				}
 				np = new_port(pid, (rp.h.id == 0x7d64 && i == 0 && reply_conn_fd >= 0) ? reply_conn_fd : pfd);
+				if (pfd >= 0 && !(rp.h.id == 0x7d64 && i == 0 && reply_conn_fd >= 0))
+					kept[name - 1] = 1;		/* the port stands for the socket */
 				*(u32 *)d = np;
 				d[10] = 20;				/* MAKE_SEND: from the receive right that this program keeps */
 				out("wsbridge:   port descriptor "); outx(name); out(" -> port "); outx(np); out(pfd >= 0 ? " (with a descriptor)\n" : " (a name)\n");
@@ -268,7 +285,9 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 	rp.h.bits = (rp.h.bits & 0x80000000u) | 0x12;			/* the reply right of the client: a send-once right, moved */
 	rp.h.remote = reply_remote; rp.h.local = 0; rp.h.voucher = 0;
 	rp.h.size = size;
-	for (i = 0; i < nfds; i++) { /* the descriptors that were mapped stay open: the port stands for them */ }
+	for (i = 0; i < nfds; i++)
+		if (!kept[i])
+			close(fds[i]);
 	return (0);
 }
 
@@ -532,6 +551,10 @@ main(void)
 		}
 		tr = (const u32 *)(rq.raw + ((rq.h.size + 3) & ~3u));
 		out("wsbridge: id "); outx(rq.h.id); tms(); out(" size "); outx(rq.h.size); out(" bits "); outx(rq.h.bits); out(" port "); outx(rq.h.local); out(" from pid "); outx(tr[10]); out("\n");
+		if (rq.h.id == 70 && tr[10] == 0 && rq.h.local != port) {	/* MACH_NOTIFY_NO_SENDERS from the kernel: the client gave a name port back */
+			(void)mach_port_mod_refs(mach_task_self_, rq.h.local, 1 /* MACH_PORT_RIGHT_RECEIVE */, -1);
+			continue;
+		}
 		if (rq.h.id == 0x7623 && create_layer_context() == 0)
 			continue;
 		if (rq.h.id == 0x7767 && transaction_complete() == 0)
