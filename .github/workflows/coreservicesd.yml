@@ -1,0 +1,21 @@
+name: coreservicesd
+on:
+  push:
+    paths: ['darwin/coreservicesd/**', '.github/workflows/coreservicesd.yml']
+  pull_request:
+    paths: ['darwin/coreservicesd/**', '.github/workflows/coreservicesd.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the Mach-O daemon and the probe
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/coreservicesd/build.sh out
+          file out/coreservicesd out/csd-probe
+          strings out/coreservicesd | grep -q 'com.apple.CoreServices.coreservicesd'
+      - name: The job plist is valid and has the Mac's service name
+        run: python3 -c "import plistlib; d=plistlib.load(open('darwin/coreservicesd/launchd/com.apple.coreservicesd.plist','rb')); assert d['Label']=='com.apple.coreservicesd' and 'com.apple.CoreServices.coreservicesd' in d['MachServices']"
