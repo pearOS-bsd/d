@@ -18,3 +18,13 @@ jobs:
           export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
           sh darwin/pboard/build.sh "$PWD/out"
           file out/pboard | grep -c "Mach-O 64-bit x86_64 executable" | grep -qx 1
+  live:
+    # Apple's pboard and ours, one after the other under the runner's launchd, the same CFPasteboard client against both
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh darwin/pboard/test/live-macos.sh "$RUNNER_TEMP/live"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pboard-live, path: '${{ runner.temp }}/live/*.*' }
