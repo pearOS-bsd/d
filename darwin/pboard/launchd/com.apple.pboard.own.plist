@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Our own pasteboard server (d/darwin/pboard): the same job as com.apple.pboard.plist, with the program of pearOS instead of Apple's.  Load one of the two. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.pboard</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/pboard</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.pasteboard.1</key>
+		<true/>
+	</dict>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnableTransactions</key>
+	<true/>
+</dict>
+</plist>
