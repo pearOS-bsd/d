@@ -40,6 +40,7 @@ int main(int argc, char **argv) {
 			printf("plist: %s\n", [[[pb propertyListForType:@"com.pearos.test.plist"] description] UTF8String] ?: "(nil)");
 			NSData *d = [pb dataForType:@"com.pearos.test.data"]; printf("data: %lu bytes\n", (unsigned long)[d length]);
 			NSArray *us = [pb readObjectsForClasses:@[[NSURL class]] options:nil]; printf("urls: %lu %s\n", (unsigned long)[us count], [[[us firstObject] absoluteString] UTF8String] ?: "");
+			printf("lazy: %s\n", [[pb stringForType:@"com.pearos.test.lazy"] UTF8String] ?: "(nil)");
 			printf("canReadItem string %d\n", [pb canReadItemWithDataConformingToTypes:@[(NSString *)NSPasteboardTypeString]]);
 			printf("items %lu\n", (unsigned long)[[pb pasteboardItems] count]);
 			printf("availableType %s\n", [[pb availableTypeFromArray:@[@"nonexistent.type", NSPasteboardTypeString]] UTF8String] ?: "(nil)");
