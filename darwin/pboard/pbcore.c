@@ -31,6 +31,7 @@ extern void free(void *);
 extern void *memcpy(void *, const void *, size_t);
 extern int memcmp(const void *, const void *, size_t);
 extern int strcmp(const char *, const char *);
+extern int strncmp(const char *, const char *, size_t);
 extern size_t strlen(const char *);
 extern char *strdup(const char *);
 extern void arc4random_buf(void *, size_t);
@@ -64,6 +65,7 @@ extern size_t xpc_data_get_length(xpc_object_t d);
 extern const void *xpc_data_get_bytes_ptr(xpc_object_t d);
 extern void xpc_connection_send_message(xpc_object_t c, xpc_object_t m);
 extern int xpc_connection_get_pid(xpc_object_t c);
+extern void xpc_connection_cancel(xpc_object_t c);
 
 #define K_MSG   "com.apple.pboard.message"
 #define K_NAME  "com.apple.pboard.pboardName"
@@ -270,6 +272,8 @@ fill_entries(xpc_object_t r, store *s, _Bool with_data)
 }
 
 static void handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed);
+/* Apple's server invalidates the connection of a malformed request (the client's reply is an XPC error) */
+static void pb_drop(xpc_object_t conn) { xpc_connection_cancel(conn); }
 
 /* a request that needs the owner's entries first waits until register-entries comes (or the owner goes away) */
 static void
@@ -382,12 +386,22 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 	} else if (!strcmp(cmd, "com.apple.pboard.release")) {
 		store_unuse(s, conn);
 	} else {
-		/* the other commands: not implemented (see the header comment).  Measured for set-data-flags without arguments: error -5 (bad argument);
-		 * the others are answered the same so no client waits. */
-		LOG("%s: not implemented, answered with error -5\n", cmd);
+		/* the other commands: arguments not decompiled.  What Apple's server answers to each one sent bare, on a store with entries (pbwire apple CMD,
+		 * macOS 26.7.2): a table of error numbers, or the connection is dropped (the message is malformed for it).  Full semantics are future work. */
+		static const struct { const char *cmd; int err; } bare[] = {
+			{ "resolve-all-promises", 0 }, { "unique-promise-file", 0 },
+			{ "resolve-pboard-promises", -11 }, { "get-is-excluded-from-history", -6 }, { "get-paste-source", -6 },
+			{ "restrict-extension", -6 }, { "restrict-extension-process", -6 }, { "set-data-flags", -5 },
+			{ "detect-patterns", -10 }, { "detect-values", -10 }, { "detect-metadata", -10 }, { 0, 0 } };
+		const char *c = cmd + (strlen(cmd) > 17 ? 17 : strlen(cmd));
+		int i;
+
+		for (i = 0; bare[i].cmd; i++) if (!strcmp(c, bare[i].cmd)) break;
+		LOG("%s: not implemented, bare answer of Apple's table\n", cmd);
+		if (!bare[i].cmd || strncmp(cmd, "com.apple.pboard.", 17)) { pb_drop(conn); return; }
 		r = reply_for(msg);
 		if (r) {
-			xpc_dictionary_set_int64(r, K_ERR, -5);
+			if (bare[i].err) xpc_dictionary_set_int64(r, K_ERR, bare[i].err);
 			send_reply(r);
 		}
 	}

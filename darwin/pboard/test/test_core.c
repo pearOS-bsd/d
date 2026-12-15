@@ -111,6 +111,9 @@ int main(void)
 	pb_client_gone(A);
 	{ int got = 0; while ((r = mx_take(B))) { if (xpc_dictionary_get_value(r, P "entry-array")) got = 1; xpc_release(r); } CHECK(got, "a request does not hang when the owner dies"); }
 
+	{ extern int mx_cancelled; int before = mx_cancelled;
+	  r = call(B, mx_msg(B, P "get-paste-source", NAME)); CHECK(r && xpc_dictionary_get_int64(r, P "error") == -6, "bare get-paste-source: error -6 as Apple's"); xpc_release(r);
+	  pb_client_message(B, mx_msg(B, P "make-generation-local", NAME)); CHECK(mx_cancelled == before + 1, "bare make-generation-local drops the connection as Apple's"); }
 	printf("%d checks, %d failures\n", checks, fails);
 	return fails != 0;
 }

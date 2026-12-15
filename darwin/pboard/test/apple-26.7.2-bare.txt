@@ -1,0 +1,57 @@
+#### resolve-all-promises
+== resolve-all-promises
+reply {0}
+#### resolve-pboard-promises
+== resolve-pboard-promises
+reply {1}
+reply.com.apple.pboard.error int64 -11
+#### unique-promise-file
+== unique-promise-file
+reply {0}
+#### make-generation-local
+== make-generation-local
+reply ERROR
+#### set-expiration-date
+== set-expiration-date
+reply ERROR
+#### get-is-excluded-from-history
+== get-is-excluded-from-history
+reply {1}
+reply.com.apple.pboard.error int64 -6
+#### set-is-excluded-from-history
+== set-is-excluded-from-history
+reply ERROR
+#### get-paste-source
+== get-paste-source
+reply {1}
+reply.com.apple.pboard.error int64 -6
+#### detect-patterns
+== detect-patterns
+reply {1}
+reply.com.apple.pboard.error int64 -10
+#### detect-values
+== detect-values
+reply {1}
+reply.com.apple.pboard.error int64 -10
+#### detect-metadata
+== detect-metadata
+reply {1}
+reply.com.apple.pboard.error int64 -10
+#### restrict-extension
+== restrict-extension
+reply {1}
+reply.com.apple.pboard.error int64 -6
+#### restrict-extension-process
+== restrict-extension-process
+reply {1}
+reply.com.apple.pboard.error int64 -6
+#### paste-general-notification
+== paste-general-notification
+reply ERROR
+#### set-data-flags
+== set-data-flags
+reply {1}
+reply.com.apple.pboard.error int64 -5
+#### no-such-command
+== no-such-command
+reply ERROR

@@ -42,6 +42,7 @@ extern size_t xpc_data_get_length(xpc_object_t);
 extern const void *xpc_data_get_bytes_ptr(xpc_object_t);
 extern dq dispatch_queue_create(const char *label, void *attr);
 extern int usleep(unsigned);
+extern int fflush(void *);
 extern int printf(const char *fmt, ...);
 extern int strcmp(const char *, const char *);
 extern void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
@@ -136,6 +137,7 @@ step(const char *title, xpc_object_t m)
 	if (title[0] == 'c' && title[1] == 'r') { const unsigned char *u = xpc_dictionary_get_uuid(r, P "uuid"); if (u) { int i; for (i = 0; i < 16; i++) pbuuid[i] = u[i]; } }
 	xpc_release(r);
 	xpc_release(m);
+	fflush(0);
 }
 
 int
@@ -187,6 +189,14 @@ main(int argc, char **argv)
 		e = entry(1, "com.apple.traditional-mac-plain-text", "hello", 0); xpc_array_append_value(a, e); xpc_release(e);
 		xpc_dictionary_set_value(m, P "entry-array", a); xpc_release(a);
 		step("register-entries", m);
+		if (argc > 2) {	/* pbwire SERVER COMMAND: one bare command after the setup, in a process of its own (some commands make Apple's server drop the connection) */
+			char c[96]; int k = 0, j;
+			for (j = 0; P[j]; j++) c[k++] = P[j];
+			for (j = 0; argv[2][j]; j++) c[k++] = argv[2][j];
+			c[k] = 0;
+			step(argv[2], req(c, pbuuid));
+			return 0;
+		}
 		step("get-counts after register", req(P "get-counts", pbuuid));
 		m = req(P "refresh-cache", pbuuid); xpc_dictionary_set_uint64(m, P "change", 0); xpc_dictionary_set_bool(m, P "includeAvailableData", 0); step("refresh-cache metadata", m);
 		m = req(P "refresh-cache", pbuuid); xpc_dictionary_set_uint64(m, P "change", 0); xpc_dictionary_set_bool(m, P "includeAvailableData", 1); step("refresh-cache with data", m);
@@ -200,7 +210,7 @@ main(int argc, char **argv)
 		a = xpc_array_create(0, 0); e = entry(9, "x.stale", "y", 0); xpc_array_append_value(a, e); xpc_release(e);
 		xpc_dictionary_set_value(m, P "entry-array", a); xpc_release(a); step("register-entries stale generation", m);
 		step("barrier", req(P "barrier", pbuuid));
-		step("set-data-flags (not implemented ours)", req(P "set-data-flags", pbuuid));
+		step("set-data-flags", req(P "set-data-flags", pbuuid));
 		step("begin-generation again", req(P "begin-generation", pbuuid));
 		m = req(P "refresh-cache", pbuuid); xpc_dictionary_set_uint64(m, P "change", 0); step("refresh-cache after new generation", m);
 	}
