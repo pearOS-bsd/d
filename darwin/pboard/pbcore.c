@@ -389,7 +389,20 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 
 		/* a promise whose data the owner has not given yet: ask the owner to flush and wait (the flush-entries push is from the decompiled
 		 * client, not measured on Apple's server) */
-		if (!replayed && e && e->promise && !e->data && s->owner && s->owner != conn) { defer(s, msg, e->promise ? e : 0); return; }
+		if (!replayed && e && e->promise && !e->data && s->owner && s->owner != conn && e->has_uuid) {
+			/* measured (pbwire 3): Apple's server sends the owner fulfill-promise {entry-uuid} and answers the reader -11 at once (it does not wait) */
+			xpc_object_t m = xpc_dictionary_create(0, 0, 0);
+
+			xpc_dictionary_set_string(m, K_MSG, "com.apple.pboard.fulfill-promise");
+			xpc_dictionary_set_uuid(m, "com.apple.pboard.entry-uuid", e->uuid);
+			xpc_connection_send_message(s->owner, m);
+			xpc_release(m);
+			r = reply_for(msg);
+			xpc_dictionary_set_int64(r, K_ERR, -11);
+			send_reply(r);
+			return;
+		}
+		if (!replayed && e && e->promise && !e->data && s->owner && s->owner != conn) { defer(s, msg, 0); return; }
 		r = reply_for(msg);
 		if (gen != s->generation) xpc_dictionary_set_int64(r, K_ERR, -6);	/* measured: wrong generation -6, unknown flavor -9 (names not known) */
 		else if (!e || !e->data) xpc_dictionary_set_int64(r, K_ERR, -9);
