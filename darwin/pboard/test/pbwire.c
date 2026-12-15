@@ -119,6 +119,7 @@ static xpc_object_t conn, ep_ours;
 extern const char *xpc_dictionary_get_string(xpc_object_t, const char *);
 static int fulfil_delay = -1;
 static unsigned long g_gen, g_chg;
+static unsigned char g_pu[16];
 extern long long dispatch_time(unsigned long long, long long);
 extern void dispatch_after(long long, void *, void (^)(void));
 extern void xpc_connection_send_message(xpc_object_t, xpc_object_t);
@@ -196,6 +197,8 @@ main(int argc, char **argv)
 			dispatch_after(dispatch_time(0, (long long)fulfil_delay * 1000000LL), q, ^{
 				xpc_object_t m2 = req(P "register-entries", pbuuid), a2 = xpc_array_create(0, 0), e2 = entry(1, "com.pearos.test.lazy", "fulfilled", 0);
 
+				xpc_dictionary_set_uuid(e2, "uuid", g_pu);
+
 				xpc_dictionary_set_uint64(m2, P "generation", g_gen); xpc_dictionary_set_uint64(m2, P "change", g_chg);
 				xpc_array_append_value(a2, e2); xpc_release(e2); xpc_dictionary_set_value(m2, P "entry-array", a2); xpc_release(a2);
 				xpc_connection_send_message(conn, m2);
@@ -224,7 +227,7 @@ main(int argc, char **argv)
 		g_gen = gen; g_chg = chg; if (argc > 3) fulfil_delay = atoi(argv[3]);
 		m = req(P "register-entries", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen); xpc_dictionary_set_uint64(m, P "change", chg);
 		a = xpc_array_create(0, 0); e = entry(1, "com.pearos.test.lazy", 0, 1);
-		{ unsigned char pu[16]; arc4random_buf(pu, 16); xpc_dictionary_set_uuid(e, "uuid", pu); }
+		arc4random_buf(g_pu, 16); xpc_dictionary_set_uuid(e, "uuid", g_pu);
 		xpc_array_append_value(a, e); xpc_release(e);
 		e = entry(1, "public.utf8-plain-text", "plain", 0); xpc_array_append_value(a, e); xpc_release(e);
 		xpc_dictionary_set_value(m, P "entry-array", a); xpc_release(a); step("A register-entries (one promise, one with data)", m);
