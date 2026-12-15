@@ -17,7 +17,7 @@
  *   release           (no reply: the client dropped its CFPasteboardRef)
  *   entry = {flavorName string, identifier i64, hidden bool, dataflags u64, promise bool, uuid (promise id), data xpc_data}
  *   daemon -> client (no reply): {message: "com.apple.pboard.flush-entries" | "invalidate-cache" | "fulfill-promise", uuid, pboardName, generation, ...}
- * NOT decompiled yet (answered with error 0 and the current counts, or ignored): set-data-flags, make-generation-local, expiration and history
+ * NOT decompiled yet (bare table, see below): make-generation-local, expiration and history
  * flags, paste verification tokens, detect-*, restrict-extension, unique-promise-file, approval dialogs, sandbox extensions.
  * Our own code (BSD-2-Clause). */
 #include "pbcore.h"
@@ -392,6 +392,30 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 			xpc_release(d);
 		}
 		send_reply(r);
+	} else if (!strcmp(cmd, "com.apple.pboard.get-is-excluded-from-history") || !strcmp(cmd, "com.apple.pboard.get-paste-source")) {
+		/* measured: wrong (missing) generation -6; with the right one get-is-excluded-from-history answers {isExcluded false} and get-paste-source -10
+		 * (no source recorded; what a recorded one looks like is not known: only an entitled client can record it) */
+		_Bool ex = !strcmp(cmd, "com.apple.pboard.get-is-excluded-from-history");
+
+		r = reply_for(msg);
+		if (xpc_dictionary_get_uint64(msg, K_GEN) != s->generation) xpc_dictionary_set_int64(r, K_ERR, -6);
+		else if (ex) xpc_dictionary_set_bool(r, "com.apple.pboard.isExcluded", 0);
+		else xpc_dictionary_set_int64(r, K_ERR, -10);
+		send_reply(r);
+	} else if (!strcmp(cmd, "com.apple.pboard.set-data-flags")) {
+		/* measured (pbwire apple set-data-flags entry=e:FLAVOR generation=g:0): no entry -5, wrong generation -6, unknown flavor -9; on success the reply has
+		 * only a new random change count, which the store keeps (get-counts returns it).  The flags are not visible in refresh-cache whatever key carries them
+		 * (entry.dataflags, dataflags, flags tried), so nothing is stored. */
+		xpc_object_t q = xpc_dictionary_get_dictionary(msg, K_ENT);
+		const char *flavor = q ? xpc_dictionary_get_string(q, "flavorName") : 0;
+		unsigned long gen = xpc_dictionary_get_uint64(msg, K_GEN);
+
+		r = reply_for(msg);
+		if (!q) xpc_dictionary_set_int64(r, K_ERR, -5);
+		else if (gen != s->generation) xpc_dictionary_set_int64(r, K_ERR, -6);
+		else if (!flavor || !store_entry(s, xpc_dictionary_get_int64(q, "identifier"), flavor)) xpc_dictionary_set_int64(r, K_ERR, -9);
+		else { s->change = new_change(); xpc_dictionary_set_uint64(r, K_CHG, s->change); }
+		send_reply(r);
 	} else if (!strcmp(cmd, "com.apple.pboard.barrier")) {
 		r = reply_for(msg);
 		send_reply(r);
@@ -402,8 +426,8 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		 * macOS 26.7.2): a table of error numbers, or the connection is dropped (the message is malformed for it).  Full semantics are future work. */
 		static const struct { const char *cmd; int err; } bare[] = {
 			{ "resolve-all-promises", 0 }, { "unique-promise-file", 0 },
-			{ "resolve-pboard-promises", -11 }, { "get-is-excluded-from-history", -6 }, { "get-paste-source", -6 },
-			{ "restrict-extension", -6 }, { "restrict-extension-process", -6 }, { "set-data-flags", -5 },
+			{ "resolve-pboard-promises", -11 }, 
+			{ "restrict-extension", -6 }, { "restrict-extension-process", -6 },
 			{ "detect-patterns", -10 }, { "detect-values", -10 }, { "detect-metadata", -10 }, { 0, 0 } };
 		const char *c = cmd + (strlen(cmd) > 17 ? 17 : strlen(cmd));
 		int i;

@@ -72,7 +72,7 @@ reply.com.apple.pboard.error int64 -6
 reply {0}
 == barrier
 reply {0}
-== set-data-flags (not implemented ours)
+== set-data-flags
 reply {1}
 reply.com.apple.pboard.error int64 -5
 push {3}

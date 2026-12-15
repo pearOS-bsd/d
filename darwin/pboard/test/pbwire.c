@@ -24,6 +24,20 @@ extern void *xpc_get_type(xpc_object_t o);
 extern xpc_object_t xpc_dictionary_create(const char *const *k, const xpc_object_t *v, size_t n);
 extern _Bool xpc_dictionary_apply(xpc_object_t d, _Bool (^b)(const char *, xpc_object_t));
 extern _Bool xpc_array_apply(xpc_object_t a, _Bool (^b)(size_t, xpc_object_t));
+extern char *getenv(const char *);
+extern char *strchr(const char *, int);
+extern int snprintf(char *, size_t, const char *, ...);
+extern unsigned long long strtoull(const char *, char **, int);
+extern long long strtoll(const char *, char **, int);
+extern int atoi(const char *);
+extern double atof(const char *);
+extern size_t strlen(const char *);
+extern void xpc_dictionary_set_double(xpc_object_t d, const char *k, double v);
+extern void xpc_dictionary_set_date(xpc_object_t d, const char *k, long long ns);
+extern void xpc_dictionary_set_data(xpc_object_t d, const char *k, const void *b, size_t n);
+extern double xpc_double_get_value(xpc_object_t);
+extern long long xpc_date_get_value(xpc_object_t);
+extern char _xpc_type_double, _xpc_type_date;
 extern void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char *v);
 extern void xpc_dictionary_set_uint64(xpc_object_t d, const char *k, unsigned long v);
 extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long v);
@@ -88,12 +102,14 @@ dump(const char *path, xpc_object_t o)
 	else if (t == &_xpc_type_int64) printf("%s int64 %ld\n", path, xpc_int64_get_value(o));
 	else if (t == &_xpc_type_uint64) {
 		size_t n = 0; while (path[n]) n++;
-		if (n >= 7 && !strcmp(path + n - 7, ".change")) printf("%s uint64 <random change count, 0 = %d>\n", path, xpc_uint64_get_value(o) == 0);	/* random per generation on Apple's: only "is zero" is comparable */
+		if (n >= 7 && !strcmp(path + n - 7, ".change") && !getenv("PBRAW")) printf("%s uint64 <random change count, 0 = %d>\n", path, xpc_uint64_get_value(o) == 0);	/* random per generation on Apple's: only "is zero" is comparable */
 		else printf("%s uint64 %lu\n", path, xpc_uint64_get_value(o));
 	}
 	else if (t == &_xpc_type_bool) printf("%s bool %d\n", path, xpc_bool_get_value(o));
 	else if (t == &_xpc_type_uuid) printf("%s uuid <uuid>\n", path);
 	else if (t == &_xpc_type_data) printf("%s data %zu '%.*s'\n", path, xpc_data_get_length(o), (int)(xpc_data_get_length(o) < 64 ? xpc_data_get_length(o) : 64), (const char *)xpc_data_get_bytes_ptr(o));
+	else if (t == &_xpc_type_double) printf("%s double %g\n", path, xpc_double_get_value(o));
+	else if (t == &_xpc_type_date) printf("%s date %lld\n", path, xpc_date_get_value(o));
 	else if (t == &_xpc_type_error) printf("%s ERROR\n", path);
 	else printf("%s other type\n", path);
 }
@@ -224,12 +240,41 @@ main(int argc, char **argv)
 		e = entry(1, "com.apple.traditional-mac-plain-text", "hello", 0); xpc_array_append_value(a, e); xpc_release(e);
 		xpc_dictionary_set_value(m, P "entry-array", a); xpc_release(a);
 		step("register-entries", m);
-		if (argc > 2) {	/* pbwire SERVER COMMAND: one bare command after the setup, in a process of its own (some commands make Apple's server drop the connection) */
-			char c[96]; int k = 0, j;
-			for (j = 0; P[j]; j++) c[k++] = P[j];
-			for (j = 0; argv[2][j]; j++) c[k++] = argv[2][j];
-			c[k] = 0;
-			step(argv[2], req(c, pbuuid));
+		if (argc > 2) {	/* pbwire SERVER COMMAND [KEY=TYPE:VALUE ...] [then COMMAND ...]: commands after the setup, in a process of its own (some commands make Apple's server drop the connection).
+				 * KEY is without the prefix com.apple.pboard.  TYPE: u uint64, i int64, b bool, s string, f double, d xpc date (ns since 2001), x data,
+				 * e entry (VALUE = flavor or flavor@dataflags, identifier 1), g the store's generation (VALUE ignored) */
+			int ai = 2;
+			while (ai < argc) {
+				char c[96]; int k = 0, j;
+				for (j = 0; P[j]; j++) c[k++] = P[j];
+				for (j = 0; argv[ai][j]; j++) c[k++] = argv[ai][j];
+				c[k] = 0;
+				m = req(c, pbuuid);
+				const char *name = argv[ai++];
+				for (; ai < argc && strcmp(argv[ai], "then"); ai++) {
+					char key[96], *eq = strchr(argv[ai], '='), *v, *at;
+					if (!eq || eq[2] != ':') continue;
+					v = eq + 3;
+					snprintf(key, sizeof key, P "%.*s", (int)(eq - argv[ai]), argv[ai]);
+					switch (eq[1]) {
+					case 'u': xpc_dictionary_set_uint64(m, key, strtoull(v, 0, 0)); break;
+					case 'g': xpc_dictionary_set_uint64(m, key, gen); break;
+					case 'i': xpc_dictionary_set_int64(m, key, strtoll(v, 0, 0)); break;
+					case 'b': xpc_dictionary_set_bool(m, key, atoi(v)); break;
+					case 's': xpc_dictionary_set_string(m, key, v); break;
+					case 'f': xpc_dictionary_set_double(m, key, atof(v)); break;
+					case 'd': xpc_dictionary_set_date(m, key, strtoll(v, 0, 0)); break;
+					case 'x': xpc_dictionary_set_data(m, key, v, strlen(v)); break;
+					case 'e': {
+						char fl[96]; at = strchr(v, '@'); snprintf(fl, sizeof fl, "%.*s", at ? (int)(at - v) : (int)strlen(v), v);
+						e = entry(1, fl, 0, 0);
+						if (at) xpc_dictionary_set_uint64(e, P "dataflags", strtoull(at + 1, 0, 0));
+						xpc_dictionary_set_value(m, key, e); xpc_release(e); break; }
+					}
+				}
+				step(name, m);
+				if (ai < argc) ai++;	/* "then" */
+			}
 			return 0;
 		}
 		step("get-counts after register", req(P "get-counts", pbuuid));
