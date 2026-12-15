@@ -54,6 +54,7 @@ extern int mach_port_deallocate(unsigned int task, unsigned int name);
 extern unsigned int mach_task_self_;
 extern int proc_pidpath(int pid, void *buf, unsigned int size);
 extern int strcmp(const char *a, const char *b);
+extern int strncmp(const char *a, const char *b, size_t n);
 extern int strcasecmp(const char *a, const char *b);
 extern size_t strlen(const char *s);
 extern char *strstr(const char *a, const char *b);
@@ -218,8 +219,8 @@ message(xpc_object_t c, xpc_object_t m)
 			k->conn = xpc_retain(c); k->checkin = xpc_retain(m); k->pid = xpc_connection_get_pid(c); k->bundle = 0; k->asn = 0;
 			if (proc_pidpath(k->pid, path, sizeof path) > 0) {
 				k->bundle = bundle_of(path);
-				/* the system process is the loginwindow */
-				if (strcmp(tail(path), "loginwindow") == 0 || (k->bundle && strcmp(k->bundle, "com.apple.loginwindow") == 0)) k->asn = SYSTEM_ASN;
+				/* the system process is the loginwindow: Apple's, our GNUstep one, or our session agent (loginwindow-session) */
+				if (strncmp(tail(path), "loginwindow", 11) == 0 || (k->bundle && strcmp(k->bundle, "com.apple.loginwindow") == 0)) k->asn = SYSTEM_ASN;
 			}
 			k->next = clients; clients = k;
 		}
