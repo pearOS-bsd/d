@@ -116,6 +116,7 @@ dump(const char *path, xpc_object_t o)
 
 #define P "com.apple.pboard."
 static xpc_object_t conn, ep_ours;
+extern const char *xpc_dictionary_get_string(xpc_object_t, const char *);
 static int fulfil_delay = -1;
 static unsigned long g_gen, g_chg;
 extern long long dispatch_time(unsigned long long, long long);
