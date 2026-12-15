@@ -228,11 +228,19 @@ tell(xpc_object_t conn, store *s, const char *cmd, unsigned long gen)
 	xpc_object_t m = xpc_dictionary_create(0, 0, 0);
 
 	xpc_dictionary_set_string(m, K_MSG, cmd);
-	if (strcmp(cmd, "com.apple.pboard.invalidate-cache")) xpc_dictionary_set_string(m, K_NAME, s->name);	/* Apple's invalidate-cache carries only message, uuid, generation (measured) */
+	if (strcmp(cmd, "com.apple.pboard.invalidate-cache") && strcmp(cmd, "com.apple.pboard.invalidate-entries")) xpc_dictionary_set_string(m, K_NAME, s->name);	/* Apple's invalidations carry only message, uuid, generation (+ nonowner) (measured) */
+	if (!strcmp(cmd, "com.apple.pboard.invalidate-entries")) xpc_dictionary_set_bool(m, "com.apple.pboard.nonowner", 0);
 	xpc_dictionary_set_uuid(m, K_UUID, s->uuid);
 	xpc_dictionary_set_uint64(m, K_GEN, gen);
 	xpc_connection_send_message(conn, m);
 	xpc_release(m);
+}
+static void
+entries_changed(store *s, xpc_object_t except)
+{
+	size_t i;
+
+	for (i = 0; i < s->nusers; i++) if (s->users[i] != except) tell(s->users[i], s, "com.apple.pboard.invalidate-entries", s->generation);
 }
 static void
 invalidate_others(store *s, xpc_object_t except, _Bool always)
@@ -342,6 +350,7 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		if (xpc_dictionary_get_uint64(msg, K_GEN) == s->generation) {
 			if (s->owner != conn) { if (s->owner) xpc_release(s->owner); s->owner = xpc_retain(conn); }
 			s->owner_pending = 1;
+			entries_changed(s, conn);	/* measured: the other clients hear invalidate-entries, nobody waits and the owner gets no flush request */
 		}
 	} else if (!strcmp(cmd, "com.apple.pboard.register-entries")) {
 		unsigned long gen = xpc_dictionary_get_uint64(msg, K_GEN);
@@ -351,13 +360,14 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		if (gen == s->generation) {
 			for (i = 0; i < n; i++) { store_put(s, xpc_array_get_value(a, i)); did++; }
 			if (s->owner == conn) s->owner_pending = 0;
+			entries_changed(s, conn);	/* measured: also after register-entries */
 		}
 		LOG("%s: registered %zu of %zu entries for generation %lu (store is at %lu)\n", name, did, n, gen, s->generation);
 		r = reply_for(msg);	/* measured: the reply is empty, also for a stale generation */
 		send_reply(r);
 		run_waiters(s);
 	} else if (!strcmp(cmd, "com.apple.pboard.refresh-cache")) {
-		if (!replayed && s->owner_pending && s->owner != conn) { defer(s, msg); return; }
+		/* measured: refresh-cache never waits for an owner that has not registered yet; it answers with what is there (no entries) */
 		r = reply_for(msg);
 		xpc_dictionary_set_uint64(r, K_GEN, s->generation);
 		xpc_dictionary_set_uint64(r, K_CHG, s->change);
@@ -369,7 +379,9 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		entry *e = flavor ? store_entry(s, xpc_dictionary_get_int64(q, "identifier"), flavor) : 0;
 		unsigned long gen = xpc_dictionary_get_uint64(msg, K_GEN);
 
-		if (!replayed && s->owner_pending && s->owner != conn && (!e || !e->data)) { defer(s, msg); return; }
+		/* a promise whose data the owner has not given yet: ask the owner to flush and wait (the flush-entries push is from the decompiled
+		 * client, not measured on Apple's server) */
+		if (!replayed && e && e->promise && !e->data && s->owner && s->owner != conn) { defer(s, msg); return; }
 		r = reply_for(msg);
 		if (gen != s->generation) xpc_dictionary_set_int64(r, K_ERR, -6);	/* measured: wrong generation -6, unknown flavor -9 (names not known) */
 		else if (!e || !e->data) xpc_dictionary_set_int64(r, K_ERR, -9);

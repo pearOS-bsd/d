@@ -1,0 +1,51 @@
+server apple
+== A create
+reply {4}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 0
+reply.com.apple.pboard.isOwner bool 1
+reply.com.apple.pboard.uuid uuid <uuid>
+push {3}
+push.com.apple.pboard.generation uint64 1
+push.com.apple.pboard.message string 'com.apple.pboard.invalidate-cache'
+push.com.apple.pboard.uuid uuid <uuid>
+== A begin-generation
+reply {2}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 1
+== B create
+reply {4}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 1
+reply.com.apple.pboard.isOwner bool 0
+reply.com.apple.pboard.uuid uuid <uuid>
+== B get-counts
+reply {2}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 1
+pushB {4}
+pushB.com.apple.pboard.generation uint64 1
+pushB.com.apple.pboard.message string 'com.apple.pboard.invalidate-entries'
+pushB.com.apple.pboard.nonowner bool 0
+pushB.com.apple.pboard.uuid uuid <uuid>
+== A has-entries (sent)
+== B refresh-cache reply (late)
+reply {3}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.entry-array []
+reply.com.apple.pboard.generation uint64 1
+== (B waited 0.7 s)
+pushB {4}
+pushB.com.apple.pboard.generation uint64 1
+pushB.com.apple.pboard.message string 'com.apple.pboard.invalidate-entries'
+pushB.com.apple.pboard.nonowner bool 0
+pushB.com.apple.pboard.uuid uuid <uuid>
+== A register-entries
+reply {0}
+== (end)
+== B create again
+reply {4}
+reply.com.apple.pboard.change uint64 <random change count, 0 = 0>
+reply.com.apple.pboard.generation uint64 1
+reply.com.apple.pboard.isOwner bool 0
+reply.com.apple.pboard.uuid uuid <uuid>

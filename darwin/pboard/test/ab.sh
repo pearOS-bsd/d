@@ -7,3 +7,5 @@ D="${1:?dir}"; H="$(cd "$(dirname "$0")" && pwd)"
 [ -x "$D/pbwire" ] && "$D/pbwire" apple > "$D/apple.txt" 2>&1 || cp "$H/apple-26.7.2.txt" "$D/apple.txt"
 diff "$D/apple.txt" "$D/ours.txt" | grep -v -e '^[0-9,c]*$' -e 'server ' -e '^---$' ; true
 diff -q "$H/apple-26.7.2.txt" "$D/apple.txt" >/dev/null || echo "NOTE: Apple's transcript changed against the kept one"
+# two clients (lazy owner, has-entries, a reader that does not wait): Apple's transcript is apple-26.7.2-two-clients.txt
+"$D/pbwire" ours 2 > "$D/ours2.txt" 2>&1; diff "$H/apple-26.7.2-two-clients.txt" "$D/ours2.txt" | grep -v -e '^[0-9,c]*$' -e 'server ' -e '^---$'; true

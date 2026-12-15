@@ -99,7 +99,8 @@ dump(const char *path, xpc_object_t o)
 }
 
 #define P "com.apple.pboard."
-static xpc_object_t conn;
+static xpc_object_t conn, ep_ours;
+extern void xpc_connection_send_message(xpc_object_t, xpc_object_t);
 static unsigned char pbuuid[16];
 static const char *NAME = "Apple CFPasteboard general";
 
@@ -150,6 +151,7 @@ main(int argc, char **argv)
 
 	if (ours) {
 		xpc_object_t l = xpc_connection_create(0, q);
+		ep_ours = xpc_endpoint_create(l);
 
 		xpc_connection_set_event_handler(l, ^(xpc_object_t c) {
 			if (xpc_get_type(c) != &_xpc_type_connection) return;
@@ -160,7 +162,7 @@ main(int argc, char **argv)
 			xpc_connection_resume(c);
 		});
 		xpc_connection_resume(l);
-		conn = xpc_connection_create_from_endpoint(xpc_endpoint_create(l));
+		conn = xpc_connection_create_from_endpoint(ep_ours);
 	} else {
 		__CFPasteboardStartInProcessServer();
 		conn = xpc_connection_create_from_endpoint(__CFPasteboardCreateInProcessPboardEndpointForTest());
@@ -168,6 +170,39 @@ main(int argc, char **argv)
 	xpc_connection_set_event_handler(conn, ^(xpc_object_t mm) { if (xpc_get_type(mm) == &_xpc_type_dictionary) dump("push", mm); });
 	xpc_connection_resume(conn);
 	printf("server %s\n", ours ? "ours" : "apple");
+	if (argc > 2 && argv[2][0] == '2') {	/* pbwire SERVER 2: two clients, a lazy owner (has-entries), a waiting reader */
+		xpc_object_t connB = xpc_connection_create_from_endpoint(ours ? ep_ours : __CFPasteboardCreateInProcessPboardEndpointForTest());
+		unsigned char ub[16];
+		xpc_object_t r1;
+		unsigned long gen, chg;
+		extern unsigned long xpc_dictionary_get_uint64(xpc_object_t, const char *);
+		extern void xpc_connection_send_message_with_reply(xpc_object_t, xpc_object_t, dq, void (^)(xpc_object_t));
+
+		xpc_connection_set_event_handler(connB, ^(xpc_object_t mm) { if (xpc_get_type(mm) == &_xpc_type_dictionary) dump("pushB", mm); });
+		xpc_connection_resume(connB);
+		arc4random_buf(cid, 16);
+		step("A create", req(P "create", cid));
+		m = req(P "begin-generation", pbuuid); step("A begin-generation", m);
+		/* B asks as the second client of the same store */
+		m = req(P "create", cid);
+		r1 = xpc_connection_send_message_with_reply_sync(connB, m); usleep(150000);
+		printf("== B create\n"); dump("reply", r1); { const unsigned char *u = xpc_dictionary_get_uuid(r1, P "uuid"); if (u) { int i; for (i = 0; i < 16; i++) ub[i] = u[i]; } }
+		m = req(P "get-counts", ub); r1 = xpc_connection_send_message_with_reply_sync(connB, m); usleep(150000); printf("== B get-counts\n"); dump("reply", r1);
+		gen = xpc_dictionary_get_uint64(r1, P "generation"); chg = xpc_dictionary_get_uint64(r1, P "change");
+		/* A says it will have entries, B asks for them: does B wait, does A get a flush-entries push? */
+		m = req(P "has-entries", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen);
+		xpc_connection_send_message(conn, m); usleep(150000); printf("== A has-entries (sent)\n");
+		m = req(P "refresh-cache", ub); xpc_dictionary_set_uint64(m, P "change", 0); xpc_dictionary_set_bool(m, P "includeAvailableData", 1);
+		xpc_connection_send_message_with_reply(connB, m, q, ^(xpc_object_t rr) { printf("== B refresh-cache reply (late)\n"); dump("reply", rr); fflush(0); });
+		usleep(700000); printf("== (B waited 0.7 s)\n"); fflush(0);
+		m = req(P "register-entries", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen); xpc_dictionary_set_uint64(m, P "change", chg);
+		a = xpc_array_create(0, 0); e = entry(1, "public.utf8-plain-text", "lazy", 0); xpc_array_append_value(a, e); xpc_release(e);
+		xpc_dictionary_set_value(m, P "entry-array", a); xpc_release(a); step("A register-entries", m);
+		usleep(500000); printf("== (end)\n");
+		/* a third create after the generation exists */
+		m = req(P "create", cid); r1 = xpc_connection_send_message_with_reply_sync(connB, m); usleep(150000); printf("== B create again\n"); dump("reply", r1);
+		return 0;
+	}
 
 	arc4random_buf(cid, 16);
 	step("create", req(P "create", cid));
