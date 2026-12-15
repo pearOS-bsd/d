@@ -48,6 +48,15 @@ main(void)
 	CHECK(bs_osd_image(0, 0) == 23 && bs_osd_image(0, 1) == 4 && bs_osd_image(1, 0) == 5 && bs_osd_image(1, 1) == 4);
 	CHECK(bs_osd_chiclets(0.9375f, 0) == 9375 && bs_osd_chiclets(0.5f, 1) == 0 && bs_osd_chiclets(1.0f, 0) == 10000 && bs_osd_chiclets(0.0625f, 0) == 625);
 
+	/* brightness keys (BezelServices BrightnessStateMachine): the volume's steps, no sound, no mute, the picture is 1 */
+	a = bs_decide(D1(2, 0x0a, 0), 0, 1); CHECK(a.display && a.step == 1 && !a.fine && !a.feedback && !a.toggle_mute && a.show == 1);
+	a = bs_decide(D1(3, 0x0a, 1), 0, 1); CHECK(a.display && a.step == -1 && a.show == 1);
+	a = bs_decide(D1(3, 0x0a, 0), BS_SHIFT | BS_OPTION, 1); CHECK(a.display && a.step == -1 && a.fine);
+	a = bs_decide(D1(2, 0x0b, 0), 0, 1); CHECK(a.display && a.step == 0 && !a.feedback && a.show == 2);
+	a = bs_decide(D1(2, 0x0a, 0), BS_OPTION, 1); CHECK(!a.display && a.step == 0 && a.show == 0);
+	a = bs_decide(D1(0, 0x0a, 0), 0, 1); CHECK(!a.display);
+	CHECK(BS_OSD_BRIGHTNESS == 1);
+
 	printf("keys: %d failures\n", failures);
 	return (failures != 0);
 }

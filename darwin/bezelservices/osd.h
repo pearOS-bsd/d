@@ -3,7 +3,7 @@
 #ifndef BS_OSD_H
 #define BS_OSD_H
 
-enum { BS_OSD_MUTE_ON = 4, BS_OSD_MUTE_OFF = 5, BS_OSD_VOLUME = 23 };	/* OSDGraphic: the names ControlCenter prints are standardMuteOn, standardMuteOff, standardContinuousVolume */
+enum { BS_OSD_BRIGHTNESS = 1 /* continuousBrightness (BrightnessStateMachine displayOSD: 1; 2 when the display's brightness is locked) */, BS_OSD_MUTE_ON = 4, BS_OSD_MUTE_OFF = 5, BS_OSD_VOLUME = 23 };	/* OSDGraphic: the names ControlCenter prints are standardMuteOn, standardMuteOff, standardContinuousVolume */
 #define	BS_OSD_PRIORITY		0x1f4
 #define	BS_OSD_MSEC_DOWN	4000	/* the press and each repeat */
 #define	BS_OSD_MSEC_UP		1000	/* the release */
