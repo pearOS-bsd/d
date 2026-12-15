@@ -195,8 +195,10 @@ main(int argc, char **argv)
 		/* scenario 3 with a delay (pbwire SERVER 3 MS): the owner answers fulfill-promise MS milliseconds later by registering the data */
 		if (fulfil_delay >= 0 && !strcmp(xpc_dictionary_get_string(mm, P "message") ?: "", P "fulfill-promise")) {
 			dispatch_after(dispatch_time(0, (long long)fulfil_delay * 1000000LL), q, ^{
-				xpc_object_t m2 = req(P "register-entries", pbuuid), a2 = xpc_array_create(0, 0), e2 = entry(1, "com.pearos.test.lazy", "fulfilled", 0);
+				xpc_object_t m2 = req(P "register-entries", pbuuid), a2 = xpc_array_create(0, 0), e2 = entry(1, "com.pearos.test.lazy", "fulfilled", 1);
 
+				/* what a real owner (NSPasteboard's data provider) registers: the promise uuid, promise true, the data and dataflags 0x20000000 */
+				xpc_dictionary_set_uint64(e2, "dataflags", 536870912);
 				xpc_dictionary_set_uuid(e2, "uuid", g_pu);
 
 				xpc_dictionary_set_uint64(m2, P "generation", g_gen); xpc_dictionary_set_uint64(m2, P "change", g_chg);
