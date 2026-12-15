@@ -40,6 +40,12 @@ sudo chown root:wheel /Library/LaunchDaemons/com.pearos.t.aed.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.pearos.t.aed.plist
 sleep 2
 run ours __APPLEEVENTSSERVICENAME=com.pearos.t.aed
+echo "--- ours: the system process (PSN {0, 1}) is the process called loginwindow"
+cp "$W/aeprobe" "$W/loginwindow"
+env __APPLEEVENTSSERVICENAME=com.pearos.t.aed "$W/loginwindow" recv 25 > "$W/ours.sys.recv" 2>&1 &
+sp=$!; sleep 4
+env __APPLEEVENTSSERVICENAME=com.pearos.t.aed perl -e 'alarm 40; exec @ARGV' "$W/aeprobe" sendsys > "$W/ours.sys.send" 2>&1
+wait $sp 2>/dev/null; cat "$W/ours.sys.send" "$W/ours.sys.recv"
 echo "--- ours: command 600"
 env __APPLEEVENTSSERVICENAME=com.pearos.t.aed "$W/aeprobe" ent 2>&1 | tee "$W/ours.ent"
 echo "--- our daemon"; cat "$W/aed.log" 2>/dev/null

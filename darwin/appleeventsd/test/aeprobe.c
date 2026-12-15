@@ -83,6 +83,7 @@ main(int argc, char **argv)
 		int secs = argc > 2 ? atoi(argv[2]) : 20, i;
 
 		printf("recv pid %d: install odoc = %d\n", getpid(), AEInstallEventHandler('aevt', 'odoc', handler, (long)"odoc", 0));
+		AEInstallEventHandler('aevt', 'abtm', handler, (long)"abtm", 0);
 		fflush(0);
 		for (i = 0; i < secs * 10 && !got; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 0);
 		printf("recv done, got %d\n", got);

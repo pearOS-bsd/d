@@ -189,15 +189,15 @@ message(xpc_object_t c, xpc_object_t m)
 	}
 	if (cmd == AE_COPY_ENTITLEMENTS) {
 		/* {command 600, token (the 32 bytes of an audit token), options}: what a receiver asks about the sender of an event
-		 * -> {success, insandbox, entitlements, designatedRequirements}.  The entitlements are not read yet: an empty dictionary,
-		 * not sandboxed (the key names and types are from AE's reply handler; Apple's own answer is printed by test/live.sh). */
-		xpc_object_t ents = xpc_dictionary_create(0, 0, 0);
+		 * -> {success, insandbox, [entitlements], [designatedRequirements]} (names from AE's reply handler).  Apple's daemon answered an
+		 * unentitled process with {success true, insandbox false, token (echoed), uuid}, captured by test/live.sh on a Mac; the
+		 * entitlements are not read here yet and the uuid is not known (it is left out). */
+		xpc_object_t tok = xpc_dictionary_get_value(m, "token");
 
 		if ((r = xpc_dictionary_create_reply(m)) == 0) return;
 		xpc_dictionary_set_bool(r, "success", 1);
 		xpc_dictionary_set_bool(r, "insandbox", 0);
-		xpc_dictionary_set_value(r, "entitlements", ents);
-		xpc_release(ents);
+		if (tok) xpc_dictionary_set_value(r, "token", tok);
 		xpc_connection_send_message(c, r);
 		xpc_release(r);
 		return;
