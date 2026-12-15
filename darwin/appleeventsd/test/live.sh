@@ -21,6 +21,9 @@ run() {		# run NAME [ENV=VALUE]: a receiver, then a sender to its pid
 echo "=== Apple's appleeventsd"
 run apple X=1
 
+echo "--- apple: command 600 (copy entitlements) from a plain process"
+"$W/aeprobe" ent 2>&1 | tee "$W/apple.ent"
+
 echo "=== ours"
 cat > "$W/aed.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
@@ -37,6 +40,8 @@ sudo chown root:wheel /Library/LaunchDaemons/com.pearos.t.aed.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.pearos.t.aed.plist
 sleep 2
 run ours __APPLEEVENTSSERVICENAME=com.pearos.t.aed
+echo "--- ours: command 600"
+env __APPLEEVENTSSERVICENAME=com.pearos.t.aed "$W/aeprobe" ent 2>&1 | tee "$W/ours.ent"
 echo "--- our daemon"; cat "$W/aed.log" 2>/dev/null
 sudo launchctl bootout system /Library/LaunchDaemons/com.pearos.t.aed.plist
 sudo rm -f /Library/LaunchDaemons/com.pearos.t.aed.plist

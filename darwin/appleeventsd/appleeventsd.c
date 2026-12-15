@@ -80,6 +80,7 @@ extern void free(void *p);
 #define XPC_CONNECTION_MACH_SERVICE_LISTENER 1
 #define AE_CHECK_IN 100
 #define AE_LOOKUP 300
+#define AE_COPY_ENTITLEMENTS 600
 #define SYSTEM_ASN 1ULL		/* PSN {0, kSystemProcess} */
 
 static int verbose;
@@ -182,6 +183,21 @@ message(xpc_object_t c, xpc_object_t m)
 		xpc_dictionary_set_value(r, "result", arr);
 		xpc_release(arr);
 		if (verbose) dprintf(2, "appleeventsd: pid %d lookup answered\n", xpc_connection_get_pid(c));
+		xpc_connection_send_message(c, r);
+		xpc_release(r);
+		return;
+	}
+	if (cmd == AE_COPY_ENTITLEMENTS) {
+		/* {command 600, token (the 32 bytes of an audit token), options}: what a receiver asks about the sender of an event
+		 * -> {success, insandbox, entitlements, designatedRequirements}.  The entitlements are not read yet: an empty dictionary,
+		 * not sandboxed (the key names and types are from AE's reply handler; Apple's own answer is printed by test/live.sh). */
+		xpc_object_t ents = xpc_dictionary_create(0, 0, 0);
+
+		if ((r = xpc_dictionary_create_reply(m)) == 0) return;
+		xpc_dictionary_set_bool(r, "success", 1);
+		xpc_dictionary_set_bool(r, "insandbox", 0);
+		xpc_dictionary_set_value(r, "entitlements", ents);
+		xpc_release(ents);
 		xpc_connection_send_message(c, r);
 		xpc_release(r);
 		return;

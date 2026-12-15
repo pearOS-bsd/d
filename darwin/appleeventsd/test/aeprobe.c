@@ -25,6 +25,21 @@ extern int AECreateAppleEvent(u32 cls, u32 id, const AEDesc *target, short retid
 extern int AEInstallEventHandler(u32 cls, u32 id, Handler h, long refcon, unsigned char sys);
 extern int AESendMessage(const AEDesc *ev, AEDesc *reply, int mode, long timeout);
 extern void aeInitializeFromHIToolbox(void *table);
+/* raw XPC, for the commands that the probe sends itself (modes lookup and ent: what the daemon answers) */
+typedef void *xo;
+extern xo xpc_connection_create_mach_service(const char *, void *, unsigned long);
+extern void xpc_connection_set_event_handler(xo, void (^)(xo));
+extern void xpc_connection_resume(xo);
+extern xo xpc_connection_send_message_with_reply_sync(xo, xo);
+extern xo xpc_dictionary_create(const char *const *, xo *, unsigned long);
+extern void xpc_dictionary_set_int64(xo, const char *, long long);
+extern void xpc_dictionary_set_string(xo, const char *, const char *);
+extern void xpc_dictionary_set_data(xo, const char *, const void *, unsigned long);
+extern void xpc_dictionary_set_uint64(xo, const char *, unsigned long long);
+extern char *xpc_copy_description(xo);
+extern int task_info(unsigned int, int, void *, unsigned int *);
+extern unsigned int mach_task_self_;
+extern char *getenv(const char *);
 
 static int got;
 
@@ -46,6 +61,23 @@ main(int argc, char **argv)
 	int r;
 
 	dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", 2);
+	if (argc > 1 && argv[1][0] == 'e') {		/* ent: command 600 (copy the entitlements of a process) with our own audit token */
+		unsigned int tok[8], n = 8;
+		const char *svc = getenv("__APPLEEVENTSSERVICENAME");
+		xo c = xpc_connection_create_mach_service(svc ? svc : "com.apple.coreservices.appleevents", 0, 2), m, rp;
+		char *d;
+
+		xpc_connection_set_event_handler(c, ^(xo e) { (void)e; });
+		xpc_connection_resume(c);
+		task_info(mach_task_self_, 15 /* TASK_AUDIT_TOKEN */, tok, &n);
+		m = xpc_dictionary_create(0, 0, 0);
+		xpc_dictionary_set_int64(m, "command", 600);
+		xpc_dictionary_set_data(m, "token", tok, 32);
+		rp = xpc_connection_send_message_with_reply_sync(c, m);
+		d = xpc_copy_description(rp);
+		printf("ent reply: %s\n", d);
+		return 0;
+	}
 	aeInitializeFromHIToolbox(table);
 	if (argc > 1 && argv[1][0] == 'r') {
 		int secs = argc > 2 ? atoi(argv[2]) : 20, i;
