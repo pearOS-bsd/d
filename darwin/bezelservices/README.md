@@ -33,10 +33,13 @@ deliver hot keys yet, so the agent uses an event tap for `NSSystemDefined`, whic
 
 `volume.aiff` is Apple's file: it comes from the user's Mac (macdeps), never from a repository.
 
+## Brightness keys
+
+Keys 2 and 3 (`NX_KEYTYPE_BRIGHTNESS_UP / DOWN`) use the volume's steps (BezelServices `changeBrightnessBy:type:`: sixteenths, Shift-Option 64ths) and show graphic 1 (`continuousBrightness`) through the same OSD call.  Backend: Apple's DisplayServices on a Mac, the ACPI video sysctl `hw.acpi.video.lcd0.brightness` on pearOS (no backlight: the key does nothing); `BS_BRIGHTNESS_FILE` replaces the sysctl in tests (`bsreplay bright-up-down`).  Not done: Option + brightness, the stepwise animation.  Details: `docs/development/CONTROLCENTER-REPLACEMENT.md`.
+
 ## Not done
 
-Option + key opening the Sound settings, the repeated beeps at full volume, the brightness and
-media keys, and "Play feedback when volume is changed" in a settings window.
+Option + key opening the Sound settings, the repeated beeps at full volume, the media keys, and "Play feedback when volume is changed" in a settings window.
 
 ## Test
 
