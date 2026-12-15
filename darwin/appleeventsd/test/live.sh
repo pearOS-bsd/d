@@ -13,7 +13,7 @@ run() {		# run NAME [ENV=VALUE]: a receiver, then a sender to its pid
 	local rp=$!
 	sleep 4
 	local pid; pid=$(sed -n 's/^recv pid \([0-9]*\).*/\1/p' "$W/$name.recv")
-	env "$@" timeout 30 "$W/aeprobe" send "${pid:-0}" > "$W/$name.send" 2>&1
+	env "$@" perl -e 'alarm 40; exec @ARGV' "$W/aeprobe" send "${pid:-0}" > "$W/$name.send" 2>&1
 	wait $rp 2>/dev/null
 	echo "--- $name: sender"; cat "$W/$name.send"; echo "--- $name: receiver"; cat "$W/$name.recv"
 }
