@@ -285,14 +285,22 @@ static void pb_drop(xpc_object_t conn) { xpc_connection_cancel(conn); }
 
 /* a request that needs the owner's entries first waits until register-entries comes (or the owner goes away) */
 static void
-defer(store *s, xpc_object_t msg)
+defer(store *s, xpc_object_t msg, const entry *promise)
 {
 	waiter *w = calloc(1, sizeof *w), **p;
 
 	w->msg = xpc_retain(msg);
 	for (p = &s->wait; *p; p = &(*p)->next) ;
 	*p = w;
-	if (s->owner) tell(s->owner, s, "com.apple.pboard.flush-entries", s->generation);
+	if (promise && promise->has_uuid && s->owner) {
+		/* measured (pbwire 3, Apple's server): the owner is sent {message fulfill-promise, entry-uuid} and nothing else */
+		xpc_object_t m = xpc_dictionary_create(0, 0, 0);
+
+		xpc_dictionary_set_string(m, K_MSG, "com.apple.pboard.fulfill-promise");
+		xpc_dictionary_set_uuid(m, "com.apple.pboard.entry-uuid", promise->uuid);
+		xpc_connection_send_message(s->owner, m);
+		xpc_release(m);
+	} else if (s->owner) tell(s->owner, s, "com.apple.pboard.flush-entries", s->generation);
 	LOG("%s: request waits for the owner's entries\n", s->name);
 }
 static void
@@ -381,7 +389,7 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 
 		/* a promise whose data the owner has not given yet: ask the owner to flush and wait (the flush-entries push is from the decompiled
 		 * client, not measured on Apple's server) */
-		if (!replayed && e && e->promise && !e->data && s->owner && s->owner != conn) { defer(s, msg); return; }
+		if (!replayed && e && e->promise && !e->data && s->owner && s->owner != conn) { defer(s, msg, e->promise ? e : 0); return; }
 		r = reply_for(msg);
 		if (gen != s->generation) xpc_dictionary_set_int64(r, K_ERR, -6);	/* measured: wrong generation -6, unknown flavor -9 (names not known) */
 		else if (!e || !e->data) xpc_dictionary_set_int64(r, K_ERR, -9);

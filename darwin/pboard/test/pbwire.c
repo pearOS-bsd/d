@@ -213,7 +213,7 @@ main(int argc, char **argv)
 		m = req(P "request-data", ub); xpc_dictionary_set_uint64(m, P "generation", gen);
 		e = entry(1, "com.pearos.test.lazy", 0, 0); xpc_dictionary_set_value(m, P "entry", e); xpc_release(e);
 		xpc_connection_send_message_with_reply(connB, m, q, ^(xpc_object_t rr) { printf("== B request-data reply (late)\n"); dump("reply", rr); fflush(0); });
-		usleep(800000); printf("== (B waited 0.8 s: what A was sent is above)\n"); fflush(0);
+		{ int w; for (w = 0; w < 14; w++) { usleep(500000); if (w == 1 || w == 5 || w == 13) { printf("== (%.1f s)\n", (w + 1) * 0.5); fflush(0); } } }
 		/* A answers the way a client does: register the data (same generation) */
 		m = req(P "register-entries", pbuuid); xpc_dictionary_set_uint64(m, P "generation", gen); xpc_dictionary_set_uint64(m, P "change", chg);
 		a = xpc_array_create(0, 0); e = entry(1, "com.pearos.test.lazy", "fulfilled", 0); xpc_array_append_value(a, e); xpc_release(e);
