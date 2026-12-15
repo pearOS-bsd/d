@@ -47,3 +47,33 @@ reply.com.apple.pboard.isExcluded bool 0
 == get-paste-source
 reply {1}
 reply.com.apple.pboard.error int64 -10
+#### restrict-extension generation=g:0 url=s:file:///tmp/x
+== restrict-extension
+reply {1}
+reply.com.apple.pboard.error int64 0
+#### restrict-extension generation=g:0 entry=e:public.utf8-plain-text url=s:file:///tmp/x
+== restrict-extension
+reply {1}
+reply.com.apple.pboard.error int64 0
+#### restrict-extension-process generation=g:0 pid=i:1
+== restrict-extension-process
+reply {1}
+reply.com.apple.pboard.error int64 0
+#### detect-patterns generation=g:0 entry=e:public.utf8-plain-text locale-identifier=s:en_US
+== detect-patterns
+reply {1}
+reply.com.apple.pboard.error int64 -10
+#### detect-values generation=g:0 entry=e:public.utf8-plain-text
+== detect-values
+reply {1}
+reply.com.apple.pboard.error int64 -10
+#### resolve-pboard-promises generation=g:0
+== resolve-pboard-promises
+reply {1}
+reply.com.apple.pboard.error int64 -11
+#### resolve-all-promises generation=g:0
+== resolve-all-promises
+reply {0}
+#### unique-promise-file generation=g:0 url=s:/tmp/x.txt
+== unique-promise-file
+reply {0}

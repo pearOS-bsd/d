@@ -13,3 +13,11 @@ p set-data-flags entry=e:public.utf8-plain-text generation=g:0 dataflags=u:5 the
 p set-data-flags entry=e:public.utf8-plain-text generation=g:0 then get-counts
 p get-is-excluded-from-history generation=g:0
 p get-paste-source generation=g:0
+p restrict-extension generation=g:0 url=s:file:///tmp/x
+p restrict-extension generation=g:0 entry=e:public.utf8-plain-text url=s:file:///tmp/x
+p restrict-extension-process generation=g:0 pid=i:1
+p detect-patterns generation=g:0 entry=e:public.utf8-plain-text locale-identifier=s:en_US
+p detect-values generation=g:0 entry=e:public.utf8-plain-text
+p resolve-pboard-promises generation=g:0
+p resolve-all-promises generation=g:0
+p unique-promise-file generation=g:0 url=s:/tmp/x.txt

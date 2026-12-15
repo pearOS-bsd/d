@@ -402,6 +402,12 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		else if (ex) xpc_dictionary_set_bool(r, "com.apple.pboard.isExcluded", 0);
 		else xpc_dictionary_set_int64(r, K_ERR, -10);
 		send_reply(r);
+	} else if (!strcmp(cmd, "com.apple.pboard.restrict-extension") || !strcmp(cmd, "com.apple.pboard.restrict-extension-process")) {
+		/* measured: wrong (missing) generation -6; with the right one {error 0} (the key is present, value 0) whatever url / pid / entry is sent.  What
+		 * the sandbox extension does is not modelled (pearOS has no sandbox extensions). */
+		r = reply_for(msg);
+		xpc_dictionary_set_int64(r, K_ERR, xpc_dictionary_get_uint64(msg, K_GEN) != s->generation ? -6 : 0);
+		send_reply(r);
 	} else if (!strcmp(cmd, "com.apple.pboard.set-data-flags")) {
 		/* measured (pbwire apple set-data-flags entry=e:FLAVOR generation=g:0): no entry -5, wrong generation -6, unknown flavor -9; on success the reply has
 		 * only a new random change count, which the store keeps (get-counts returns it).  The flags are not visible in refresh-cache whatever key carries them
@@ -427,7 +433,6 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		static const struct { const char *cmd; int err; } bare[] = {
 			{ "resolve-all-promises", 0 }, { "unique-promise-file", 0 },
 			{ "resolve-pboard-promises", -11 }, 
-			{ "restrict-extension", -6 }, { "restrict-extension-process", -6 },
 			{ "detect-patterns", -10 }, { "detect-values", -10 }, { "detect-metadata", -10 }, { 0, 0 } };
 		const char *c = cmd + (strlen(cmd) > 17 ? 17 : strlen(cmd));
 		int i;
