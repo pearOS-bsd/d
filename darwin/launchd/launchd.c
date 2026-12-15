@@ -18,6 +18,7 @@ extern int mach_port_type(u32 task, u32 name, u32 *ptype);
 extern int task_set_special_port(u32 task, int which, u32 port);
 extern long write(int fd, const void *buf, unsigned long n);
 extern int getpid(void);
+extern int kill(int pid, int sig);
 extern int posix_spawn(int *pid, const char *path, const void *fa, const void *attr, char *const argv[], char *const envp[]);
 extern int mach_port_move_member(u32 task, u32 member, u32 after);
 extern int mkdir(const char *path, unsigned short mode);
@@ -328,7 +329,7 @@ static struct svc svcs[256];
  * RunAtLoad (started now; otherwise at the first look-up of one of its names, the on-demand start of the Mac's launchd), UserName (the job runs as that user:
  * started through chroot(8) -u -g / (in the foreground, the same pid); a check-in for one of its names is accepted from that user's processes).
  */
-struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][160]; int nenv; char out[160], err[160]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; };
+struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][160]; int nenv; char out[160], err[160]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; };
 /* The slots 0 .. JSTATIC-1 are the jobs of the plists (nljobs of them); JSTATIC .. NJOBS-1 are the instances of an XPC service with _MultipleInstances (WebKit's WebContent, Networking, GPU):
  * each look-up of the service by its bundle identifier (0x324) starts a new process with a port of its own (isinst, tmpl = the job it is a copy of, iport = its port). */
 #define	JSTATIC	64
@@ -638,7 +639,7 @@ job_multi(const struct ljob *j)
 /* a new instance of the job idx for the creator (the audit token words of the look-up): a copy of the job with a port of its own; the process is started, the port is for the client
  * (look-up answer) and, at the instance's check-in, for the instance.  The slot index, or -1. */
 static int
-inst_new(int idx, const u32 *creator, char **envp)
+inst_new(int idx, const u32 *creator, const u32 *uuid, char **envp)
 {
 	int i, q;
 	u32 p = 0;
@@ -653,6 +654,8 @@ inst_new(int idx, const u32 *creator, char **envp)
 	n->pid = 0; n->started = 0; n->keepalive = 0; n->runatload = 0; n->restart_at = 0;
 	for (q = 0; q < 8; q++) n->creator[q] = creator[q];
 	n->hascreator = 1;
+	n->hasuuid = uuid != 0;
+	for (q = 0; q < 16; q++) n->iuuid[q] = uuid ? ((const unsigned char *)uuid)[q] : 0;
 	job_start(i, envp);
 	if (!n->started) { mach_port_destroy(mach_task_self_, p); n->isinst = 0; n->iport = 0; return (-1); }
 	out("launchd:   instance of "); out(n->label); out(" in slot "); outx((u32)i); out(" pid "); outx((u32)n->pid); out("\n");
@@ -1072,8 +1075,32 @@ main(int argc, char **argv, char **envp)
 							continue;
 						}
 					}
+					if (rt == 0x32c) {	/* xpc_connection_kill: "<bundle identifier>.<UUID of the instance>" with a signal: the instance of that UUID gets it */
+						const char *nm = (const char *)(v + 2);
+						const u32 *sg = xpc_find(&rq.h, xpc_start(&rq.h), "signal");
+						int ii, n = 0, ok = 0;
+
+						while (nm[n]) n++;
+						for (ii = JSTATIC; ii < NJOBS && n > 37 && sg; ii++) {
+							static const char hx[] = "0123456789ABCDEF";
+							int q, m = 1, ll = 0;
+
+							while (ljobs[ii].label[ll]) ll++;
+							if (!ljobs[ii].isinst || !ljobs[ii].hasuuid || ljobs[ii].pid <= 0 || n != ll + 37 || nm[ll] != '.') continue;
+							for (q = 0; q < ll; q++) if (nm[q] != ljobs[ii].label[q]) m = 0;
+							for (q = 0; q < 16 && m; q++) {
+								const char *c = nm + ll + 1 + 2 * q + (q >= 4) + (q >= 6) + (q >= 8) + (q >= 10);
+
+								if (c[0] != hx[ljobs[ii].iuuid[q] >> 4] || c[1] != hx[ljobs[ii].iuuid[q] & 15]) m = 0;
+							}
+							if (m) { out("launchd:   kill of the instance of "); out(ljobs[ii].label); out(" (pid "); outx((u32)ljobs[ii].pid); out(") with signal "); outx(sg[1]); out("\n"); ok = kill(ljobs[ii].pid, (int)sg[1]) == 0; break; }
+						}
+						reply(&rq.h, !ok, 3);
+						continue;
+					}
 					if (rt == 0x324 && sv != 0 && sv->job != 0 && job_multi(&ljobs[sv->job - 1])) {	/* the look-up of a service with _MultipleInstances by its bundle identifier: a new instance for every one */
-						int ii = inst_new(sv->job - 1, trailer_of(&rq.h) + 5, envp);
+						const u32 *iu = xpc_find(&rq.h, xpc_start(&rq.h), "instance");	/* the UUID of the instance that libxpc made up for the connection */
+						int ii = inst_new(sv->job - 1, trailer_of(&rq.h) + 5, (iu && (*iu >> 12) == 0xa) ? iu + 1 : 0, envp);
 
 						if (ii >= 0) { reply_port(&rq.h, ljobs[ii].iport, 19); continue; }
 						reply(&rq.h, 1, 3);

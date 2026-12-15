@@ -13,9 +13,15 @@ sleep 2
 $X com.pearos.test.multi 3 3 >/dev/null 2>&1
 check "multiple instances: 3 connections, 3 processes" "$(count com.pearos.test.multi)" 3
 check "multiple instances: each instance checked in" "$(grep -c 'check-in of the instance' /tmp/multi-ld.log)" 3
+pkill -9 -f "svc-stub com.pearos.test.multi"; sleep 1
+$X com.pearos.test.multi 3 4 kill >/dev/null 2>&1 &
+sleep 2.5
+check "xpc_connection_kill: the instance of that connection got the signal" "$(grep -c 'kill of the instance of com.pearos.test.multi' /tmp/multi-ld.log)" 1
+check "xpc_connection_kill: the other 2 instances still run" "$(count com.pearos.test.multi)" 2
+wait
 $X com.pearos.test.single 3 3 >/dev/null 2>&1
 check "single instance: 3 connections, 1 process" "$(count com.pearos.test.single)" 1
 pkill -9 -f "svc-stub com.pearos.test"; sleep 1
-check "instances reaped: slots free" "$(grep -c 'instance of com.pearos.test.multi (pid' /tmp/multi-ld.log)" 3
+check "instances reaped: slots free" "$(grep -c 'instance of com.pearos.test.multi (pid.*exited' /tmp/multi-ld.log)" 6
 pkill -9 -f "/launchd( |$)"; rm -f /tmp/com.pearos.test.*.plist
 exit $fail
