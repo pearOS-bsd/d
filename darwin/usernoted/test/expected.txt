@@ -1,0 +1,19 @@
+settings before: class UNMutableNotificationSettings auth 0 alert 0 badge 0 sound 0 style 0
+authorization: granted 1 error nil
+settings after: auth 2 alert 2 badge 2 sound 2 style 1
+add unauthorized: error Error Domain=UNErrorDomain Code=1 "(null)"
+add now: error nil
+delivered: 1 first id now title Hello body world
+add later: error nil
+pending: 1
+pending after 1.5 s: 0
+delivered after 1.5 s: 2
+remove delivered now: 1 nil
+delivered: 1
+remove all delivered: 1 nil
+badge string 7: nil
+badge number: 7
+badge 0: nil
+badge number: -1
+categories: 0
+done

@@ -58,6 +58,7 @@ extern char _xpc_type_dictionary;
 extern char _xpc_type_connection;
 extern dq dispatch_queue_create(const char *label, void *attr);
 extern void dispatch_main(void);
+extern void un_service_start(void) __attribute__((weak_import));
 extern int dprintf(int fd, const char *fmt, ...);
 extern char *getenv(const char *name);
 extern size_t strlen(const char *s);
@@ -246,6 +247,8 @@ main(int argc, char **argv)
 	/* Apple's usernoted posts this when it starts: the Dock connects again (DockNotificationCenterBadgeConnection _got_server_keep_alive:) */
 	CFNotificationCenterPostNotification(CFNotificationCenterGetDistributedCenter(), CFStringCreateWithCString(0, "com.apple.usernoted.isAlive", 0x08000100), 0, 0, 1);
 	if (verbose) dprintf(2, "usernoted: serving %s\n", name);
+	/* the NSXPC half (UserNotifications.framework's service names), when unservice.m is linked in */
+	if (un_service_start) un_service_start();
 	dispatch_main();
 	return 0;
 }
