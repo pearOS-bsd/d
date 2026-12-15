@@ -208,6 +208,7 @@ store_put(store *s, xpc_object_t d)
 	long id = xpc_dictionary_get_int64(d, "identifier");
 	entry *e;
 
+	LOG("entry '%s' id %ld data %s promise %d uuid %s flags %lu\n", flavor ? flavor : "?", id, data ? "yes" : "no", (int)xpc_dictionary_get_bool(d, "promise"), u ? "yes" : "no", (unsigned long)xpc_dictionary_get_uint64(d, "dataflags"));
 	if (!flavor || !idv) { LOG("failed to decode entry\n"); return; }
 	if ((e = store_entry(s, id, flavor)) == 0) {
 		if (s->n == s->cap) { s->cap = s->cap ? s->cap * 2 : 8; s->e = realloc(s->e, s->cap * sizeof *s->e); }
