@@ -9,6 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Apple's AE.framework against Apple's appleeventsd and against ours
+        shell: bash -eo pipefail {0}
         run: bash darwin/appleeventsd/test/live.sh "$RUNNER_TEMP/ae" 2>&1 | tee ae.out
       - uses: actions/upload-artifact@v4
         if: always()

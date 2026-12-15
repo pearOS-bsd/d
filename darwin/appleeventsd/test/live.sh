@@ -5,7 +5,7 @@
 set -u
 H="$(cd "$(dirname "$0")" && pwd)"; W="${1:-$PWD/live-out}"; mkdir -p "$W"
 clang -O1 -fblocks -o "$W/appleeventsd" "$H/../appleeventsd.c" -framework CoreFoundation -Wno-implicit-function-declaration 2>"$W/build-d.log" || { cat "$W/build-d.log"; exit 1; }
-clang -O1 -o "$W/aeprobe" "$H/aeprobe.c" -framework CoreFoundation -Wno-implicit-function-declaration -Wno-int-conversion 2>"$W/build-p.log" || { cat "$W/build-p.log"; exit 1; }
+clang -O1 -o "$W/aeprobe" "$H/aeprobe.c" -framework CoreFoundation -framework CoreServices -Wno-implicit-function-declaration -Wno-int-conversion 2>"$W/build-p.log" || { cat "$W/build-p.log"; exit 1; }
 
 run() {		# run NAME [ENV=VALUE]: a receiver, then a sender to its pid
 	local name="$1"; shift
