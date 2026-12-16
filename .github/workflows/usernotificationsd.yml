@@ -33,14 +33,14 @@ jobs:
       - name: Run Apple's client against Apple's usernoted (reference)
         continue-on-error: true
         run: |
-          (perl -e 'alarm 60; exec @ARGV' /tmp/un_client id-1 || true) | tee /tmp/apple.out
+          (/tmp/un_client id-1 || true) | tee /tmp/apple.out
       - name: Run the same client against usernotificationsd (redirected)
         run: |
           N=com.pearos.test.usernotifications; P=$HOME/Library/LaunchAgents/$N.plist; rm -rf /tmp/und; mkdir -p $HOME/Library/LaunchAgents /tmp/und
           printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>/tmp/usernotificationsd</string><string>%s</string><string>/tmp/und</string></array><key>MachServices</key><dict><key>%s</key><true/></dict><key>EnvironmentVariables</key><dict><key>USERNOTIFICATIONSD_LOG</key><string>1</string></dict><key>StandardErrorPath</key><string>/tmp/und.err</string></dict></plist>' $N $N $N > $P
           launchctl bootstrap gui/$(id -u) $P
           sleep 1
-          (DYLD_INSERT_LIBRARIES=/tmp/rd.dylib UN_REDIRECT=$N perl -e 'alarm 60; exec @ARGV' /tmp/un_client id-1 || true) | tee /tmp/ours.out
+          (DYLD_INSERT_LIBRARIES=/tmp/rd.dylib UN_REDIRECT=$N /tmp/un_client id-1 || true) | tee /tmp/ours.out
           cat > /tmp/expect.out <<'X'
           authorisation granted=1 error=(none)
           add error=(none)
@@ -53,7 +53,7 @@ jobs:
           diff /tmp/expect.out /tmp/ours.out
       - name: The store is Apple's db2 format and has the notification
         run: |
-          (DYLD_INSERT_LIBRARIES=/tmp/rd.dylib UN_REDIRECT=com.pearos.test.usernotifications perl -e 'alarm 60; exec @ARGV' /tmp/un_client id-2 keep || true) | tee /tmp/keep.out
+          (DYLD_INSERT_LIBRARIES=/tmp/rd.dylib UN_REDIRECT=com.pearos.test.usernotifications /tmp/un_client id-2 keep || true) | tee /tmp/keep.out
           grep -q "kept" /tmp/keep.out
           sqlite3 /tmp/und/db2/db "select a.identifier, length(r.uuid), r.presented from record r join app a using(app_id)" | tee /tmp/db.out
           grep -q "org.pearos.test.unclient|16|0" /tmp/db.out

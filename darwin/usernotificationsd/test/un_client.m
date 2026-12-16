@@ -5,6 +5,7 @@
  * Output lines have no times or paths; argv[1] = the identifier of the notification; a second argument keeps it in the list. */
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
+#import <unistd.h>
 
 @interface D : NSObject <UNUserNotificationCenterDelegate> @end
 @implementation D
@@ -25,6 +26,7 @@ static void show(NSArray *a)
 }
 int main(int argc, char **argv)
 {
+	alarm(60);                                                                 /* no timeout(1) on macOS; DYLD_* does not survive a platform binary */
 	@autoreleasepool {
 		NSString *iden = argc > 1 ? @(argv[1]) : @"id-1";
 		UNUserNotificationCenter *c = [UNUserNotificationCenter currentNotificationCenter]; D *d = [D new]; c.delegate = d;
