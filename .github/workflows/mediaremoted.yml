@@ -18,7 +18,7 @@ jobs:
           file out/mediaremoted | grep -q "Mach-O 64-bit x86_64 executable"
           python3 -c "import plistlib; d=plistlib.load(open('darwin/mediaremoted/launchd/com.apple.mediaremoted.plist','rb')); assert 'com.apple.mediaremoted.xpc' in d['MachServices']"
   protocol:
-    runs-on: macos-13
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Build the daemon and the test
