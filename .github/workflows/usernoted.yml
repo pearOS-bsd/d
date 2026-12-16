@@ -1,0 +1,21 @@
+name: usernoted
+on:
+  push:
+    paths: ['darwin/usernoted/**', 'darwin/common/**', '.github/workflows/usernoted.yml']
+  pull_request:
+    paths: ['darwin/usernoted/**', 'darwin/common/**', '.github/workflows/usernoted.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build usernoted and the unwire test (Mach-O, cross compiled)
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/usernoted/build.sh "$PWD/out"
+          sh darwin/usernoted/test/build.sh "$PWD/out"
+          file out/usernoted out/unwire | grep -c "Mach-O 64-bit x86_64 executable" | grep -qx 2
+      # The run of unwire (Apple's UserNotifications client against unservice.m, compared with test/expected.txt) needs the Mac's
+      # Foundation: pearOS with the cache disk or a Mac runner (not on this runner).

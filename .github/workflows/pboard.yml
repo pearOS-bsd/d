@@ -1,0 +1,50 @@
+name: pboard
+on:
+  push:
+    paths: ['darwin/pboard/**', 'darwin/common/build-objc.sh', '.github/workflows/pboard.yml']
+  pull_request:
+    paths: ['darwin/pboard/**', 'darwin/common/build-objc.sh', '.github/workflows/pboard.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Protocol core test (mock XPC)
+        run: CC=clang sh darwin/pboard/test/run.sh
+      - name: Build the daemon (Mach-O, cross compiled)
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/pboard/build.sh "$PWD/out"
+          file out/pboard | grep -c "Mach-O 64-bit x86_64 executable" | grep -qx 1
+  live:
+    # Apple's pboard and ours, one after the other under the runner's launchd, the same CFPasteboard client against both
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh darwin/pboard/test/live-macos.sh "$RUNNER_TEMP/live"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pboard-live, path: '${{ runner.temp }}/live/*.*' }
+  wire:
+    # Apple's server code in CoreFoundation (in process) and ours, the same raw messages (pbwire), replies and pushes printed and diffed
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p "$RUNNER_TEMP/w"; cd darwin/pboard/test
+          clang -fblocks -O1 -w -undefined dynamic_lookup -o "$RUNNER_TEMP/w/pbwire" pbwire.c ../pbcore.c -framework CoreFoundation
+          for sc in "3 0" "3 100" "3 300" "3 700" "3 1500" 3 2; do
+            n=$(echo $sc | tr ' ' _)
+            "$RUNNER_TEMP/w/pbwire" apple $sc > "$RUNNER_TEMP/w/apple-$n.txt" 2>&1 || true
+            "$RUNNER_TEMP/w/pbwire" ours $sc > "$RUNNER_TEMP/w/ours-$n.txt" 2>&1 || true
+            sc=$n
+            echo "=== scenario $sc: Apple"; cat "$RUNNER_TEMP/w/apple-$sc.txt"
+            echo "=== scenario $sc: diff Apple / ours"; diff "$RUNNER_TEMP/w/apple-$sc.txt" "$RUNNER_TEMP/w/ours-$sc.txt" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pboard-wire, path: '${{ runner.temp }}/w/*.txt' }

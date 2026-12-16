@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- CUPS scheduler as a launchd job at the Mac's names: label org.cups.cupsd, socket /private/var/run/cupsd (launchd owns it, cupsd is started on the first
+     connection and leaves after IdleExitTimeout).  The program is upstream CUPS (FreeBSD print/cups, built from OpenPrinting CUPS 2.4). -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.cups.cupsd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/sbin/cupsd</string>
+		<string>-l</string>
+	</array>
+	<key>Sockets</key>
+	<dict>
+		<key>Listeners</key>
+		<dict>
+			<key>SockPathMode</key>
+			<integer>511</integer>
+			<key>SockPathName</key>
+			<string>/private/var/run/cupsd</string>
+		</dict>
+	</dict>
+	<key>KeepAlive</key>
+	<dict>
+		<key>PathState</key>
+		<dict>
+			<key>/private/var/spool/cups/cache/org.cups.cups-lpd</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>EnableTransactions</key>
+	<true/>
+</dict>
+</plist>
