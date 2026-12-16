@@ -15,7 +15,7 @@
 }
 @end
 
-static void wait(BOOL (^done)(void)) { for (int i = 0; i < 300 && !done(); i++) [[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.02]]; }
+static void spin(BOOL (^done)(void)) { for (int i = 0; i < 300 && !done(); i++) [[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.02]]; }
 static void show(NSArray *a)
 {
 	printf("delivered count=%lu\n", (unsigned long)a.count);
@@ -30,16 +30,16 @@ int main(int argc, char **argv)
 		UNUserNotificationCenter *c = [UNUserNotificationCenter currentNotificationCenter]; D *d = [D new]; c.delegate = d;
 		__block int step = 0;
 		[c requestAuthorizationWithOptions: UNAuthorizationOptionAlert | UNAuthorizationOptionBadge | UNAuthorizationOptionSound completionHandler: ^(BOOL g, NSError *e) { printf("authorisation granted=%d error=%s\n", g, e ? e.description.UTF8String : "(none)"); step = 1; }];
-		wait(^BOOL { return step == 1; }); if (step != 1) { puts("authorisation: no answer"); return 2; }
+		spin(^BOOL { return step == 1; }); if (step != 1) { puts("authorisation: no answer"); return 2; }
 		UNMutableNotificationContent *m = [UNMutableNotificationContent new]; m.title = @"Hello title"; m.subtitle = @"sub"; m.body = @"Hello body"; m.userInfo = @{ @"k": @"v" }; m.threadIdentifier = @"thr"; m.categoryIdentifier = @"cat";
 		[c addNotificationRequest: [UNNotificationRequest requestWithIdentifier: iden content: m trigger: nil] withCompletionHandler: ^(NSError *e) { printf("add error=%s\n", e ? e.description.UTF8String : "(none)"); step = 2; }];
-		wait(^BOOL { return step == 2; });
+		spin(^BOOL { return step == 2; });
 		[[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: 1.0]];       /* the willPresent and the delivery */
-		[c getDeliveredNotificationsWithCompletionHandler: ^(NSArray *a) { show(a); step = 3; }]; wait(^BOOL { return step == 3; });
+		[c getDeliveredNotificationsWithCompletionHandler: ^(NSArray *a) { show(a); step = 3; }]; spin(^BOOL { return step == 3; });
 		if (argc > 2) { puts("kept"); return 0; }                    /* the store is looked at from outside */
 		[c removeAllDeliveredNotifications];
 		[[NSRunLoop currentRunLoop] runUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.5]];
-		[c getDeliveredNotificationsWithCompletionHandler: ^(NSArray *a) { show(a); step = 4; }]; wait(^BOOL { return step == 4; });
+		[c getDeliveredNotificationsWithCompletionHandler: ^(NSArray *a) { show(a); step = 4; }]; spin(^BOOL { return step == 4; });
 		puts("done");
 	}
 	return 0;
