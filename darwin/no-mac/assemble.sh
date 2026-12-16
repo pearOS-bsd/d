@@ -22,7 +22,9 @@ printf 'wheel:*:0:root\nnobody:*:65534:\n' > $R/etc/group
 NM=${NM:-/usr/local/llvm21/bin/llvm-nm}; T=$(mktemp -d)
 find $R -name "*.dylib" -type f | while read f; do $NM -gU $f 2>/dev/null; done | awk '{print $NF}' | sort -u > $T/all.exp
 for f in $(find $R -type f \( -name "*.dylib" -o -path "*/libexec/pearos/*" \) ! -name "*.plist"); do
-	m=$($NM -u $f 2>/dev/null | awk '{print $NF}' | sort -u | comm -23 - $T/all.exp)
+	# a weak import (tccd's libsqlite3) may be missing: the program tests for it and answers without; it is a note on stderr, not a failure
+	$NM -m -u $f 2>/dev/null | awk '$2 == "weak" {print $4}' | sort -u | comm -23 - $T/all.exp | sed "s|^|note: ${f#$R/}: weak import, absent from the root: |" >&2
+	m=$($NM -m -u $f 2>/dev/null | awk '$2 == "external" {print $3}' | sort -u | comm -23 - $T/all.exp)
 	[ -z "$m" ] || { echo "== ${f#$R/}: $(echo "$m" | wc -l | tr -d ' ') imports that nothing in the root exports"; echo "$m" | tr '\n' ' '; echo; }
 done
 rm -rf $T
