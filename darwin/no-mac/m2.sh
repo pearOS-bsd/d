@@ -23,7 +23,7 @@ trap cleanup EXIT
 ms() { date +%s%N | sed 's/......$//'; }	# milliseconds
 : > $O/times.txt
 t0=$(ms)
-ktrace -i -f $O/m2.ktrace -t n chroot $R /usr/libexec/pearos/launchd /usr/libexec/pearos/notifyd /usr/libexec/pearos/jobs/com.apple.distnoted.xpc.daemon.plist /usr/libexec/pearos/jobs/com.apple.opendirectoryd.plist /usr/libexec/pearos/jobs/com.apple.runningboardd.plist > $O/launchd.log 2>&1 &
+ktrace -i -f $O/m2.ktrace -t n chroot $R /usr/libexec/pearos/launchd /usr/libexec/pearos/notifyd /usr/libexec/pearos/jobs/com.apple.distnoted.xpc.daemon.plist /usr/libexec/pearos/jobs/com.apple.opendirectoryd.plist /usr/libexec/pearos/jobs/com.apple.runningboardd.plist /usr/libexec/pearos/jobs/com.apple.tccd.system.plist > $O/launchd.log 2>&1 &
 lpid=$!
 # launchd is up when its bootstrap port answers: lookuptest asks it for a name it does not have (answer: not found) 
 n=0; while :; do chroot $R /usr/libexec/pearos/lookuptest com.pearos.none > $O/lookup.log 2>&1; grep -q "bootstrap_look_up: kr" $O/lookup.log && break; n=$((n + 1)); [ $n -gt 50 ] && break; sleep 0.1; done
@@ -43,10 +43,13 @@ t8=$(ms); echo "runningboardd look-up (status $rst): $((t8 - t7)) ms" >> $O/time
 # runningboardd wire client (libxpc only): the selectors RBSConnection sends, over the connection to com.apple.runningboard
 t9=$(ms); chroot $R /usr/libexec/pearos/rbtest > $O/rbtest.log 2>&1; bst=$?
 t10=$(ms); echo "rbtest finished (status $bst): $((t10 - t9)) ms" >> $O/times.txt
+# tccd (system instance, started on demand by the first message): tcctest sends the requests libTCC sends, over libxpc alone
+t11=$(ms); chroot $R /usr/libexec/pearos/tcctest > $O/tcctest.log 2>&1; tst=$?
+t12=$(ms); echo "tcctest finished (status $tst), including the on-demand start of tccd: $((t12 - t11)) ms" >> $O/times.txt
 dp=$(pgrep -P $lpid | head -1)
 [ -n "$dp" ] && procstat -v $dp 2>/dev/null | awk '$NF ~ /^\// {print $NF}' | sort -u > $O/maps.txt
-ps ax -o pid,command | grep -E "pearos/(launchd|distnoted|opendirectoryd|runningboardd)" | grep -v grep > $O/ps.txt
-echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/rbtest.log $O/times.txt
+ps ax -o pid,command | grep -E "pearos/(launchd|distnoted|opendirectoryd|runningboardd|tccd)" | grep -v grep > $O/ps.txt
+echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/rbtest.log $O/tcctest.log $O/times.txt
 for c in $(pgrep -P $lpid); do kill $c 2>/dev/null; done; kill $lpid 2>/dev/null; sleep 1
 kdump -f $O/m2.ktrace 2>/dev/null | sed -n 's/.*NAMI  "\(.*\)"/\1/p' | sort -u > $O/files.txt
 (cd $R && find . -type f ! -path "./tmp/*" | sort | xargs sha256 -r) > $O/root-files.txt
@@ -64,6 +67,12 @@ grep -q "^handshakeWithRequest:: reply dictionary response=RBSHandshakeResponse 
 grep -q "^saveEndowment:withError:: reply dictionary return-value=bool 1" $O/rbtest.log || { echo "FAIL: rbtest saveEndowment"; exit 1; }
 grep -q "^lookupHandleForPredicate:error: reply dictionary handle=RBSProcessHandle handle-pid-is-mine=1" $O/rbtest.log || { echo "FAIL: rbtest lookupHandle"; exit 1; }
 grep -q "^no_such_selector:: reply dictionary archive=yes error-index=yes" $O/rbtest.log || { echo "FAIL: rbtest unserved selector"; exit 1; }
+[ $tst = 0 ] || { echo "FAIL: tcctest"; exit 1; }
+grep -q "^preflight ListenEvent: keys=[0-9]* result=- preflight_unknown=1 auth_value=1u auth_reason=5u " $O/tcctest.log || { echo "FAIL: tcctest preflight unknown"; exit 1; }
+grep -q "^preflight DeveloperTool: keys=[0-9]* result=0 .*auth_value=0u auth_reason=5u " $O/tcctest.log || { echo "FAIL: tcctest service policy"; exit 1; }
+grep -q "^preflight bogus service: .* auth_error_code=2u auth_error_string=Invalid Service Name: kTCCServiceBogus" $O/tcctest.log || { echo "FAIL: tcctest invalid service"; exit 1; }
+grep -q "^unknown function: keys=0 " $O/tcctest.log || { echo "FAIL: tcctest unknown function"; exit 1; }
+grep -q "pearos/tccd" $O/ps.txt || { echo "FAIL: tccd not started by launchd"; exit 1; }
 grep -q "pearos/runningboardd" $O/ps.txt || { echo "FAIL: runningboardd not started by launchd"; exit 1; }
 grep -q "pearos/opendirectoryd" $O/ps.txt || { echo "FAIL: opendirectoryd not started by launchd"; exit 1; }
-echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd and their clients (odtest, rbtest: libxpc only) ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"
+echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd, tccd and their clients (odtest, rbtest, tcctest: libxpc only) ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"

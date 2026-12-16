@@ -5,3 +5,6 @@ H="$(cd "$(dirname "$0")" && pwd)"; O="${1:-$H/out}"; mkdir -p "$O"
 CC="${CC:-cc}"; LD64="${LD64:-/usr/local/llvm21/bin/ld64.lld}"
 $CC --target=x86_64-apple-macosx12.0 -fblocks -O1 -ffreestanding -fno-builtin -fno-stack-protector -Wall -Wno-unused-function -c "$H/tccd.c" -o "$O/tccd.o"
 "$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/tccd" "$O/tccd.o" -L"$H" -lSystem -weak-lsqlite3
+# the client that checks the daemon with libxpc alone (test/tcctest.c)
+$CC --target=x86_64-apple-macosx12.0 -fblocks -O1 -ffreestanding -fno-builtin -fno-stack-protector -Wall -c "$H/test/tcctest.c" -o "$O/tcctest.o"
+"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/tcctest" "$O/tcctest.o" -L"$H/test" -lSystem
