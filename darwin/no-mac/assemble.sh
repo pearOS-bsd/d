@@ -10,7 +10,7 @@
 set -e
 L=$1; D=$2; N=$3; R=$4
 [ -n "$R" ] || { echo "usage: $0 LIBS DREPO DNOTED ROOT"; exit 1; }
-rm -rf $R/usr/lib; mkdir -p $R/usr/lib $R/usr/libexec/pearos/jobs $R/tmp $R/dev $R/var/run/pearos-jobs $R/etc
+rm -rf $R/usr/lib; mkdir -p $R/var/log $R/usr/lib $R/usr/libexec/pearos/jobs $R/tmp $R/dev $R/var/run/pearos-jobs $R/etc
 cp -R $L/usr/lib/dyld $L/usr/lib/libSystem.B.dylib $L/usr/lib/libobjc*.dylib $L/usr/lib/libc++* $L/usr/lib/system $R/usr/lib/
 (cd $D/darwin/launchd && make launchd lookuptest >/dev/null)
 (cd $D/darwin/notifyd && make notifyd notifytest >/dev/null)
