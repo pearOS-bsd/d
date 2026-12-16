@@ -26,6 +26,9 @@ extern _Bool xpc_bool_get_value(xpc_object_t b);
 extern unsigned long xpc_dictionary_get_uint64(xpc_object_t d, const char *k);
 extern char *xpc_copy_description(xpc_object_t o);
 extern void free(void *);
+extern const void *xpc_dictionary_get_data(xpc_object_t d, const char *k, size_t *len);
+extern int open(const char *, int, ...);
+extern int close(int);
 extern void *xpc_get_type(xpc_object_t o);
 extern void xpc_release(xpc_object_t o);
 extern int getpid(void);
@@ -52,6 +55,16 @@ static const char *kind(xpc_object_t r)
 static const char *s(const char *p) { return p ? p : "(none)"; }
 static int isdict(xpc_object_t r) { return r && xpc_get_type(r) == &_xpc_type_dictionary; }
 
+/* verbose: the reply's keyed archive (an error of the daemon) goes to a file named after the selector, for plutil -p */
+static void dump(const char *sel, xpc_object_t r)
+{
+	char name[96]; size_t n = 0, i = 0, len = 0; const void *d; int fd;
+	if (!verbose || !isdict(r) || !(d = xpc_dictionary_get_data(r, "bsx_archive", &len))) return;
+	for (; sel[i] && i < 80; i++) name[i] = sel[i] == ':' ? '_' : sel[i];
+	name[i++] = '.'; name[i++] = 'b'; name[i++] = 'p'; name[i++] = 'l'; name[i] = 0; (void)n;
+	if ((fd = open(name, 0x601, 0644)) >= 0) { write(fd, d, len); close(fd); }
+}
+
 static xpc_object_t ask(xpc_object_t c, const char *sel)
 {
 	xpc_object_t m = xpc_dictionary_create(0, 0, 0), r;
@@ -60,6 +73,7 @@ static xpc_object_t ask(xpc_object_t c, const char *sel)
 	xpc_release(m);
 	out(sel); out(": reply "); out(kind(r));
 	if (verbose && r) { char *d = xpc_copy_description(r); out("\n"); if (d) { out(d); free(d); } out("\n"); }
+	dump(sel, r);
 	return r;
 }
 

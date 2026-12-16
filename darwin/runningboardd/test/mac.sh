@@ -25,7 +25,9 @@ sudo launchctl bootstrap system $O/$NAME.plist
 trap 'sudo launchctl bootout system/$NAME 2>/dev/null' EXIT
 echo "== against Apple's runningboardd"; ./rbtest > apple.out 2>&1 || echo "apple status $?"; ./rbtest com.apple.runningboard v > apple.desc 2>&1 || true
 cat apple.out; echo "-- Apple, with descriptions"; cat apple.desc
+for f in *.bpl; do echo "-- Apple archive $f"; plutil -p $f; done
+mkdir -p apple-arch; mv *.bpl apple-arch/
 echo "== against ours"; ./rbtest $SVC > ours.out 2>&1 || echo "ours status $?"; ./rbtest $SVC v > ours.desc 2>&1 || true
-cat ours.out; echo "-- ours, with descriptions"; cat ours.desc; echo "-- ours.log"; cat ours.log 2>/dev/null | head -20
+cat ours.out; echo "-- ours, with descriptions"; cat ours.desc; for f in *.bpl; do echo "-- our archive $f"; plutil -p $f; done; echo "-- ours.log"; cat ours.log 2>/dev/null | head -20
 if diff apple.out ours.out; then echo "IDENTICAL"; else echo "DIFFERENT (see above)"; fi
 grep -q "^handshakeWithRequest:: reply dictionary response=RBSHandshakeResponse" ours.out
