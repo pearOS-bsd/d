@@ -1,5 +1,6 @@
 name: usernotificationsd
 on:
+  workflow_dispatch:
   push:
     paths: ['darwin/usernotificationsd/**', 'bsd/usernoted/WSUNStore.*', 'darwin/common/**', '.github/workflows/usernotificationsd.yml']
   pull_request:
