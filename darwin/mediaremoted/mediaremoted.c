@@ -8,8 +8,8 @@
  *
  * The wire was observed on the Mac VM (docs/development/MEDIAREMOTE-OBSERVED.md): every message is an XPC dictionary
  * with MRXPC_MESSAGE_ID_KEY = (category << 56) | index; payload objects are protobuf NSData, dictionaries are binary plists.
- * What is implemented is what was seen (see the table in message()); anything else answers {MRXPC_ERROR_CODE_KEY 3}, which is
- * what Apple's daemon answers a caller it refuses.  The entitlement checks of Apple's daemon (com.apple.mediaremote.*)
+ * What is implemented is what was seen (see the table in message()); an id it does not know cancels the connection (what Apple's
+ * daemon does), a request it cannot serve (no player, unknown path) answers {MRXPC_ERROR_CODE_KEY 3}.  The entitlement checks of Apple's daemon (com.apple.mediaremote.*)
  * cannot be done (pearOS has no code-signing entitlements): every caller is treated as entitled.
  *
  *   mediaremoted [-v] [name=NAME]      (name=NAME serves another name, for tests next to Apple's daemon)
@@ -461,6 +461,7 @@ message(xpc_object_t c, xpc_object_t m)
 		if ((r = xpc_dictionary_create_reply(m)) != 0) { xpc_dictionary_set_uint64(r, K_ERR, 0); xpc_connection_send_message(c, r); xpc_release(r); }
 		notify("_MRMediaRemoteNowPlayingApplicationDidRegister", p, 0, 0, 0);
 		notify("_MRMediaRemoteNowPlayingPlayerDidRegister", p, 0, 0, 0);
+		notify("_MRMediaRemoteActivePlayerDidChange", p, 'S', 0, 0);
 		return;
 	}
 	case 0x0200000000000032ULL: {		/* supported commands: {path, COMMAND_INFO_ARRAY_DATA}: an array of binary plists */
@@ -470,11 +471,9 @@ message(xpc_object_t c, xpc_object_t m)
 		notify("_MRMediaRemotePlayerSupportedCommandsDidChangeNotification", p, 0, 0, 0);
 		return;
 	}
-	case 0x0200000000000039ULL:		/* can be now playing: {path, TIMESTAMP, NOWPLAYING_APP_ENABLED} */
-		if (!p) { reply_err(m, c, 3); return; }
+	case 0x0200000000000039ULL:		/* can be now playing: {path, TIMESTAMP, NOWPLAYING_APP_ENABLED}; a one-way message, no reply (observed) */
+		if (!p) return;
 		p->canbenp = xpc_dictionary_get_bool(m, "MRXPC_NOWPLAYING_APP_ENABLED_KEY");
-		reply_err(m, c, 0);
-		notify("_MRMediaRemoteActivePlayerDidChange", p, 'S', p->state, 0);
 		notify("kMRMediaRemoteNowPlayingPlayerDidRegisterCanBeNowPlaying", p, 0, 0, 0);
 		notify("kMRMediaRemoteNowPlayingApplicationDidRegisterCanBeNowPlaying", p, 0, 0, 0);
 		return;
@@ -514,8 +513,10 @@ message(xpc_object_t c, xpc_object_t m)
 		forward(c, m, 0x0800000000000001ULL, 0);
 		return;
 	default:
+		/* an id Apple's daemon does not know: it drops the connection (the caller sees "Connection interrupted"; observed with id 0x0200000000000999) */
 		(void)i;
-		reply_err(m, c, 3);
+		if (verbose) dprintf(2, "mediaremoted: id %llx unknown, connection cancelled\n", id);
+		xpc_connection_cancel(c);
 	}
 }
 

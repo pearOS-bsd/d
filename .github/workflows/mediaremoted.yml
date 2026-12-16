@@ -1,0 +1,40 @@
+name: mediaremoted
+on:
+  push:
+    paths: ['darwin/mediaremoted/**', '.github/workflows/mediaremoted.yml']
+  pull_request:
+    paths: ['darwin/mediaremoted/**', '.github/workflows/mediaremoted.yml']
+jobs:
+  cross-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the daemon (Mach-O, cross compiled)
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/mediaremoted/build.sh "$PWD/out"
+          file out/mediaremoted | grep -q "Mach-O 64-bit x86_64 executable"
+          python3 -c "import plistlib; d=plistlib.load(open('darwin/mediaremoted/launchd/com.apple.mediaremoted.plist','rb')); assert 'com.apple.mediaremoted.xpc' in d['MachServices']"
+  protocol:
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the daemon and the test
+        run: |
+          clang -fblocks -Wall -Wextra -Wno-unused-parameter -O1 -o /tmp/mediaremoted darwin/mediaremoted/mediaremoted.c
+          clang -fblocks -Wall -o /tmp/mrd_test darwin/mediaremoted/test/mrd_test.c
+      - name: Run the daemon under a launchd agent and replay the observed exchange
+        run: |
+          N=com.pearos.test.mediaremoted
+          P=$HOME/Library/LaunchAgents/$N.plist
+          mkdir -p $HOME/Library/LaunchAgents
+          printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>/tmp/mediaremoted</string><string>-v</string><string>name=%s</string></array><key>MachServices</key><dict><key>%s</key><true/></dict><key>StandardErrorPath</key><string>/tmp/mrd.err</string></dict></plist>' $N $N $N > $P
+          launchctl bootstrap gui/$(id -u) $P
+          sleep 1
+          /tmp/mrd_test $N | tee /tmp/mrd_test.out
+          tail -1 /tmp/mrd_test.out | grep -q PASSED
+      - name: Daemon log
+        if: always()
+        run: cat /tmp/mrd.err || true
