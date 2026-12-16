@@ -23,7 +23,7 @@ Job: `launchd/com.apple.usernotifications.listener.plist`.  Build: `sh build.sh 
 
 * Triggers: a request with a trigger is delivered at once (the trigger classes were not observed).
 * `sound`, `icon`, `attachments`, `communicationContext`, `attributedBody`, `filterCriteria`: not decoded; `sound` is lost, the others come back nil.
-* Only title, subtitle, body, identifier and date survive a round trip through the store (the store's `req` dictionary of Apple has more keys; thread, category, userInfo, interruption level are returned as defaults).
+* Title, subtitle, body, identifier and date are in the store (Apple format); thread, category and userInfo are kept in `extras.plist` beside it (what Apple's record keeps for them was not observed); the other content fields come back as defaults.
 * The caller is identified by the argument, not by the audit token of the connection (Apple checks it).
 * Other callbacks of the client protocol (`didReceiveNotificationResponse`, ...), pending requests, categories, badges: not observed, not served.
 * The banner: the shell still gets it through `bsd/usernoted` (wsbsd protocol); this daemon is not yet the one the image starts.

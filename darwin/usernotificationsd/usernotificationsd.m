@@ -114,7 +114,7 @@ static NSString *S(const char *s) { return [NSString stringWithUTF8String: s]; }
 @implementation UNSession @end
 
 @interface UNService : NSObject <NSXPCListenerDelegate, UNUserNotificationServer>
-{ WSUNStore *_store; NSString *_dir; NSMutableDictionary *_auth; NSMutableArray *_sessions; }
+{ WSUNStore *_store; NSString *_dir; NSMutableDictionary *_auth, *_extras; NSMutableArray *_sessions; }
 - (instancetype)initWithDirectory:(NSString *)dir;
 @end
 @implementation UNService
@@ -122,8 +122,11 @@ static NSString *S(const char *s) { return [NSString stringWithUTF8String: s]; }
 {
 	if (!(self = [super init])) return nil; _dir = dir; _store = [[WSUNStore alloc] initWithDirectory: dir]; if (!_store) return nil; _sessions = [NSMutableArray array];
 	NSDictionary *a = [NSDictionary dictionaryWithContentsOfFile: [dir stringByAppendingPathComponent: @"authorisations.plist"]]; _auth = a ? [a mutableCopy] : [NSMutableDictionary dictionary];
+	/* what Apple's record keeps for thread, category and userInfo was not observed: kept beside the store (our file, invisible to readers of the store) */
+	NSDictionary *x = [NSDictionary dictionaryWithContentsOfFile: [dir stringByAppendingPathComponent: @"extras.plist"]]; _extras = x ? [x mutableCopy] : [NSMutableDictionary dictionary];
 	return self;
 }
+- (void)_saveExtras { [_extras writeToFile: [_dir stringByAppendingPathComponent: @"extras.plist"] atomically: YES]; }
 - (BOOL)listener:(NSXPCListener *)l shouldAcceptNewConnection:(NSXPCConnection *)c
 {
 	NSXPCInterface *srv = [NSXPCInterface interfaceWithProtocol: @protocol(UNUserNotificationServer)];
@@ -158,7 +161,8 @@ static NSString *S(const char *s) { return [NSString stringWithUTF8String: s]; }
 	if (t) [n setObject: t forKey: @"title"]; if (st) [n setObject: st forKey: @"subtitle"]; if (bo) [n setObject: bo forKey: @"body"]; [n setObject: [NSDate date] forKey: @"date"];
 	/* the application in the foreground decides how it is shown (willPresent), as with Apple's server; a silent one gets the default (alert) after 2 s */
 	UNSession *app = nil; @synchronized (self) { for (UNSession *s in _sessions) if (s->observing && [s->bundle isEqualToString: b]) app = s; }
-	void (^finish)(NSUInteger) = ^(NSUInteger options) { if (options & (4 | 8)) { [self->_store add: n]; L("delivered %s/%s", b.UTF8String, ((NSString *)n[@"id"]).UTF8String); } };
+	NSMutableDictionary *ex = [NSMutableDictionary dictionary]; for (NSString *k in @[ @"threadIdentifier", @"categoryIdentifier", @"userInfo" ]) if ([cv objectForKey: k]) [ex setObject: [cv objectForKey: k] forKey: k];
+	void (^finish)(NSUInteger) = ^(NSUInteger options) { if (options & (4 | 8)) { [self->_store add: n]; @synchronized (self) { [self->_extras setObject: ex forKey: [NSString stringWithFormat: @"%@|%@", b, r->_identifier]]; [self _saveExtras]; } L("delivered %s/%s", b.UTF8String, ((NSString *)n[@"id"]).UTF8String); } };
 	if (!app) { finish(4); return; }
 	UNNotification *un = [UNNotification new]; un->_date = n[@"date"]; un->_request = r;
 	__block int done = 0; NSLock *lk = [NSLock new]; void (^once)(NSUInteger) = ^(NSUInteger o) { [lk lock]; int first = !done; done = 1; [lk unlock]; if (first) finish(o); };
@@ -172,16 +176,18 @@ static NSString *S(const char *s) { return [NSString stringWithUTF8String: s]; }
 		if (![[n objectForKey: @"bundle"] isEqualToString: b]) continue;
 		UNNotificationContent *c = [UNNotificationContent new];
 		for (NSString *k in @[ @"title", @"subtitle", @"body" ]) [c->_v setObject: [n objectForKey: k] ?: @"" forKey: k];
-		[c->_v setObject: @"UNNotificationContentTypeDefault" forKey: @"contentType"]; [c->_v setObject: @"" forKey: @"categoryIdentifier"]; [c->_v setObject: @"" forKey: @"threadIdentifier"];
+		[c->_v setObject: @"UNNotificationContentTypeDefault" forKey: @"contentType"]; [c->_v setObject: @"" forKey: @"categoryIdentifier"]; [c->_v setObject: @"" forKey: @"threadIdentifier"]; [c->_v setObject: [NSDictionary dictionary] forKey: @"userInfo"];
 		[c->_v setObject: @"" forKey: @"summaryArgument"]; [c->_v setObject: @"" forKey: @"header"]; [c->_v setObject: @"" forKey: @"footer"]; [c->_v setObject: @"" forKey: @"launchImageName"];
-		[c->_v setObject: [NSArray array] forKey: @"peopleIdentifiers"]; [c->_v setObject: [NSSet set] forKey: @"topicIdentifiers"]; [c->_v setObject: [NSDictionary dictionary] forKey: @"userInfo"];
+		NSDictionary *ex; @synchronized (self) { ex = [_extras objectForKey: [NSString stringWithFormat: @"%@|%@", b, [n objectForKey: @"id"]]]; }
+		for (NSString *k in [ex allKeys]) [c->_v setObject: [ex objectForKey: k] forKey: k];
+		[c->_v setObject: [NSArray array] forKey: @"peopleIdentifiers"]; [c->_v setObject: [NSSet set] forKey: @"topicIdentifiers"];
 		[c->_v setObject: [NSNumber numberWithInteger: 1] forKey: @"interruptionLevel"];
 		UNNotificationRequest *r = [UNNotificationRequest new]; r->_identifier = [n objectForKey: @"id"]; r->_content = c; r->_sourceIdentifier = b; r->_destinations = 15; r->_intents = [NSArray array];
 		UNNotification *un = [UNNotification new]; un->_date = [n objectForKey: @"date"]; un->_request = r; [out addObject: un];
 	}
 	if (reply) reply(out);
 }
-- (void)removeAllDeliveredNotificationsForBundleIdentifier:(NSString *)b completionHandler:(void (^)(BOOL, NSError *))reply { [_store removeAllOfBundle: b]; if (reply) reply(YES, nil); }
+- (void)removeAllDeliveredNotificationsForBundleIdentifier:(NSString *)b completionHandler:(void (^)(BOOL, NSError *))reply { [_store removeAllOfBundle: b]; @synchronized (self) { for (NSString *k in [_extras allKeys]) if ([k hasPrefix: [b stringByAppendingString: @"|"]]) [_extras removeObjectForKey: k]; [self _saveExtras]; } if (reply) reply(YES, nil); }
 @end
 
 int main(int argc, char **argv)
