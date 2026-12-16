@@ -21,6 +21,8 @@ jobs:
         run: sh darwin/distnoted/test/mac.sh "$RUNNER_TEMP/dn" 2>&1 | tee mac.log
       - name: The two outputs are identical (except the TIME lines)
         run: grep -q "IDENTICAL" mac.log
+      - name: rbtest against Apple's runningboardd and ours (a difference is a finding, printed)
+        run: sh darwin/runningboardd/test/mac.sh "$RUNNER_TEMP/rb" 2>&1 | tee rb.log
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "dntest-${{ matrix.os }}", path: "${{ runner.temp }}/dn/*.out" }

@@ -40,10 +40,13 @@ t6=$(ms); echo "odtest finished (status $ost), including the on-demand start of 
 # runningboardd: a look-up of its service makes launchd start it
 t7=$(ms); chroot $R /usr/libexec/pearos/lookuptest com.apple.runningboard > $O/rb-lookup.log 2>&1; rst=$?; sleep 0.5
 t8=$(ms); echo "runningboardd look-up (status $rst): $((t8 - t7)) ms" >> $O/times.txt
+# runningboardd wire client (libxpc only): the selectors RBSConnection sends, over the connection to com.apple.runningboard
+t9=$(ms); chroot $R /usr/libexec/pearos/rbtest > $O/rbtest.log 2>&1; bst=$?
+t10=$(ms); echo "rbtest finished (status $bst): $((t10 - t9)) ms" >> $O/times.txt
 dp=$(pgrep -P $lpid | head -1)
 [ -n "$dp" ] && procstat -v $dp 2>/dev/null | awk '$NF ~ /^\// {print $NF}' | sort -u > $O/maps.txt
 ps ax -o pid,command | grep -E "pearos/(launchd|distnoted|opendirectoryd|runningboardd)" | grep -v grep > $O/ps.txt
-echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/times.txt
+echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/rbtest.log $O/times.txt
 for c in $(pgrep -P $lpid); do kill $c 2>/dev/null; done; kill $lpid 2>/dev/null; sleep 1
 kdump -f $O/m2.ktrace 2>/dev/null | sed -n 's/.*NAMI  "\(.*\)"/\1/p' | sort -u > $O/files.txt
 (cd $R && find . -type f ! -path "./tmp/*" | sort | xargs sha256 -r) > $O/root-files.txt
@@ -56,6 +59,10 @@ grep -q "^getpwnam: rc 0 version=2 pw_name=root pw_uid=0 pw_gid=0 error=0" $O/od
 grep -q "^getgrgid: rc 0 version=2 gr_name=wheel gr_gid=0 error=0" $O/odtest.log || { echo "FAIL: odtest getgrgid"; exit 1; }
 grep -q "^no_such_rpc: rc 5" $O/odtest.log || { echo "FAIL: odtest unserved call"; exit 1; }
 [ $rst = 0 ] || { echo "FAIL: look-up of com.apple.runningboard"; exit 1; }
+[ $bst = 0 ] || { echo "FAIL: rbtest"; exit 1; }
+grep -q "^handshakeWithRequest:: reply dictionary response=RBSHandshakeResponse .* identity=RBSOpaqueProcessIdentity handle-pid-is-mine=1 bundle=RBSProcessBundle" $O/rbtest.log || { echo "FAIL: rbtest handshake"; exit 1; }
+grep -q "^saveEndowment:withError:: reply dictionary return-value=bool 1" $O/rbtest.log || { echo "FAIL: rbtest saveEndowment"; exit 1; }
+grep -q "^lookupHandleForPredicate:error: reply dictionary handle=RBSProcessHandle handle-pid-is-mine=1" $O/rbtest.log || { echo "FAIL: rbtest lookupHandle"; exit 1; }
 grep -q "pearos/runningboardd" $O/ps.txt || { echo "FAIL: runningboardd not started by launchd"; exit 1; }
 grep -q "pearos/opendirectoryd" $O/ps.txt || { echo "FAIL: opendirectoryd not started by launchd"; exit 1; }
-echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd and their clients ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"
+echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd and their clients (odtest, rbtest: libxpc only) ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"

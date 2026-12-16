@@ -350,15 +350,22 @@ listen_on(const char *name, dq q)
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
 	dq q = dispatch_queue_create("com.apple.runningboard", 0);
 
 	signal(20 /* SIGCHLD */, (void (*)(int))1 /* SIG_IGN: the applications it starts leave no zombies */);
 
-	listen_on("com.apple.runningboard", q);
-	listen_on("com.apple.runningboard.resource_notify", q);
-	out("runningboardd: serving com.apple.runningboard\n");
+	if (argc > 1) {		/* names given (test/mac.sh: a job beside the Mac's own, which serves the names of the Mac): serve those only */
+		int i;
+
+		for (i = 1; i < argc; i++) listen_on(argv[i], q);
+		out("runningboardd: serving the names given\n");
+	} else {
+		listen_on("com.apple.runningboard", q);
+		listen_on("com.apple.runningboard.resource_notify", q);
+		out("runningboardd: serving com.apple.runningboard\n");
+	}
 	dispatch_main();
 	return 0;
 }
