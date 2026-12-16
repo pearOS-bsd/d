@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- com.apple.WebKit.GPU (github.com/pearOS-bsd/d, darwin/webkit): an XPC service of WebKit.framework (Versions/A/XPCServices).  Its Info.plist says _MultipleInstances: launchd starts a process of
+     its own for every xpc_connection_create (look-up 0x324, type 5) and gives each its own port.  The XPCService dictionary below is the one of WebKit's source
+     (Source/WebKit/GPUProcess/EntryPoint/Cocoa/XPCService/GPUService/Info-OSX.plist).  The program is the real one, from the Mac's files (macdeps).  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.WebKit.GPU</string>
+	<key>Program</key>
+	<string>/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.WebKit.GPU</key>
+		<true/>
+	</dict>
+	<key>XPCService</key>
+	<dict>
+		<key>ServiceType</key>
+		<string>Application</string>
+		<key>JoinExistingSession</key>
+		<true/>
+		<key>RunLoopType</key>
+		<string>NSRunLoop</string>
+		<key>_ProcessType</key>
+		<string>App</string>
+		<key>_MultipleInstances</key>
+		<true/>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/com.apple.WebKit.GPU.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/com.apple.WebKit.GPU.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>
