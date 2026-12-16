@@ -96,6 +96,94 @@ show_osd(long long image, u32 msec, u32 chiclets)
 		((void (*)(void *, void *, long long, u32, u32, u32, u32, u32, signed char))send)(manager, show, image, CGMainDisplayID(), BS_OSD_PRIORITY, msec, chiclets, BS_OSD_CHICLETS, 0);
 }
 
+
+/* The display's brightness, 0..1; -1 when there is none.  The Mac: DisplayServicesGetBrightness / DisplayServicesSetBrightness (what changeBrightnessBy:type: calls, 0 = done).
+ * pearOS (darwinator underneath): the ACPI video sysctl, a percent, as apps/controlcenter-cocoa's CCPlatform does; Apple's DisplayServices is not asked there, it reaches for an IOKit display
+ * that pearOS does not have.  BS_BRIGHTNESS_FILE (a file holding a percent) stands in for the sysctl, so that a machine without a backlight can run the whole chain in a test. */
+#define	ACPI_BRIGHTNESS	"hw.acpi.video.lcd0.brightness"
+extern int sysctlbyname(const char *, void *, unsigned long *, const void *, unsigned long);
+extern char *getenv(const char *);
+extern void *fopen(const char *, const char *);
+extern int fscanf(void *, const char *, ...);
+extern int fprintf(void *, const char *, ...);
+extern int fclose(void *);
+
+static int
+brightness_mode(void)	/* 1 file, 2 sysctl, 3 DisplayServices, 0 none */
+{
+	static int mode = -1;
+	int v;
+	unsigned long n = sizeof(v);
+
+	if (mode >= 0)
+		return (mode);
+	if (getenv("BS_BRIGHTNESS_FILE") != 0)
+		mode = 1;
+	else if (sysctlbyname(ACPI_BRIGHTNESS, &v, &n, 0, 0) == 0)
+		mode = 2;
+	else if (sysctlbyname("kern.darwinator.dyld", &v, &n, 0, 0) == 0)
+		mode = 0;
+	else
+		mode = 3;
+	return (mode);
+}
+
+static int
+brightness_get(float *out)
+{
+	static int (*ds)(u32, float *);
+	int v = 0, ok = 0;
+	unsigned long n = sizeof(v);
+	void *f;
+
+	switch (brightness_mode()) {
+	case 1:
+		if ((f = fopen(getenv("BS_BRIGHTNESS_FILE"), "r")) != 0) {
+			ok = fscanf(f, "%d", &v) == 1;
+			fclose(f);
+		}
+		break;
+	case 2:
+		ok = sysctlbyname(ACPI_BRIGHTNESS, &v, &n, 0, 0) == 0;
+		break;
+	case 3:
+		if (ds == 0)
+			ds = (int (*)(u32, float *))dlsym(RTLD_DEFAULT, "DisplayServicesGetBrightness");
+		if (ds == 0 && dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", 1) != 0)
+			ds = (int (*)(u32, float *))dlsym(RTLD_DEFAULT, "DisplayServicesGetBrightness");
+		return (ds != 0 && ds(CGMainDisplayID(), out) == 0);
+	}
+	if (ok)
+		*out = (float)v / 100.0f;
+	return (ok);
+}
+
+static void
+brightness_set(float x)
+{
+	static int (*ds)(u32, float);
+	int v = (int)(x * 100.0f + 0.5f);
+	void *f;
+
+	switch (brightness_mode()) {
+	case 1:
+		if ((f = fopen(getenv("BS_BRIGHTNESS_FILE"), "w")) != 0) {
+			fprintf(f, "%d\n", v);
+			fclose(f);
+		}
+		break;
+	case 2:
+		(void)sysctlbyname(ACPI_BRIGHTNESS, 0, 0, &v, sizeof(v));
+		break;
+	case 3:
+		if (ds == 0)
+			ds = (int (*)(u32, float))dlsym(RTLD_DEFAULT, "DisplayServicesSetBrightness");
+		if (ds != 0)
+			(void)ds(CGMainDisplayID(), x);
+		break;
+	}
+}
+
 void
 bs_handle_event(CGEventRef event)
 {
@@ -107,6 +195,18 @@ bs_handle_event(CGEventRef event)
 	if (CGEventGetType(event) != 14 /* NX_SYSDEFINED */ || CGEventGetIntegerValueField(event, FIELD_SUBTYPE) != 8 /* NX_SUBTYPE_AUX_CONTROL_BUTTONS */)
 		return;
 	act = bs_decide(CGEventGetIntegerValueField(event, FIELD_DATA1), CGEventGetFlags(event), feedback_pref());
+	if (act.display) {		/* the brightness keys: the same steps as the volume, the picture is continuousBrightness */
+		if (!brightness_get(&v))
+			return;
+		if (act.step != 0) {
+			v = bs_step_volume(v, act.step, act.fine);
+			brightness_set(v);
+			(void)brightness_get(&v);
+		}
+		if (act.show != 0)
+			show_osd(BS_OSD_BRIGHTNESS, act.show == 1 ? BS_OSD_MSEC_DOWN : BS_OSD_MSEC_UP, bs_osd_chiclets(v, 0));
+		return;
+	}
 	if ((dev = default_output()) == 0)
 		return;
 	(void)get(dev, FOURCC('m', 'u', 't', 'e'), &muted);
