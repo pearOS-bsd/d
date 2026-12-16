@@ -14,7 +14,10 @@ stub "$T/libSystem.tbd" /usr/lib/libSystem.B.dylib
 stub "$T/libobjc.tbd" /usr/lib/libobjc.A.dylib
 stub "$T/Foundation.framework/Foundation.tbd" /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
 stub "$T/CoreFoundation.framework/CoreFoundation.tbd" /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
-F="--target=x86_64-apple-macosx12.0 -nostdlibinc -ffreestanding -fno-builtin -fno-stack-protector -fblocks -O1 -Wall -Wno-unused-function -I$C"
+# EXTRA_CFLAGS: more compiler flags; EXTRA_LIBS="sqlite3=/usr/lib/libsqlite3.dylib ...": more system libraries, linked by install name only (daemons that need more than Foundation)
+LIBS=""
+for l in $EXTRA_LIBS; do stub "$T/lib${l%%=*}.tbd" "${l#*=}"; LIBS="$LIBS -l${l%%=*}"; done
+F="$EXTRA_CFLAGS --target=x86_64-apple-macosx12.0 -nostdlibinc -ffreestanding -fno-builtin -fno-stack-protector -fblocks -O1 -Wall -Wno-unused-function -I$C"
 OBJS=""
 for s in "$@"; do
 	o="$OUT.$(basename "$s").o"
@@ -24,5 +27,5 @@ for s in "$@"; do
 	esac
 	OBJS="$OBJS $o"
 done
-"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -undefined dynamic_lookup -o "$OUT" $OBJS -L"$T" -F"$T" -lSystem -lobjc -framework Foundation -framework CoreFoundation
+"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -undefined dynamic_lookup -o "$OUT" $OBJS -L"$T" -F"$T" -lSystem -lobjc -framework Foundation -framework CoreFoundation $LIBS
 rm -rf $OBJS "$T"

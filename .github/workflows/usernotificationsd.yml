@@ -1,0 +1,72 @@
+name: usernotificationsd
+on:
+  push:
+    paths: ['darwin/usernotificationsd/**', 'bsd/usernoted/WSUNStore.*', 'darwin/common/**', '.github/workflows/usernotificationsd.yml']
+  pull_request:
+    paths: ['darwin/usernotificationsd/**', 'bsd/usernoted/WSUNStore.*', 'darwin/common/**', '.github/workflows/usernotificationsd.yml']
+jobs:
+  cross-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the daemon (Mach-O x86_64, no SDK)
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/usernotificationsd/build.sh "$PWD/out"
+          file out/usernotificationsd | grep -q "Mach-O 64-bit x86_64 executable"
+          OD=$(ls /usr/lib/llvm-*/bin/llvm-objdump | tail -1)
+          $OD --macho --dylibs-used out/usernotificationsd | grep -q libsqlite3
+          for s in addNotificationRequest:forBundleIdentifier:withCompletionHandler: getDeliveredNotificationsForBundleIdentifier:withCompletionHandler: willPresentNotification:forBundleIdentifier:withCompletionHandler: removeAllDeliveredNotificationsForBundleIdentifier:completionHandler: requestAuthorizationWithOptions:forBundleIdentifier:completionHandler: setObservingUserNotifications:forBundleIdentifier:; do strings out/usernotificationsd | grep -q "$s"; done
+          python3 -c "import plistlib; d=plistlib.load(open('darwin/usernotificationsd/launchd/com.apple.usernotifications.listener.plist','rb')); assert 'com.apple.usernotifications.listener' in d['MachServices']"
+  protocol:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the daemon (with the SDK), the redirect and Apple's client
+        run: |
+          clang -fobjc-arc -fblocks -O1 -Wall -Wno-unused-function -DUN_NATIVE -o /tmp/usernotificationsd darwin/usernotificationsd/usernotificationsd.m bsd/usernoted/WSUNStore.m -lsqlite3 -framework Foundation
+          clang -dynamiclib -o /tmp/rd.dylib darwin/usernotificationsd/test/rd.c
+          clang -fobjc-arc -o /tmp/un_client darwin/usernotificationsd/test/un_client.m -framework Foundation -framework UserNotifications -Wl,-sectcreate,__TEXT,__info_plist,darwin/usernotificationsd/test/Info.plist
+          codesign -f -s - /tmp/usernotificationsd /tmp/rd.dylib /tmp/un_client
+      - name: Run Apple's client against Apple's usernoted (reference)
+        continue-on-error: true
+        run: |
+          (timeout 60 /tmp/un_client id-1 || true) | tee /tmp/apple.out
+      - name: Run the same client against usernotificationsd (redirected)
+        run: |
+          N=com.pearos.test.usernotifications; P=$HOME/Library/LaunchAgents/$N.plist; rm -rf /tmp/und; mkdir -p $HOME/Library/LaunchAgents /tmp/und
+          printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>/tmp/usernotificationsd</string><string>%s</string><string>/tmp/und</string></array><key>MachServices</key><dict><key>%s</key><true/></dict><key>EnvironmentVariables</key><dict><key>USERNOTIFICATIONSD_LOG</key><string>1</string></dict><key>StandardErrorPath</key><string>/tmp/und.err</string></dict></plist>' $N $N $N > $P
+          launchctl bootstrap gui/$(id -u) $P
+          sleep 1
+          (DYLD_INSERT_LIBRARIES=/tmp/rd.dylib UN_REDIRECT=$N timeout 60 /tmp/un_client id-1 || true) | tee /tmp/ours.out
+          cat > /tmp/expect.out <<'X'
+          authorisation granted=1 error=(none)
+          add error=(none)
+          willPresent id=id-1 title=Hello title
+          delivered count=1
+            id=id-1 title=Hello title subtitle=sub body=Hello body thread=thr category=cat userInfo=1 date=1
+          delivered count=0
+          done
+          X
+          sed -i 's/^ \{10\}//' /tmp/expect.out
+          diff /tmp/expect.out /tmp/ours.out
+      - name: The store is Apple's db2 format and has the notification
+        run: |
+          (DYLD_INSERT_LIBRARIES=/tmp/rd.dylib UN_REDIRECT=com.pearos.test.usernotifications timeout 60 /tmp/un_client id-2 keep || true) | tee /tmp/keep.out
+          grep -q "kept" /tmp/keep.out
+          sqlite3 /tmp/und/db2/db "select a.identifier, length(r.uuid), r.presented from record r join app a using(app_id)" | tee /tmp/db.out
+          grep -q "org.pearos.test.unclient|16|0" /tmp/db.out
+          python3 - <<'X'
+          import sqlite3, plistlib
+          c = sqlite3.connect('/tmp/und/db2/db'); d = c.execute('select data from record').fetchone()[0]; p = plistlib.loads(d)
+          assert p['req']['iden'] == 'id-2' and p['req']['titl'] == 'Hello title' and p['req']['body'] == 'Hello body', p
+          print('record.data', p)
+          X
+      - name: Diff against Apple's (informational)
+        if: always()
+        run: diff /tmp/apple.out /tmp/ours.out || true
+      - name: Daemon log
+        if: always()
+        run: cat /tmp/und.err || true
