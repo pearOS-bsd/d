@@ -23,7 +23,7 @@ trap cleanup EXIT
 ms() { date +%s%N | sed 's/......$//'; }	# milliseconds
 : > $O/times.txt
 t0=$(ms)
-ktrace -i -f $O/m2.ktrace -t n chroot $R /usr/libexec/pearos/launchd /usr/libexec/pearos/notifyd /usr/libexec/pearos/jobs/com.apple.distnoted.xpc.daemon.plist /usr/libexec/pearos/jobs/com.apple.opendirectoryd.plist /usr/libexec/pearos/jobs/com.apple.runningboardd.plist /usr/libexec/pearos/jobs/com.apple.tccd.system.plist > $O/launchd.log 2>&1 &
+ktrace -i -f $O/m2.ktrace -t n chroot $R /usr/libexec/pearos/launchd /usr/libexec/pearos/notifyd /usr/libexec/pearos/jobs/com.apple.distnoted.xpc.daemon.plist /usr/libexec/pearos/jobs/com.apple.opendirectoryd.plist /usr/libexec/pearos/jobs/com.apple.runningboardd.plist /usr/libexec/pearos/jobs/com.apple.tccd.system.plist /usr/libexec/pearos/jobs/com.apple.coreservices.launchservicesd.plist > $O/launchd.log 2>&1 &
 lpid=$!
 # launchd is up when its bootstrap port answers: lookuptest asks it for a name it does not have (answer: not found) 
 n=0; while :; do chroot $R /usr/libexec/pearos/lookuptest com.pearos.none > $O/lookup.log 2>&1; grep -q "bootstrap_look_up: kr" $O/lookup.log && break; n=$((n + 1)); [ $n -gt 50 ] && break; sleep 0.1; done
@@ -46,10 +46,13 @@ t10=$(ms); echo "rbtest finished (status $bst): $((t10 - t9)) ms" >> $O/times.tx
 # tccd (system instance, started on demand by the first message): tcctest sends the requests libTCC sends, over libxpc alone
 t11=$(ms); chroot $R /usr/libexec/pearos/tcctest > $O/tcctest.log 2>&1; tst=$?
 t12=$(ms); echo "tcctest finished (status $tst), including the on-demand start of tccd: $((t12 - t11)) ms" >> $O/times.txt
+# lsd-stub (the launchservicesd job, started on demand): lsdtest sends the LaunchServices commands 100, 110 and 505 over libxpc alone
+t13=$(ms); chroot $R /usr/libexec/pearos/lsdtest > $O/lsdtest.log 2>&1; lst=$?
+t14=$(ms); echo "lsdtest finished (status $lst), including the on-demand start of lsd-stub: $((t14 - t13)) ms" >> $O/times.txt
 dp=$(pgrep -P $lpid | head -1)
 [ -n "$dp" ] && procstat -v $dp 2>/dev/null | awk '$NF ~ /^\// {print $NF}' | sort -u > $O/maps.txt
 ps ax -o pid,command | grep -E "pearos/(launchd|distnoted|opendirectoryd|runningboardd|tccd)" | grep -v grep > $O/ps.txt
-echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/rbtest.log $O/tcctest.log $O/times.txt
+echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/rbtest.log $O/tcctest.log $O/lsdtest.log $O/times.txt
 for c in $(pgrep -P $lpid); do kill $c 2>/dev/null; done; kill $lpid 2>/dev/null; sleep 1
 kdump -f $O/m2.ktrace 2>/dev/null | sed -n 's/.*NAMI  "\(.*\)"/\1/p' | sort -u > $O/files.txt
 (cd $R && find . -type f ! -path "./tmp/*" | sort | xargs sha256 -r) > $O/root-files.txt
@@ -75,4 +78,8 @@ grep -q "^unknown function: keys=0 " $O/tcctest.log || { echo "FAIL: tcctest unk
 grep -q "pearos/tccd" $O/ps.txt || { echo "FAIL: tccd not started by launchd"; exit 1; }
 grep -q "pearos/runningboardd" $O/ps.txt || { echo "FAIL: runningboardd not started by launchd"; exit 1; }
 grep -q "pearos/opendirectoryd" $O/ps.txt || { echo "FAIL: opendirectoryd not started by launchd"; exit 1; }
-echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd, tccd and their clients (odtest, rbtest, tcctest: libxpc only) ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"
+[ $lst = 0 ] || { echo "FAIL: lsdtest"; exit 1; }
+grep -q "^check-in (100): keys=[0-9]* success=1 serverversion=5u" $O/lsdtest.log || { echo "FAIL: lsdtest check-in"; exit 1; }
+grep -q "^info page (110): keys=[0-9]* success=1 lsinfopage=shmem" $O/lsdtest.log || { echo "FAIL: lsdtest info page"; exit 1; }
+grep -q "^unknown application (505): keys=[0-9]* success=0" $O/lsdtest.log || { echo "FAIL: lsdtest 505"; exit 1; }
+echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd, tccd, lsd-stub and their clients (odtest, rbtest, tcctest, lsdtest: libxpc only) ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"

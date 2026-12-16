@@ -3,7 +3,7 @@ name: no-Mac M2 (daemons on our own libraries)
 # under darwinator with the dyld cache refused, in a root that holds no Apple file (darwin/no-mac/m2.sh).  The Mac jobs run the same client against Apple's distnoted and ours.
 on:
   push:
-    paths: ['darwin/no-mac/**', 'darwin/distnoted/**', 'darwin/notifyd/**', 'darwin/launchd/**', 'darwin/opendirectoryd/**', 'darwin/runningboardd/**', 'darwin/tccd/**', '.github/workflows/no-mac-m2.yml']
+    paths: ['darwin/no-mac/**', 'darwin/distnoted/**', 'darwin/notifyd/**', 'darwin/launchd/**', 'darwin/opendirectoryd/**', 'darwin/runningboardd/**', 'darwin/tccd/**', 'darwin/lsd-stub/**', '.github/workflows/no-mac-m2.yml']
   pull_request:
     paths: ['darwin/no-mac/**', 'darwin/distnoted/**', '.github/workflows/no-mac-m2.yml']
   workflow_dispatch:
@@ -72,7 +72,7 @@ jobs:
             sh libsystem/tools/small-libs.sh "$DY" $W $R libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl > small.log 2>&1 || { tail -40 small.log; exit 1; }
             sh libsystem/tools/umbrella.sh "$DY" $W $R "libcompiler_rt libdispatch libxpc libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl" || exit 1
             sh libcxx/tools/build.sh $W/llvm-libcxx $W $R > cxx.log 2>&1 || { tail -40 cxx.log; exit 1; }
-            mkdir -p $D; (cd d/darwin && sh distnoted/build.sh $D && sh opendirectoryd/build.sh $D && sh runningboardd/build.sh $D && sh tccd/build.sh $D)
+            mkdir -p $D; (cd d/darwin && sh distnoted/build.sh $D && sh opendirectoryd/build.sh $D && sh runningboardd/build.sh $D && sh tccd/build.sh $D && sh lsd-stub/build.sh $D)
             sh d/darwin/no-mac/assemble.sh $R "$PWD/d" $D $M | tee assemble.log
             [ ! -s assemble.log ] || { echo "the root has imports that nothing exports"; exit 1; }
             echo "build: $(( $(date +%s) - t0 )) s"
