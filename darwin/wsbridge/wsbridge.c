@@ -301,6 +301,18 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 				int pfd = (name >= 1 && (int)name <= nfds) ? fds[name - 1] : -1;
 				long fsz = pfd >= 0 ? lseek(pfd, 0, 2) : -1;		/* a memory object has a size; a socket does not */
 
+				if (rp.h.id == 30359 && i == 0 && fsz > 0) {		/* HWCaptureWindowListToIOSurface: the width is in the descriptor's unused word, the height is the object's size / 4 / width */
+					u32 wd = *(u32 *)(d + 4), sp = 0;
+
+					if (wd > 0 && (u64)fsz >= (u64)wd * 4)
+						sp = capture_surface(pfd, wd, (u32)((u64)fsz / 4 / wd));
+					close(pfd);
+					*(u32 *)(d + 4) = 0;
+					*(u32 *)d = sp; d[10] = 17;
+					if (sp != 0) { out("wsbridge:   window capture -> IOSurface port "); outx(sp); out("\n"); }
+					off += 12;
+					continue;
+				}
 				if (rp.h.id == 30358 && i == 0 && fsz > 0) {		/* HWCaptureDesktop: the pixels become an IOSurface; the reply's rect (x, y, width, height at 0x30) gives its size */
 					const double *r = (const double *)((const char *)&rp + 0x30);
 					u32 sp = capture_surface(pfd, (u32)r[2], (u32)r[3]);
