@@ -62,8 +62,8 @@ jobs:
             mkdir -p /tmp/xpcout; sh libxpc/tools/build.sh /tmp/xpcout $W > xpc.log 2>&1 || { tail -40 xpc.log; exit 1; }
             cp /tmp/xpcout/libxpc.dylib $R/usr/lib/system/
             unset PEAR_LDEXTRA
-            git clone -q --depth 1 --branch release/21.x --filter=blob:none --sparse https://github.com/llvm/llvm-project $W/llvm-libcxx
-            (cd $W/llvm-libcxx && git sparse-checkout set libcxx/include libcxx/src libcxx/vendor libcxxabi/include libcxxabi/src libunwind/include libunwind/src libc compiler-rt/lib/builtins compiler-rt/include)
+            [ -d $W/llvm-libcxx ] || git clone -q --depth 1 --filter=blob:none --sparse --branch llvmorg-21.1.8 https://github.com/llvm/llvm-project $W/llvm-libcxx
+            git -C $W/llvm-libcxx sparse-checkout set libcxx/include libcxx/src libcxx/vendor libcxxabi/include libcxxabi/src libunwind/include libunwind/src libc compiler-rt/lib/builtins compiler-rt/include
             sh libsystem/tools/compiler-rt.sh $W/llvm-libcxx $R $W > rt.log 2>&1 || { tail -40 rt.log; exit 1; }
             sh libsystem/tools/small-libs.sh "$DY" $W $R libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl > small.log 2>&1 || { tail -40 small.log; exit 1; }
             sh libsystem/tools/umbrella.sh "$DY" $W $R "libcompiler_rt libdispatch libxpc libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl" || exit 1
