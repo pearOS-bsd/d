@@ -1,19 +1,22 @@
 #import "WSUserNotificationService.h"
 #import <wsbsd/NSXPCConnection.h>
 #import <Foundation/NSXPCConnection.h>
+#import "WSUNStore.h"
 
 @interface WSUNClient : NSObject { @public NSXPCConnection *conn; NSString *bundle, *name, *path, *role; BOOL foreground; } @end
 @implementation WSUNClient @end
 
 @implementation WSUserNotificationService
-{ NSString *_dir; NSMutableDictionary *_db; NSMutableArray *_clients; NSMutableArray *_pending; NSXPCListener *_listener; BOOL _focus; NSMutableDictionary *_responses; NSMutableDictionary *_badged; }
+{ NSString *_dir; NSMutableDictionary *_db; NSMutableArray *_clients; NSMutableArray *_pending; NSXPCListener *_listener; BOOL _focus; NSMutableDictionary *_responses; NSMutableDictionary *_badged; WSUNStore *_store; }
 - (instancetype)initWithDirectory:(NSString *)dir
 {
 	if (!(self = [super init])) return nil;
 	_dir = [dir copy]; [[NSFileManager defaultManager] createDirectoryAtPath: _dir withIntermediateDirectories: YES attributes: nil error: NULL];
 	_db = [NSMutableDictionary dictionaryWithContentsOfFile: [_dir stringByAppendingPathComponent: @"db.plist"]] ?: [NSMutableDictionary dictionary];
 	if (!_db[@"auth"]) _db[@"auth"] = [NSMutableDictionary dictionary]; else _db[@"auth"] = [_db[@"auth"] mutableCopy];
-	if (!_db[@"delivered"]) _db[@"delivered"] = [NSMutableArray array]; else _db[@"delivered"] = [_db[@"delivered"] mutableCopy];
+	/* the delivered list lives in Apple's store (db2/db); db.plist keeps what Apple's schema has no place for: the authorisations, Focus, the name and path of each application */
+	_store = [[WSUNStore alloc] initWithDirectory: _dir]; NSDictionary *apps = _db[@"apps"]; _db[@"apps"] = [apps mutableCopy] ?: [NSMutableDictionary dictionary]; [_db removeObjectForKey: @"delivered"];
+	NSMutableArray *dl = [NSMutableArray array]; for (NSDictionary *n in [_store delivered]) { NSMutableDictionary *m = [n mutableCopy]; NSDictionary *a = apps[m[@"bundle"]]; m[@"appName"] = a[@"name"] ?: m[@"bundle"]; m[@"appPath"] = a[@"path"] ?: @""; [dl addObject: m]; } _db[@"delivered"] = dl;
 	_focus = [_db[@"focus"] boolValue]; _clients = [NSMutableArray array]; _pending = [NSMutableArray array]; _responses = [NSMutableDictionary dictionary];
 	return self;
 }
@@ -73,7 +76,7 @@
 	WSUNClient *app = nil; NSMutableArray *shells = [NSMutableArray array]; @synchronized (self) { for (WSUNClient *c in _clients) { if ([c->role isEqual: @"shell"]) [shells addObject: c]; else if ([c->bundle isEqual: m[@"bundle"]] && c->foreground) app = c; } }
 	void (^finish)(NSUInteger) = ^(NSUInteger options) {          // 1 badge, 2 sound, 4 alert (banner), 8 list, 16 banner
 		BOOL banner = (options & (4 | 16)) != 0 && !self->_focus, list = (options & (4 | 8)) != 0 || self->_focus;
-		if (list) @synchronized (self) { NSMutableArray *d = self->_db[@"delivered"]; for (NSInteger i = (NSInteger)d.count - 1; i >= 0; i--) if ([d[i][@"uid"] isEqual: m[@"uid"]]) [d removeObjectAtIndex: i]; [d insertObject: m atIndex: 0]; [self _save]; [self _syncBadges: NO]; }
+		if (list) @synchronized (self) { NSMutableArray *d = self->_db[@"delivered"]; for (NSInteger i = (NSInteger)d.count - 1; i >= 0; i--) if ([d[i][@"uid"] isEqual: m[@"uid"]]) [d removeObjectAtIndex: i]; [d insertObject: m atIndex: 0]; [self->_store add: m]; ((NSMutableDictionary *)self->_db[@"apps"])[m[@"bundle"]] = @{ @"name": m[@"appName"] ?: @"", @"path": m[@"appPath"] ?: @"" }; [self _save]; [self _syncBadges: NO]; }
 		for (WSUNClient *s in shells) { if (banner) [[s->conn remoteObjectProxy] presentBanner: m]; if (list) [[s->conn remoteObjectProxy] listChanged]; }
 	};
 	if (app) {
@@ -102,13 +105,13 @@
 }
 - (void)_badgeTimer:(NSTimer *)t { [self _syncBadges: YES]; }
 - (void)_changed { @synchronized (self) { [self _save]; [self _syncBadges: NO]; for (WSUNClient *c in _clients) if ([c->role isEqual: @"shell"]) [[c->conn remoteObjectProxy] listChanged]; } }
-- (void)removeDelivered:(NSArray *)ids { WSUNClient *r = [self _me]; @synchronized (self) { NSMutableArray *d = _db[@"delivered"]; for (NSInteger i = (NSInteger)d.count - 1; i >= 0; i--) if ([d[i][@"bundle"] isEqual: r->bundle] && [ids containsObject: d[i][@"id"]]) [d removeObjectAtIndex: i]; } [self _changed]; }
-- (void)removeAllDelivered { WSUNClient *r = [self _me]; @synchronized (self) { NSMutableArray *d = _db[@"delivered"]; for (NSInteger i = (NSInteger)d.count - 1; i >= 0; i--) if ([d[i][@"bundle"] isEqual: r->bundle]) [d removeObjectAtIndex: i]; } [self _changed]; }
+- (void)removeDelivered:(NSArray *)ids { WSUNClient *r = [self _me]; @synchronized (self) { NSMutableArray *d = _db[@"delivered"]; for (NSInteger i = (NSInteger)d.count - 1; i >= 0; i--) if ([d[i][@"bundle"] isEqual: r->bundle] && [ids containsObject: d[i][@"id"]]) [d removeObjectAtIndex: i]; [_store removeIDs: ids bundle: r->bundle]; } [self _changed]; }
+- (void)removeAllDelivered { WSUNClient *r = [self _me]; @synchronized (self) { NSMutableArray *d = _db[@"delivered"]; for (NSInteger i = (NSInteger)d.count - 1; i >= 0; i--) if ([d[i][@"bundle"] isEqual: r->bundle]) [d removeObjectAtIndex: i]; [_store removeAllOfBundle: r->bundle]; } [self _changed]; }
 - (void)removePending:(NSArray *)ids { WSUNClient *r = [self _me]; @synchronized (self) { for (NSInteger i = (NSInteger)_pending.count - 1; i >= 0; i--) if ([_pending[i][@"bundle"] isEqual: r->bundle] && [ids containsObject: _pending[i][@"id"]]) [_pending removeObjectAtIndex: i]; } }
 - (void)removeAllPending { WSUNClient *r = [self _me]; @synchronized (self) { for (NSInteger i = (NSInteger)_pending.count - 1; i >= 0; i--) if ([_pending[i][@"bundle"] isEqual: r->bundle]) [_pending removeObjectAtIndex: i]; } }
 - (void)allDeliveredWithReply:(void (^)(NSArray *))reply { NSArray *a; @synchronized (self) { a = [_db[@"delivered"] copy]; } if (reply) reply(a); }
-- (void)dismissNotification:(NSString *)uid { @synchronized (self) { NSMutableArray *d = _db[@"delivered"]; for (NSInteger i = (NSInteger)d.count - 1; i >= 0; i--) if ([d[i][@"uid"] isEqual: uid]) [d removeObjectAtIndex: i]; } [self _changed]; }
-- (void)clearAllNotifications { @synchronized (self) { [_db[@"delivered"] removeAllObjects]; } [self _changed]; }
+- (void)dismissNotification:(NSString *)uid { @synchronized (self) { NSMutableArray *d = _db[@"delivered"]; for (NSInteger i = (NSInteger)d.count - 1; i >= 0; i--) if ([d[i][@"uid"] isEqual: uid]) [d removeObjectAtIndex: i]; [_store removeUID: uid]; } [self _changed]; }
+- (void)clearAllNotifications { @synchronized (self) { [_db[@"delivered"] removeAllObjects]; [_store removeAllOfBundle: nil]; } [self _changed]; }
 - (void)activateNotification:(NSString *)uid action:(NSString *)action
 {
 	NSDictionary *n = nil; @synchronized (self) { for (NSDictionary *d in _db[@"delivered"]) if ([d[@"uid"] isEqual: uid]) n = d; }
