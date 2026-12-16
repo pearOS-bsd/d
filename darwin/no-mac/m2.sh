@@ -23,7 +23,7 @@ trap cleanup EXIT
 ms() { date +%s%N | sed 's/......$//'; }	# milliseconds
 : > $O/times.txt
 t0=$(ms)
-ktrace -i -f $O/m2.ktrace -t n chroot $R /usr/libexec/pearos/launchd /usr/libexec/pearos/notifyd /usr/libexec/pearos/jobs/com.apple.distnoted.xpc.daemon.plist /usr/libexec/pearos/jobs/com.apple.opendirectoryd.plist /usr/libexec/pearos/jobs/com.apple.runningboardd.plist /usr/libexec/pearos/jobs/com.apple.tccd.system.plist /usr/libexec/pearos/jobs/com.apple.coreservices.launchservicesd.plist > $O/launchd.log 2>&1 &
+ktrace -i -f $O/m2.ktrace -t n chroot $R /usr/libexec/pearos/launchd /usr/libexec/pearos/notifyd /usr/libexec/pearos/jobs/com.apple.distnoted.xpc.daemon.plist /usr/libexec/pearos/jobs/com.apple.opendirectoryd.plist /usr/libexec/pearos/jobs/com.apple.runningboardd.plist /usr/libexec/pearos/jobs/com.apple.tccd.system.plist /usr/libexec/pearos/jobs/com.apple.coreservices.launchservicesd.plist /usr/libexec/pearos/jobs/com.apple.windowserver.active.plist /usr/libexec/pearos/jobs/com.apple.iohideventsystem.plist > $O/launchd.log 2>&1 &
 lpid=$!
 # launchd is up when its bootstrap port answers: lookuptest asks it for a name it does not have (answer: not found) 
 n=0; while :; do chroot $R /usr/libexec/pearos/lookuptest com.pearos.none > $O/lookup.log 2>&1; grep -q "bootstrap_look_up: kr" $O/lookup.log && break; n=$((n + 1)); [ $n -gt 50 ] && break; sleep 0.1; done
@@ -49,10 +49,16 @@ t12=$(ms); echo "tcctest finished (status $tst), including the on-demand start o
 # lsd-stub (the launchservicesd job, started on demand): lsdtest sends the LaunchServices commands 100, 110 and 505 over libxpc alone
 t13=$(ms); chroot $R /usr/libexec/pearos/lsdtest > $O/lsdtest.log 2>&1; lst=$?
 t14=$(ms); echo "lsdtest finished (status $lst), including the on-demand start of lsd-stub: $((t14 - t13)) ms" >> $O/times.txt
+# hid-stub (the com.apple.iohideventsystem job): hidtest sends the open and one more routine with Mach calls alone
+t15=$(ms); chroot $R /usr/libexec/pearos/hidtest > $O/hidtest.log 2>&1; hst=$?
+t16=$(ms); echo "hidtest finished (status $hst), including the on-demand start of hid-stub: $((t16 - t15)) ms" >> $O/times.txt
+# wsbridge (the com.apple.windowserver.active job): wstest sends SkyLight's 29000 and 29010 with no window server on the socket, then with a stand-in
+t17=$(ms); chroot $R /usr/libexec/pearos/wstest > $O/wstest.log 2>&1; wst=$?
+t18=$(ms); echo "wstest finished (status $wst), including the on-demand start of wsbridge: $((t18 - t17)) ms" >> $O/times.txt
 dp=$(pgrep -P $lpid | head -1)
 [ -n "$dp" ] && procstat -v $dp 2>/dev/null | awk '$NF ~ /^\// {print $NF}' | sort -u > $O/maps.txt
-ps ax -o pid,command | grep -E "pearos/(launchd|distnoted|opendirectoryd|runningboardd|tccd)" | grep -v grep > $O/ps.txt
-echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/rbtest.log $O/tcctest.log $O/lsdtest.log $O/times.txt
+ps ax -o pid,command | grep -E "pearos/(launchd|distnoted|opendirectoryd|runningboardd|tccd|hid-stub|wsbridge)" | grep -v grep > $O/ps.txt
+echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/rbtest.log $O/tcctest.log $O/lsdtest.log $O/hidtest.log $O/wstest.log $O/times.txt
 for c in $(pgrep -P $lpid); do kill $c 2>/dev/null; done; kill $lpid 2>/dev/null; sleep 1
 kdump -f $O/m2.ktrace 2>/dev/null | sed -n 's/.*NAMI  "\(.*\)"/\1/p' | sort -u > $O/files.txt
 (cd $R && find . -type f ! -path "./tmp/*" | sort | xargs sha256 -r) > $O/root-files.txt
@@ -82,4 +88,8 @@ grep -q "pearos/opendirectoryd" $O/ps.txt || { echo "FAIL: opendirectoryd not st
 grep -q "^check-in (100): keys=[0-9]* success=1 serverversion=5u" $O/lsdtest.log || { echo "FAIL: lsdtest check-in"; exit 1; }
 grep -q "^info page (110): keys=[0-9]* success=1 lsinfopage=shmem" $O/lsdtest.log || { echo "FAIL: lsdtest info page"; exit 1; }
 grep -q "^unknown application (505): keys=[0-9]* success=0" $O/lsdtest.log || { echo "FAIL: lsdtest 505"; exit 1; }
-echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd, tccd, lsd-stub and their clients (odtest, rbtest, tcctest, lsdtest: libxpc only) ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"
+[ $hst = 0 ] && grep -q "^ALL PASSED" $O/hidtest.log || { echo "FAIL: hidtest"; exit 1; }
+[ $wst = 0 ] && grep -q "^ALL PASSED" $O/wstest.log || { echo "FAIL: wstest"; exit 1; }
+grep -q "pearos/hid-stub" $O/ps.txt || { echo "FAIL: hid-stub not started by launchd"; exit 1; }
+grep -q "pearos/wsbridge" $O/ps.txt || { echo "FAIL: wsbridge not started by launchd"; exit 1; }
+echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd, tccd, lsd-stub, hid-stub, wsbridge and their clients (odtest, rbtest, tcctest, lsdtest: libxpc only; hidtest, wstest: Mach calls only) ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"

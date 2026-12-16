@@ -3,7 +3,7 @@ name: no-Mac M2 (daemons on our own libraries)
 # under darwinator with the dyld cache refused, in a root that holds no Apple file (darwin/no-mac/m2.sh).  The Mac jobs run the same client against Apple's distnoted and ours.
 on:
   push:
-    paths: ['darwin/no-mac/**', 'darwin/distnoted/**', 'darwin/notifyd/**', 'darwin/launchd/**', 'darwin/opendirectoryd/**', 'darwin/runningboardd/**', 'darwin/tccd/**', 'darwin/lsd-stub/**', '.github/workflows/no-mac-m2.yml']
+    paths: ['darwin/no-mac/**', 'darwin/distnoted/**', 'darwin/notifyd/**', 'darwin/launchd/**', 'darwin/opendirectoryd/**', 'darwin/runningboardd/**', 'darwin/tccd/**', 'darwin/lsd-stub/**', 'darwin/wsbridge/**', '.github/workflows/no-mac-m2.yml']
   pull_request:
     paths: ['darwin/no-mac/**', 'darwin/distnoted/**', '.github/workflows/no-mac-m2.yml']
   workflow_dispatch:
@@ -39,6 +39,7 @@ jobs:
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libdispatch, ref: feat/no-mac-m2, path: libdispatch } }
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libobjc, ref: feat/objc4, path: libobjc } }
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libcxx, ref: feat/no-mac-m2, path: libcxx } }
+      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/IOKit, ref: feat/no-mac-m2, path: IOKit } }
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/dyld, path: dyld } }
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/darwinator, path: darwinator } }
       - name: Build everything and run m2.sh on FreeBSD
@@ -72,8 +73,8 @@ jobs:
             sh libsystem/tools/small-libs.sh "$DY" $W $R libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl > small.log 2>&1 || { tail -40 small.log; exit 1; }
             sh libsystem/tools/umbrella.sh "$DY" $W $R "libcompiler_rt libdispatch libxpc libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl" || exit 1
             sh libcxx/tools/build.sh $W/llvm-libcxx $W $R > cxx.log 2>&1 || { tail -40 cxx.log; exit 1; }
-            mkdir -p $D; (cd d/darwin && sh distnoted/build.sh $D && sh opendirectoryd/build.sh $D && sh runningboardd/build.sh $D && sh tccd/build.sh $D && sh lsd-stub/build.sh $D)
-            sh d/darwin/no-mac/assemble.sh $R "$PWD/d" $D $M | tee assemble.log
+            mkdir -p $D; (cd d/darwin && sh distnoted/build.sh $D && sh opendirectoryd/build.sh $D && sh runningboardd/build.sh $D && sh tccd/build.sh $D && sh lsd-stub/build.sh $D); sh IOKit/hid-stub/build.sh $D
+            sh d/darwin/no-mac/assemble.sh $R "$PWD/d" $D $M "$PWD/IOKit" | tee assemble.log
             [ ! -s assemble.log ] || { echo "the root has imports that nothing exports"; exit 1; }
             echo "build: $(( $(date +%s) - t0 )) s"
             sudo sh d/darwin/no-mac/m2.sh $M /tmp/m2out | tee m2.log
