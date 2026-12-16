@@ -129,6 +129,11 @@ int main(int argc, char **argv)
 
 	r = ask(c, "no_such_selector:");
 	if (r && xpc_get_type(r) == &_xpc_type_error) { out(" "); out(s(xpc_dictionary_get_string(r, "XPCErrorDescription"))); }
+	else if (isdict(r)) {	/* the Mac's daemon answers an error object: a keyed archive and where in it the error is */
+		size_t n = 0;
+		out(" archive="); out(xpc_dictionary_get_data(r, "bsx_archive", &n) ? "yes" : "no");
+		out(" error-index="); out(xpc_dictionary_get_value(r, "__RBSXPCError__") && xpc_dictionary_get_string(xpc_dictionary_get_value(r, "__RBSXPCError__"), "bsx_index") ? "yes" : "no");
+	}
 	out("\n");
 	return bad;
 }

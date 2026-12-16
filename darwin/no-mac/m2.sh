@@ -63,6 +63,7 @@ grep -q "^no_such_rpc: rc 5" $O/odtest.log || { echo "FAIL: odtest unserved call
 grep -q "^handshakeWithRequest:: reply dictionary response=RBSHandshakeResponse .* identity=RBSOpaqueProcessIdentity handle-pid-is-mine=1 bundle=RBSProcessBundle" $O/rbtest.log || { echo "FAIL: rbtest handshake"; exit 1; }
 grep -q "^saveEndowment:withError:: reply dictionary return-value=bool 1" $O/rbtest.log || { echo "FAIL: rbtest saveEndowment"; exit 1; }
 grep -q "^lookupHandleForPredicate:error: reply dictionary handle=RBSProcessHandle handle-pid-is-mine=1" $O/rbtest.log || { echo "FAIL: rbtest lookupHandle"; exit 1; }
+grep -q "^no_such_selector:: reply dictionary archive=yes error-index=yes" $O/rbtest.log || { echo "FAIL: rbtest unserved selector"; exit 1; }
 grep -q "pearos/runningboardd" $O/ps.txt || { echo "FAIL: runningboardd not started by launchd"; exit 1; }
 grep -q "pearos/opendirectoryd" $O/ps.txt || { echo "FAIL: opendirectoryd not started by launchd"; exit 1; }
 echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd and their clients (odtest, rbtest: libxpc only) ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"
