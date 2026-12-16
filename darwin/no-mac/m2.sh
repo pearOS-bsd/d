@@ -43,7 +43,7 @@ t8=$(ms); echo "runningboardd look-up (status $rst): $((t8 - t7)) ms" >> $O/time
 dp=$(pgrep -P $lpid | head -1)
 [ -n "$dp" ] && procstat -v $dp 2>/dev/null | awk '$NF ~ /^\// {print $NF}' | sort -u > $O/maps.txt
 ps ax -o pid,command | grep -E "pearos/(launchd|distnoted|opendirectoryd|runningboardd)" | grep -v grep > $O/ps.txt
-cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/times.txt
+echo "-- launchd.log"; cat $O/launchd.log; cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/times.txt
 for c in $(pgrep -P $lpid); do kill $c 2>/dev/null; done; kill $lpid 2>/dev/null; sleep 1
 kdump -f $O/m2.ktrace 2>/dev/null | sed -n 's/.*NAMI  "\(.*\)"/\1/p' | sort -u > $O/files.txt
 (cd $R && find . -type f ! -path "./tmp/*" | sort | xargs sha256 -r) > $O/root-files.txt
