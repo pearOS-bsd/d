@@ -23,7 +23,7 @@ trap cleanup EXIT
 ms() { date +%s%N | sed 's/......$//'; }	# milliseconds
 : > $O/times.txt
 t0=$(ms)
-ktrace -i -f $O/m2.ktrace -t n chroot $R /usr/libexec/pearos/launchd /usr/libexec/pearos/notifyd /usr/libexec/pearos/jobs/com.apple.distnoted.xpc.daemon.plist > $O/launchd.log 2>&1 &
+ktrace -i -f $O/m2.ktrace -t n chroot $R /usr/libexec/pearos/launchd /usr/libexec/pearos/notifyd /usr/libexec/pearos/jobs/com.apple.distnoted.xpc.daemon.plist /usr/libexec/pearos/jobs/com.apple.opendirectoryd.plist /usr/libexec/pearos/jobs/com.apple.runningboardd.plist > $O/launchd.log 2>&1 &
 lpid=$!
 # launchd is up when its bootstrap port answers: lookuptest asks it for a name it does not have (answer: not found) 
 n=0; while :; do chroot $R /usr/libexec/pearos/lookuptest com.pearos.none > $O/lookup.log 2>&1; grep -q "bootstrap_look_up: kr" $O/lookup.log && break; n=$((n + 1)); [ $n -gt 50 ] && break; sleep 0.1; done
@@ -34,10 +34,16 @@ t2=$(ms); echo "dntest finished (status $st): $((t2 - t1)) ms after launchd was 
 # notifyd (started by launchd at load, as in the image) against the real Libnotify of libsystem_notify: the notify(3) calls
 t3=$(ms); chroot $R /usr/libexec/pearos/notifytest > $O/notifytest.log 2>&1; nst=$?
 t4=$(ms); echo "notifytest finished (status $nst): $((t4 - t3)) ms" >> $O/times.txt
+# opendirectoryd (started on demand by the first message to its pipe): odtest sends the requests Libinfo sends
+t5=$(ms); chroot $R /usr/libexec/pearos/odtest > $O/odtest.log 2>&1; ost=$?
+t6=$(ms); echo "odtest finished (status $ost), including the on-demand start of opendirectoryd: $((t6 - t5)) ms" >> $O/times.txt
+# runningboardd: a look-up of its service makes launchd start it
+t7=$(ms); chroot $R /usr/libexec/pearos/lookuptest com.apple.runningboard > $O/rb-lookup.log 2>&1; rst=$?; sleep 0.5
+t8=$(ms); echo "runningboardd look-up (status $rst): $((t8 - t7)) ms" >> $O/times.txt
 dp=$(pgrep -P $lpid | head -1)
 [ -n "$dp" ] && procstat -v $dp 2>/dev/null | awk '$NF ~ /^\// {print $NF}' | sort -u > $O/maps.txt
-ps ax -o pid,command | grep -E "pearos/(launchd|distnoted)" | grep -v grep > $O/ps.txt
-cat $O/dntest.log $O/notifytest.log $O/times.txt
+ps ax -o pid,command | grep -E "pearos/(launchd|distnoted|opendirectoryd|runningboardd)" | grep -v grep > $O/ps.txt
+cat $O/dntest.log $O/notifytest.log $O/odtest.log $O/rb-lookup.log $O/times.txt
 for c in $(pgrep -P $lpid); do kill $c 2>/dev/null; done; kill $lpid 2>/dev/null; sleep 1
 kdump -f $O/m2.ktrace 2>/dev/null | sed -n 's/.*NAMI  "\(.*\)"/\1/p' | sort -u > $O/files.txt
 (cd $R && find . -type f ! -path "./tmp/*" | sort | xargs sha256 -r) > $O/root-files.txt
@@ -45,4 +51,11 @@ chmod -R a+rX $O
 [ ! -e $R/System ] || { echo "FAIL: $R/System exists"; exit 1; }
 grep -q "ALL PASSED" $O/dntest.log || { echo "FAIL: dntest"; exit 1; }
 [ $nst = 0 ] || { echo "FAIL: notifytest"; exit 1; }
-echo "OK: launchd, distnoted and a client ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"
+grep -q "^getpwuid: rc 0 version=2 pw_name=root pw_uid=0 pw_gid=0 error=0" $O/odtest.log || { echo "FAIL: odtest getpwuid"; exit 1; }
+grep -q "^getpwnam: rc 0 version=2 pw_name=root pw_uid=0 pw_gid=0 error=0" $O/odtest.log || { echo "FAIL: odtest getpwnam"; exit 1; }
+grep -q "^getgrgid: rc 0 version=2 gr_name=wheel gr_gid=0 error=0" $O/odtest.log || { echo "FAIL: odtest getgrgid"; exit 1; }
+grep -q "^no_such_rpc: rc 5" $O/odtest.log || { echo "FAIL: odtest unserved call"; exit 1; }
+[ $rst = 0 ] || { echo "FAIL: look-up of com.apple.runningboard"; exit 1; }
+grep -q "pearos/runningboardd" $O/ps.txt || { echo "FAIL: runningboardd not started by launchd"; exit 1; }
+grep -q "pearos/opendirectoryd" $O/ps.txt || { echo "FAIL: opendirectoryd not started by launchd"; exit 1; }
+echo "OK: launchd, notifyd, distnoted, opendirectoryd, runningboardd and their clients ran in a root with $(wc -l < $O/root-files.txt | tr -d ' ') files, none of them Apple's"
