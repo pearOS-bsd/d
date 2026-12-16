@@ -775,6 +775,8 @@ static NSString *restrictionKey(NSString *bid, NSString *title) { return bid && 
 - (void)pushToCoreFoundation:(NSArray *)services	/* schmutzItUpForCF: the list for CFServiceController, the preferences com.apple.ServicesMenu.Services / NSServices */
 {
 	NSDictionary *d = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithLongLong:2], @"CFVersion", _known.allObjects, @"CFPrincipalLocalizations", services, @"CFVendedServices", (id)nil];
+	/* The name is Apple's pbs's own, underscore included: CoreFoundation exports CFServiceControllerSetServicesEntries, so on macOS 26.7.2 the look-up finds nothing there either (checked in the export tries of the
+	 * cache and with dlsym) and both take the CFPreferences way below; the distributed NSServicesChangedNotification that the CF function would post is therefore not posted by Apple's pbs.  Do not "fix" the name. */
 	void (*set)(id) = (void (*)(id))dlsym(RTLD_DEFAULT, "_CFServiceControllerSetServicesEntries");
 
 	if (set) { set(d); return; }
