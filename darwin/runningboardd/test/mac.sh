@@ -23,9 +23,9 @@ PL
 sudo chown root:wheel $O/$NAME.plist; sudo chmod 644 $O/$NAME.plist
 sudo launchctl bootstrap system $O/$NAME.plist
 trap 'sudo launchctl bootout system/$NAME 2>/dev/null' EXIT
-echo "== against Apple's runningboardd"; ./rbtest > apple.out 2>&1 || echo "apple status $?"
-cat apple.out
-echo "== against ours"; ./rbtest $SVC > ours.out 2>&1 || echo "ours status $?"
-cat ours.out; echo "-- ours.log"; cat ours.log 2>/dev/null | head -20
+echo "== against Apple's runningboardd"; ./rbtest > apple.out 2>&1 || echo "apple status $?"; ./rbtest com.apple.runningboard v > apple.desc 2>&1 || true
+cat apple.out; echo "-- Apple, with descriptions"; cat apple.desc
+echo "== against ours"; ./rbtest $SVC > ours.out 2>&1 || echo "ours status $?"; ./rbtest $SVC v > ours.desc 2>&1 || true
+cat ours.out; echo "-- ours, with descriptions"; cat ours.desc; echo "-- ours.log"; cat ours.log 2>/dev/null | head -20
 if diff apple.out ours.out; then echo "IDENTICAL"; else echo "DIFFERENT (see above)"; fi
 grep -q "^handshakeWithRequest:: reply dictionary response=RBSHandshakeResponse" ours.out

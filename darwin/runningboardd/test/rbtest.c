@@ -6,7 +6,7 @@
  * ({rbs_selector, rbs_argument_N}) over an xpc connection to com.apple.runningboard and prints the fields of each reply that do not depend on
  * the machine: the class names of the handshake answer and of the handle in it, whether the handle names this process, the type of the
  * answer to saveEndowment, to a "void_" selector, and what the client gets for a selector that is not served.
- *   rbtest [service]      default com.apple.runningboard; exit 0 = every reply had the expected shape
+ *   rbtest [service [v]]  v: also print the description of every reply (pointers differ, not for diffs); default com.apple.runningboard; exit 0 = every reply had the expected shape
  */
 typedef void *xpc_object_t;
 typedef unsigned long size_t;
@@ -22,7 +22,10 @@ extern xpc_object_t xpc_dictionary_get_value(xpc_object_t d, const char *k);
 extern void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char *v);
 extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long v);
 extern void xpc_dictionary_set_value(xpc_object_t d, const char *k, xpc_object_t v);
-extern int xpc_bool_get_value(xpc_object_t b);
+extern _Bool xpc_bool_get_value(xpc_object_t b);
+extern unsigned long xpc_dictionary_get_uint64(xpc_object_t d, const char *k);
+extern char *xpc_copy_description(xpc_object_t o);
+extern void free(void *);
 extern void *xpc_get_type(xpc_object_t o);
 extern void xpc_release(xpc_object_t o);
 extern int getpid(void);
@@ -30,7 +33,7 @@ extern int write(int, const void *, size_t);
 extern unsigned long strlen(const char *);
 extern char _xpc_type_dictionary, _xpc_type_error, _xpc_type_bool, _xpc_type_array;
 
-static int bad;
+static int bad, verbose;
 static void out(const char *s) { write(1, s, strlen(s)); }
 static void outn(long v)
 {
@@ -56,6 +59,7 @@ static xpc_object_t ask(xpc_object_t c, const char *sel)
 	r = xpc_connection_send_message_with_reply_sync(c, m);
 	xpc_release(m);
 	out(sel); out(": reply "); out(kind(r));
+	if (verbose && r) { char *d = xpc_copy_description(r); out("\n"); if (d) { out(d); free(d); } out("\n"); }
 	return r;
 }
 
@@ -64,6 +68,7 @@ int main(int argc, char **argv)
 	xpc_object_t c = xpc_connection_create_mach_service(argc > 1 ? argv[1] : "com.apple.runningboard", 0, 0), r, rv, h, ch, id, m, pr, pid;
 	long me = getpid();
 
+	verbose = argc > 2;
 	xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void)e; });
 	xpc_connection_resume(c);
 
@@ -76,7 +81,7 @@ int main(int argc, char **argv)
 		out(" fail-keys="); out(kind(xpc_dictionary_get_value(rv, "fail-keys")));
 		out(" handle="); out(h ? s(xpc_dictionary_get_string(h, "bsx_class")) : "(none)");
 		out(" identity="); out(id ? s(xpc_dictionary_get_string(id, "bsx_class")) : "(none)");
-		out(" handle-pid-is-mine="); outn(ch && xpc_dictionary_get_int64(ch, "_pid") == me);
+		out(" handle-pid-is-mine="); outn(ch && (long)xpc_dictionary_get_uint64(ch, "_pid") == me);
 		out(" bundle="); out(ch && xpc_dictionary_get_value(ch, "_bundle") ? s(xpc_dictionary_get_string(xpc_dictionary_get_value(ch, "_bundle"), "bsx_class")) : "(none)");
 	} else bad = 1;
 	out("\n");
@@ -96,14 +101,15 @@ int main(int argc, char **argv)
 	xpc_dictionary_set_int64(pid, "_pid", me);
 	xpc_dictionary_set_value(pr, "_identifier", pid);
 	xpc_dictionary_set_string(pr, "bsx_class", "RBSProcessIdentifierPredicate");
-	xpc_dictionary_set_value(m, "rbs_argument_0", pr);
+	{ xpc_object_t a0 = xpc_dictionary_create(0, 0, 0); xpc_dictionary_set_value(a0, "_predicate", pr); xpc_dictionary_set_string(a0, "bsx_class", "RBSProcessPredicate"); xpc_dictionary_set_value(m, "rbs_argument_0", a0); }
 	r = xpc_connection_send_message_with_reply_sync(c, m);
 	out("lookupHandleForPredicate:error: reply "); out(kind(r));
+	if (verbose && r) { char *d = xpc_copy_description(r); out("\n"); if (d) { out(d); free(d); } out("\n"); }
 	rv = isdict(r) ? xpc_dictionary_get_value(r, "return-value") : 0;
 	if (rv) {
 		ch = xpc_dictionary_get_value(rv, "_codedHandle");
 		out(" handle="); out(s(xpc_dictionary_get_string(rv, "bsx_class")));
-		out(" handle-pid-is-mine="); outn(ch && xpc_dictionary_get_int64(ch, "_pid") == me);
+		out(" handle-pid-is-mine="); outn(ch && (long)xpc_dictionary_get_uint64(ch, "_pid") == me);
 	} else out(" no handle");
 	out("\n");
 
