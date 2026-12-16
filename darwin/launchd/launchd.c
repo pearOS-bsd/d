@@ -410,6 +410,13 @@ user_uid(const char *name, int *gidp)					/* the uid (and the primary gid) of a 
 		while (i < n && pwbuf[i] != '\n') i++;
 		i++;
 	}
+	{	/* no such name, but a number: the id itself, with the group of the same number (UserName 501 of a job; the account need not be in /etc/passwd).
+		 * Without this the uid was -1, and the job's check-in of its own name was refused: the daemon got no messages. */
+		int uid = 0, k = 0;
+
+		for (; name[k] >= '0' && name[k] <= '9' && k < 9; k++) uid = uid * 10 + (name[k] - '0');
+		if (k > 0 && !name[k]) { if (gidp) *gidp = uid; return (uid); }
+	}
 	return (-1);
 }
 
