@@ -253,13 +253,13 @@ get_reply(int fd, u32 pid, u32 reply_remote)
 	n = recvmsg(fd, &mh, 0);
 	if (n < 24)
 		return (-1);
-	if (mh.controllen >= 16) {					/* SCM_RIGHTS: the layout of the control message of this kernel is FreeBSD's: 16 bytes of header, then the descriptors */
+	if (mh.controllen >= 12) {					/* SCM_RIGHTS: Darwin's layout (darwinator converts recvmsg and sendmsg since 83c80ac): 12 bytes of header (length, level, type), then the descriptors */
 		u32 *c = (u32 *)ctl;
 
 		if (c[1] == 0xffff && c[2] == 1) {
-			nfds = (int)((c[0] - 16) / 4);
+			nfds = (int)((c[0] - 12) / 4);
 			if (nfds > 8) nfds = 8;
-			for (i = 0; i < nfds; i++) fds[i] = ((int *)(ctl + 16))[i];
+			for (i = 0; i < nfds; i++) fds[i] = ((int *)(ctl + 12))[i];
 		}
 	}
 	if (reply_remote == 0) {					/* a routine without a reply: nothing is made of the answer (a port made for it would never reach a client) */
@@ -456,9 +456,9 @@ send_complex(int fd)
 		u32 *c = (u32 *)ctl;
 
 		for (k = 0; k < (int)sizeof(ctl); k++) ctl[k] = 0;
-		c[0] = 16 + 4 * nfds; c[1] = 0xffff; c[2] = 1;			/* the control message of FreeBSD: SOL_SOCKET, SCM_RIGHTS */
-		for (k = 0; k < nfds; k++) ((int *)(ctl + 16))[k] = fds[k];
-		mh.iov = &iov; mh.iovlen = 1; mh.control = ctl; mh.controllen = (16 + 4 * nfds + 7) & ~7u;
+		c[0] = 12 + 4 * nfds; c[1] = 0xffff; c[2] = 1;			/* the control message of Darwin: SOL_SOCKET, SCM_RIGHTS, the descriptors at 12 */
+		for (k = 0; k < nfds; k++) ((int *)(ctl + 12))[k] = fds[k];
+		mh.iov = &iov; mh.iovlen = 1; mh.control = ctl; mh.controllen = 12 + 4 * nfds;
 	}
 	n = sendmsg(fd, &mh, 0);
 	for (k = (rq.h.id == 32000 ? 0 : 1); k < nfds; k++) close(fds[k]);			/* the ends that went to WindowServer */
