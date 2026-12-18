@@ -30,6 +30,9 @@ extern xpc_object_t xpc_dictionary_get_value(xpc_object_t d, const char *k);
 extern xpc_object_t xpc_data_create(const void *b, unsigned long n);
 extern xpc_object_t xpc_bool_create(int v);
 extern xpc_object_t xpc_array_create(const xpc_object_t *objects, unsigned long count);
+extern unsigned long xpc_array_get_count(xpc_object_t a);
+extern xpc_object_t xpc_array_get_value(xpc_object_t a, unsigned long i);
+extern int getpid(void);
 extern int xpc_connection_get_pid(xpc_object_t c);
 extern unsigned int xpc_connection_get_euid(xpc_object_t c);
 extern void xpc_connection_get_audit_token(xpc_object_t c, void *token);
@@ -301,6 +304,26 @@ lookup_handle(xpc_object_t peer, xpc_object_t m, xpc_object_t r)
 	{ xpc_object_t h = handle_of_pid(peer, pid); if (h) xpc_dictionary_set_value(r, "return-value", h); }
 }
 
+/* an RBSAssertionDescriptor whose attributes are all RBSDomainAttribute of the domain com.apple.webkit */
+static int
+webkit_only_assertion(xpc_object_t desc)
+{
+	xpc_object_t attrs;
+	unsigned long i, n;
+
+	if (!desc || xpc_get_type(desc) != (void *)&_xpc_type_dictionary) return 0;
+	attrs = xpc_dictionary_get_value(desc, "attributes");
+	if (!attrs || (n = xpc_array_get_count(attrs)) == 0) return 0;
+	for (i = 0; i < n; i++) {
+		xpc_object_t a = xpc_array_get_value(attrs, i);
+		const char *cls = a && xpc_get_type(a) == (void *)&_xpc_type_dictionary ? xpc_dictionary_get_string(a, "bsx_class") : 0;
+		const char *dom = cls ? xpc_dictionary_get_string(a, "domain") : 0;
+
+		if (!cls || !streq(cls, "RBSDomainAttribute") || !dom || !streq(dom, "com.apple.webkit")) return 0;
+	}
+	return 1;
+}
+
 static void
 serve(xpc_object_t peer, xpc_object_t m)
 {
@@ -317,6 +340,23 @@ serve(xpc_object_t peer, xpc_object_t m)
 	if (sel && streq(sel, "executeLaunchRequest:error:")) { launch_request(peer, m, r); xpc_connection_send_message(peer, r); xpc_release(r); return; }
 	if (sel && streq(sel, "lookupHandleForPredicate:error:")) { lookup_handle(peer, m, r); xpc_connection_send_message(peer, r); xpc_release(r); return; }
 	if (sel && sel[0] == 'v' && sel[1] == 'o' && sel[2] == 'i' && sel[3] == 'd' && sel[4] == '_') { xpc_connection_send_message(peer, r); xpc_release(r); return; }
+	if (sel && streq(sel, "acquireAssertionWithDescriptor:error:") && webkit_only_assertion(xpc_dictionary_get_value(m, "rbs_argument_0"))) {
+		/* An assertion of the domain "com.apple.webkit" (WebKit's UI process holds "WebProcess Foreground Assertion", "GPUProcess Foreground Assertion", "NetworkProcess ...", "Jetsam Boost"
+		 * on its processes: the Foreground / Background / BoostedJetsam attributes) is granted to a client without the roles entitlement on the Mac (measured on the Mac VM with an unsigned
+		 * program: DYLD_INSERT_LIBRARIES tests/webkit/calayerhost/xpclog.c): the reply is {"return-value": RBSAssertionIdentifier{clientPid, serverPid, count}}, count = the number of assertions
+		 * the daemon has granted (177, 178 ... on the Mac).  Refused here the page's process was throttled again and again ("ProcessThrottler::assertionWasInvalidated"), its layer trees frozen,
+		 * and nothing of the page ever reached the UI process. */
+		static long count;
+		xpc_object_t id = xpc_dictionary_create(0, 0, 0);
+
+		xpc_dictionary_set_string(id, "bsx_class", "RBSAssertionIdentifier");
+		xpc_dictionary_set_int64(id, "clientPid", xpc_connection_get_pid(peer));
+		xpc_dictionary_set_int64(id, "serverPid", getpid());
+		xpc_dictionary_set_int64(id, "count", ++count);
+		xpc_dictionary_set_value(r, "return-value", id);
+		xpc_connection_send_message(peer, r); xpc_release(r);
+		return;
+	}
 	if (sel && streq(sel, "acquireAssertionWithDescriptor:error:")) {
 		xpc_object_t er = xpc_dictionary_create(0, 0, 0);
 
