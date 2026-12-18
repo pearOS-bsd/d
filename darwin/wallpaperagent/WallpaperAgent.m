@@ -78,6 +78,53 @@ static CGImageRef load_image(const char *path)
 	return i;
 }
 
+/* The Mac's wallpaper store (measured on the Mac VM 2026-12-18): ~/Library/Application Support/com.apple.wallpaper/Store/Index.plist.  Desktop choice of
+ * AllSpacesAndDisplays (Type linked), else of the first entry of Displays (Type individual), else of SystemDefault: Content.Choices[0] = {Provider, Configuration}.
+ * Provider com.apple.wallpaper.choice.image: Configuration is a binary plist {type: imageFile, url: {relative: "file:///..."}}.  EncodedOptionValues is a binary
+ * plist {values: {color: {color: {_0: {color: {components: [r, g, b, a]}}}}, placement: {picker: {_0: {id: "Crop"}}}}}: the fill colour and the placement
+ * (Crop = fill the screen; the ids of Fit / Stretch / Center / Tile were not seen on the Mac: only Crop is mapped, the others fall back to aspect fit).
+ * Dynamic, aerial and colour providers (com.apple.NeptuneOneExtension ...) are not read: the plain colour of the options, else WP_COLOR / the default. */
+/* only dynamic message sends: the minimal header has no NSURL / NSPropertyListSerialization / subscripting */
+static BOOL is_a(id o, const char *cls) { return o && MSG(BOOL, Class)(o, sel_registerName("isKindOfClass:"), objc_getClass(cls)); }
+static id dget(id d, NSString *k) { return is_a(d, "NSDictionary") ? MSG(id, id)(d, sel_registerName("objectForKey:"), k) : nil; }
+static id aget(id a, unsigned long i) { return is_a(a, "NSArray") && MSG(unsigned long)(a, sel_registerName("count")) > i ? MSG(id, unsigned long)(a, sel_registerName("objectAtIndex:"), i) : nil; }
+static id store_desktop(void)
+{
+	id home = MSG(id, const char *)((id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), getenv("HOME") ? getenv("HOME") : "/root");
+	id file = MSG(id, id)(home, sel_registerName("stringByAppendingString:"), @"/Library/Application Support/com.apple.wallpaper/Store/Index.plist");
+	id idx = MSG(id, id)((id)objc_getClass("NSDictionary"), sel_registerName("dictionaryWithContentsOfFile:"), file), d = nil, all, disp, sd;
+	if (!is_a(idx, "NSDictionary")) return nil;
+	all = dget(idx, @"AllSpacesAndDisplays");
+	if ([dget(all, @"Type") isEqual: @"linked"]) d = dget(all, @"Desktop");
+	if (!d) { disp = dget(idx, @"Displays"); if (is_a(disp, "NSDictionary")) d = dget(aget(MSG(id)(disp, sel_registerName("allValues")), 0), @"Desktop"); }
+	if (!d) { sd = dget(idx, @"SystemDefault"); d = dget(sd, @"Desktop"); }
+	return is_a(d, "NSDictionary") ? d : nil;
+}
+static id bplist(id data)
+{
+	id o;
+	if (!is_a(data, "NSData") || !MSG(unsigned long)(data, sel_registerName("length"))) return nil;
+	o = MSG(id, id, unsigned long, void *, void *)((id)objc_getClass("NSPropertyListSerialization"), sel_registerName("propertyListWithData:options:format:error:"), data, 0, NULL, NULL);
+	return is_a(o, "NSDictionary") ? o : nil;
+}
+/* fills *path (malloc'd) with the image file of the store's desktop choice, rgb with its fill colour; returns the placement id (or nil) */
+static id store_choice(char **path, double rgb[3])
+{
+	id d = store_desktop(), content = dget(d, @"Content"), c0 = aget(dget(content, @"Choices"), 0), cfg, u, rel, url, vals, comp, pl;
+	*path = NULL;
+	if (!is_a(c0, "NSDictionary")) return nil;
+	if ([dget(c0, @"Provider") isEqual: @"com.apple.wallpaper.choice.image"]) {
+		cfg = bplist(dget(c0, @"Configuration")); u = dget(cfg, @"url"); rel = dget(u, @"relative");
+		url = is_a(rel, "NSString") ? MSG(id, id)((id)objc_getClass("NSURL"), sel_registerName("URLWithString:"), rel) : nil;
+		if ([dget(cfg, @"type") isEqual: @"imageFile"] && url && MSG(BOOL)(url, sel_registerName("isFileURL"))) *path = strdup(MSG(const char *)(MSG(id)(url, sel_registerName("path")), sel_registerName("UTF8String")));
+	}
+	vals = dget(bplist(dget(content, @"EncodedOptionValues")), @"values");
+	comp = dget(dget(dget(dget(dget(vals, @"color"), @"color"), @"_0"), @"color"), @"components");
+	if (is_a(comp, "NSArray") && MSG(unsigned long)(comp, sel_registerName("count")) >= 3) for (unsigned long i = 0; i < 3; i++) rgb[i] = MSG(double)(aget(comp, i), sel_registerName("doubleValue"));
+	pl = dget(vals, @"placement");
+	return dget(dget(dget(pl, @"picker"), @"_0"), @"id");
+}
+
 /* a CoreAnimation remote context whose root layer is the picture; its id goes to the client */
 static id make_context(unsigned *cid)
 {
@@ -93,10 +140,16 @@ static id make_context(unsigned *cid)
 	if (!ctx) return nil;
 	layer = MSG(id)((id)CALayer, sel_registerName("layer"));
 	MSG(void, CGRect)(layer, sel_registerName("setFrame:"), display_bounds());
-	if (!tried) { tried = 1; image = load_image(getenv("WP_IMAGE")); }
+	static id placement;
+	if (!tried) {
+		tried = 1;
+		if (getenv("WP_IMAGE")) image = load_image(getenv("WP_IMAGE"));
+		else { double rgb[3] = { r, g, b }; char *p = NULL; placement = store_choice(&p, rgb); r = rgb[0]; g = rgb[1]; b = rgb[2]; if (p) { image = load_image(p); L("wallpaper store: %s (%s)", p, image ? "loaded" : "NOT loaded"); free(p); } }
+	}
 	if (image) {
 		MSG(void, id)(layer, sel_registerName("setContents:"), (__bridge id)image);
-		MSG(void, id)(layer, sel_registerName("setContentsGravity:"), @"resizeAspectFill");
+		MSG(void, id)(layer, sel_registerName("setContentsGravity:"), (!placement || [placement isEqual: @"Crop"]) ? @"resizeAspectFill" : @"resizeAspect");
+		if (srgb) MSG(void, CGColorRef)(layer, sel_registerName("setBackgroundColor:"), srgb(r, g, b, 1));   /* the fill colour shows around a fitted picture */
 	} else if (srgb) {
 		if (getenv("WP_COLOR")) sscanf(getenv("WP_COLOR"), "%lf,%lf,%lf", &r, &g, &b);
 		MSG(void, CGColorRef)(layer, sel_registerName("setBackgroundColor:"), srgb(r, g, b, 1));
@@ -164,6 +217,11 @@ int main(int argc, char **argv)
 		NSMutableDictionary *clients = [NSMutableDictionary new];
 		xpc_object_t listener;
 
+		if (argc > 1 && !strcmp(argv[1], "--print-store")) {   /* what the Mac's wallpaper store says: image file, fill colour, placement id */
+			double rgb[3] = { 0.13, 0.23, 0.40 }; char *p = NULL; id pl = store_choice(&p, rgb);
+			printf("image=%s color=%g,%g,%g placement=%s\n", p ? p : "(none)", rgb[0], rgb[1], rgb[2], pl ? MSG(const char *)(pl, sel_registerName("UTF8String")) : "(none)");
+			return 0;
+		}
 		logging = getenv("WP_LOG") != 0;
 		dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
 		dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO", RTLD_NOW);
