@@ -6,8 +6,8 @@
  *    the reconnection of scenes: -[RBSProcessHandle hasConsistentLaunchdJob]), RBSOpaqueProcessIdentity {"anon<name>(uid)"} for any other one.  The
  *    audit token is the caller's, as a keyed archive of BSAuditToken.  The job of a pid comes from launchd's pid files (/var/run/pearos-jobs/<label>.pid).
  *  - lookupHandleForPredicate:error: the handle of a pid (lookup_handle); executeLaunchRequest:error: for an existing process, and for a new application, which it starts (launch_request).
- *  - void_*: an empty reply; acquireAssertionWithDescriptor:error: the Mac's refusal for a client without the roles entitlement; anything else: the
- *    connection ends (the client is told that no answer comes).
+ *  - void_*: an empty reply; acquireAssertionWithDescriptor:error: the RBSAssertionIdentifier for an assertion of the domain com.apple.webkit (WebKit's own, granted
+ *    on the Mac to any client), else the Mac's refusal for a client without the roles entitlement; anything else: the connection ends (the client is told that no answer comes).
  * Our own code (BSD-2-Clause).  Freestanding: libSystem of the Mac at run time. */
 typedef void *xpc_object_t;
 typedef void *dq;
