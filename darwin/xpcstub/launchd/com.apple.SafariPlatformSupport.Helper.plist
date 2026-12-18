@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- com.apple.SafariPlatformSupport.Helper (github.com/pearOS-bsd/d, darwin/xpcstub): a launch agent of the Mac that SafariPlatformSupport.framework (linked by Safari and by
+     Pafari) looks up.  Without the name the library's look-up fails at once and is repeated in a tight loop (106 485 look-ups in 15 minutes: launchd busy, Pafari's events
+     taking minutes).  The stub takes the connection and answers any message with an empty reply; the clients were not seen to send anything (xpcstub -v).  @USER@ = the
+     console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.SafariPlatformSupport.Helper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/xpcstub</string>
+		<string>com.apple.SafariPlatformSupport.Helper</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.SafariPlatformSupport.Helper</key>
+		<true/>
+	</dict>
+	<key>UserName</key>
+	<string>@USER@</string>
+</dict>
+</plist>
