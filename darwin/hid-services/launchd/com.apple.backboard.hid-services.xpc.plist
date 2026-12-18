@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- hid-services (github.com/pearOS-bsd/d, darwin/hid-services): the Mach service of BackBoard's HID services, which the window server serves on a Mac (the remote view
+     events of ViewBridge: AppKit's open and save panel and every view service connect to it).  Our program runs SkyLight's own CPXRemoteViewEventServer.  @USER@ = the
+     console user.  The service name is also the look-up of BKSEndpointProviderService's fallback; that name is served by the stub of darwin/xpcstub. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.backboard.hid-services.xpc</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/hid-services</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.backboard.hid-services.xpc</key>
+		<true/>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/hid-services.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/hid-services.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+		<key>HID_LOG</key>
+		<string>1</string>
+	</dict>
+</dict>
+</plist>
