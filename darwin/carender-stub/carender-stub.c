@@ -385,7 +385,7 @@ static u32 fences[NFENCE], nfence;		/* nfence counts every fence ever made; the 
 int
 main(void)
 {
-	static u32 buf[4096];
+	static u32 buf[32768];		/* 128 kB: a commit may carry thousands of port descriptors (12 bytes each; darwinator takes up to 8192): a message bigger than the buffer stays queued for ever (MACH_RCV_LARGE) and its commit is never drawn */
 	u32 port = 0, set = 0, p1 = 0, p2 = 0, i, n;
 	int kr = bootstrap_check_in(bootstrap_port, "com.apple.CARenderServer", &port);
 
