@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- openAndSavePanelService (github.com/pearOS-bsd/d, darwin/appkit-xpc): the view service behind NSOpenPanel / NSSavePanel (AppKit.framework/Versions/C/XPCServices,
+     an XPC bundle with XPCService { JoinExistingSession, RunLoopType _NSApplicationMain, ServiceType Application }, LSBackgroundOnly).  On the Mac the application's
+     NSRemoteOpenPanel finds it by its bundle identifier (xpc_connection_create, look-up type 5); the launchd of d has no bundle registry, so this job gives the bundle
+     identifier as the name with the program of the bundle, as com.apple.quicklook.QuickLookUIService does.  The program is Apple's own, from the Mac's files (macdeps).
+     @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.appkit.xpc.openAndSavePanelService</string>
+	<key>Program</key>
+	<string>/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.appkit.xpc.openAndSavePanelService</key>
+		<true/>
+	</dict>
+	<key>XPCService</key>
+	<dict>
+		<key>JoinExistingSession</key>
+		<true/>
+		<key>RunLoopType</key>
+		<string>_NSApplicationMain</string>
+		<key>ServiceType</key>
+		<string>Application</string>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/openAndSavePanelService.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/openAndSavePanelService.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>
