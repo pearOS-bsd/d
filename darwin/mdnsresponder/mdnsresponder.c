@@ -9,22 +9,23 @@
  * client in the dyld cache of 26.7.2 and against the real daemon on the Mac VM).  Protocol notes: docs/development/MDNSRESPONDER.md.
  *
  * Messages (xpc dictionaries on a Mach service connection, not an xpc pipe):
- *   client -> server   {command "getaddrinfo", id uint64, params {hostname, flags, interface_index, protocols, service_scheme, ...}}
- *                      answered at once by {error int64 0} (or an error: BadParam, ...), and later by unsolicited messages
+ *   client -> server   {command "getaddrinfo", id uint64, params {hostname, flags, interface_index, protocols (all three required, else
+ *                      BadParam as the real daemon), service_scheme, ...}}  answered at once by {error int64 0}, and later by
  *   server -> client   {id, error 0, results [ {error, flags, interface_index, rname, rtype, rclass, rprotocol, rdata,
- *                      cname_update [names], negative_reason} ... ]}     (no results at all when the request failed: {id, error})
+ *                      cname_update [names], negative_reason} ... ]}    (a failed request: {id, error})
  *   client -> server   {command "stop", id}    answered by {error 0}, or BadReference when the id is unknown
  *   server -> client   {command "keepalive"}   (Apple sends it on idle sessions; the client answers; we never send it)
- * Every address is a result with kDNSServiceFlagsAdd; a family without an address is a result with error NoSuchRecord, an empty rdata
- * and a negative_reason, so the client knows that the answer for that family is complete (mDNSResponder does the same).
+ * Every address is a result with kDNSServiceFlagsAdd and rname = the name after the CNAMEs, with its trailing dot; a record type
+ * without an answer is a result with error NoSuchRecord, an empty rdata and a negative_reason (the real daemon sends these when the
+ * client asks for intermediate results; we always send them, which every client takes).
  *
- * The names are resolved by getaddrinfo(3) of the system library, which on pearOS reaches the system's name service (the Mac's
- * libinfo: /etc/hosts, then the mDNSResponder of the FreeBSD package through /var/run/mDNSResponder, or the resolver of the host).
- * It runs on a global queue, never on the serial queue of the service.
+ * The names: localhost and *.localhost, literal addresses, /etc/hosts, then unicast DNS (resolve.h).  No Apple file, no libinfo, no
+ * second daemon.  A request runs on a global queue, never on the serial queue of the service.
  *
  * mdnsresponder                      serve com.apple.dnssd.service (the job of launchd/com.apple.mDNSResponder.plist)
  * mdnsresponder -v                   log every request on stderr
  * mdnsresponder name=NAME            other service name (tests on a Mac, next to the real daemon)
+ * mdnsresponder hosts=PATH resolv=PATH    other hosts / resolv.conf files (tests)
  */
 typedef void *xpc_object_t;
 typedef void *dq;
@@ -34,7 +35,6 @@ extern void xpc_connection_set_event_handler(xpc_object_t c, void (^h)(xpc_objec
 extern xpc_object_t xpc_connection_create_mach_service(const char *name, dq q, unsigned long flags);
 extern void xpc_connection_set_target_queue(xpc_object_t c, dq q);
 extern void xpc_connection_resume(xpc_object_t c);
-extern void xpc_connection_cancel(xpc_object_t c);
 extern void xpc_connection_send_message(xpc_object_t c, xpc_object_t m);
 extern int xpc_connection_get_pid(xpc_object_t c);
 extern xpc_object_t xpc_dictionary_create(const char *const *k, const xpc_object_t *v, size_t n);
@@ -42,7 +42,6 @@ extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t m);
 extern xpc_object_t xpc_dictionary_get_value(xpc_object_t d, const char *k);
 extern const char *xpc_dictionary_get_string(xpc_object_t d, const char *k);
 extern unsigned long xpc_dictionary_get_uint64(xpc_object_t d, const char *k);
-extern int xpc_dictionary_get_bool(xpc_object_t d, const char *k);
 extern void xpc_dictionary_set_value(xpc_object_t d, const char *k, xpc_object_t v);
 extern void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char *v);
 extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long v);
@@ -63,23 +62,9 @@ extern long write(int fd, const void *buf, size_t n);
 extern void *malloc(size_t n);
 extern void free(void *p);
 
-/* Darwin's <netdb.h> / <sys/socket.h>, by hand (no SDK here) */
-struct addrinfo {
-	int ai_flags, ai_family, ai_socktype, ai_protocol;
-	unsigned int ai_addrlen;
-	char *ai_canonname;
-	unsigned char *ai_addr;			/* struct sockaddr: len, family, then sin_port / sin_addr at 4, sin6_addr at 8 */
-	struct addrinfo *ai_next;
-};
-extern int getaddrinfo(const char *host, const char *serv, const struct addrinfo *hints, struct addrinfo **res);
-extern void freeaddrinfo(struct addrinfo *ai);
-#define AI_CANONNAME 0x2
-#define AF_INET_ 2
-#define AF_INET6_ 30
-#define SOCK_STREAM_ 1
-
 /* dns_sd.h */
 #define kDNSServiceErr_NoError 0
+#define kDNSServiceErr_NoMemory (-65539)
 #define kDNSServiceErr_BadParam (-65540)
 #define kDNSServiceErr_BadReference (-65541)
 #define kDNSServiceErr_NoSuchRecord (-65554)
@@ -91,12 +76,11 @@ extern void freeaddrinfo(struct addrinfo *ai);
 #define kDNSType_SVCB 64
 #define kDNSType_HTTPS 65
 #define kDNSServiceClass_IN 1
-/* dnssd_negative_reason_t of dnssd_private.h (the order of the cases of dnssd_xpc_result_get_negative_reason) */
+/* dnssd_negative_reason_t of dnssd_private.h: the order of the cases of dnssd_xpc_result_get_negative_reason; 3 is what the real daemon
+ * gives an HTTPS query of localhost (seen on the Mac VM), the others follow the order and the client accepts 0 to 5 */
 #define NEG_NO_DATA 1
 #define NEG_NXDOMAIN 2
 #define NEG_SERVER_ERROR 5
-/* dnssd_getaddrinfo_result_protocol_t: where the answer came from; 0 = not known, as a result from a local source */
-#define RPROTO_NONE 0
 
 static size_t slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 static void out(const char *s) { write(2, s, slen(s)); }
@@ -129,7 +113,9 @@ ieq(const char *a, const char *b)		/* equal, ignoring case and one trailing dot 
 }
 
 static int verbose;
-static dq q;					/* the serial queue of the service: every list below is touched only there */
+static dq q;					/* the serial queue of the service: the list below is touched only there */
+
+#include "resolve.h"
 
 /* ---- the running getaddrinfo requests of every client ---- */
 
@@ -164,80 +150,67 @@ req_free(struct req *r)
 /* ---- the answer ---- */
 
 static xpc_object_t
-result_dict(long err, const char *rname, int rtype, const void *rdata, size_t rlen, long neg)
+result_dict(long err, const char *rname, int rtype, const void *rdata, size_t rlen, long neg, unsigned int ifindex, int proto)
 {
 	xpc_object_t d = xpc_dictionary_create(0, 0, 0);
 
 	xpc_dictionary_set_int64(d, "error", err);
 	xpc_dictionary_set_uint64(d, "flags", kDNSServiceFlagsAdd);
-	xpc_dictionary_set_uint64(d, "interface_index", 0);
+	xpc_dictionary_set_uint64(d, "interface_index", ifindex);
 	xpc_dictionary_set_string(d, "rname", rname);
 	xpc_dictionary_set_uint64(d, "rtype", (unsigned long)rtype);
 	xpc_dictionary_set_uint64(d, "rclass", kDNSServiceClass_IN);
-	xpc_dictionary_set_uint64(d, "rprotocol", RPROTO_NONE);
+	xpc_dictionary_set_uint64(d, "rprotocol", (unsigned long)proto);
 	xpc_dictionary_set_data(d, "rdata", rdata ? rdata : "", rlen);
 	if (neg) xpc_dictionary_set_int64(d, "negative_reason", neg);
 	return (d);
 }
 
-/* the results of one family: its addresses, or one negative result; the canonical name (when it differs from the asked name) is the
- * record name and the one entry of cname_update, so the client's list of CNAMEs ends at the real name as Apple's */
-static int
-family_results(xpc_object_t arr, const char *host, int family, int *rcp)
+/* the results array: the addresses (or the HTTPS records) of every query, or one negative result for a query without answer; the
+ * CNAMEs of a chain go in cname_update of the first result of the query, as Apple's server does when the chain changed */
+static xpc_object_t
+build_results(struct qres *res, int nres)
 {
-	struct addrinfo hints, *res = 0, *a;
-	const char *canon = host;
-	int rtype = family == AF_INET_ ? kDNSServiceType_A : kDNSServiceType_AAAA, n = 0, rc;
-	xpc_object_t first = 0;
+	xpc_object_t arr = xpc_array_create(0, 0);
+	int i, k, c;
 
-	hints.ai_flags = AI_CANONNAME; hints.ai_family = family; hints.ai_socktype = SOCK_STREAM_; hints.ai_protocol = 0;
-	hints.ai_addrlen = 0; hints.ai_canonname = 0; hints.ai_addr = 0; hints.ai_next = 0;
-	rc = getaddrinfo(host, 0, &hints, &res);
-	*rcp = rc;
-	if (rc == 0 && res) {
-		if (res->ai_canonname && res->ai_canonname[0]) canon = res->ai_canonname;
-		for (a = res; a; a = a->ai_next) {
-			xpc_object_t d;
+	for (i = 0; i < nres; i++) {
+		struct qres *r = &res[i];
 
-			if (a->ai_family != family || a->ai_addr == 0) continue;
-			d = result_dict(0, canon, rtype, a->ai_addr + (family == AF_INET_ ? 4 : 8), family == AF_INET_ ? 4 : 16, 0);
-			if (!first) first = d;
+		if (r->n == 0) {
+			xpc_object_t d = result_dict(kDNSServiceErr_NoSuchRecord, r->final, r->type, 0, 0, r->neg, r->ifindex, r->proto);
+
 			xpc_array_append_value(arr, d);
-			if (d != first) xpc_release(d);
-			n++;
+			xpc_release(d);
+			continue;
 		}
-		if (first && !ieq(canon, host)) {
-			xpc_object_t cn = xpc_array_create(0, 0), s = xpc_string_create(canon);
+		for (k = 0; k < r->n; k++) {
+			xpc_object_t d = result_dict(kDNSServiceErr_NoError, r->final, r->type, r->d[k], (size_t)r->len[k], 0, r->ifindex, r->proto);
 
-			xpc_array_append_value(cn, s);
-			xpc_release(s);
-			xpc_dictionary_set_value(first, "cname_update", cn);
-			xpc_release(cn);
+			if (k == 0 && r->ncn > 0) {
+				xpc_object_t cn = xpc_array_create(0, 0);
+
+				for (c = 0; c < r->ncn; c++) {
+					xpc_object_t s = xpc_string_create(r->cn[c]);
+
+					xpc_array_append_value(cn, s);
+					xpc_release(s);
+				}
+				xpc_dictionary_set_value(d, "cname_update", cn);
+				xpc_release(cn);
+			}
+			xpc_array_append_value(arr, d);
+			xpc_release(d);
 		}
-		if (first) xpc_release(first);
 	}
-	if (res) freeaddrinfo(res);
-	return (n);
-}
-
-/* the negative result of a family without an address: "no data" when the name has an address of the other family, NXDOMAIN when it
- * has none and the system library says "no such name" (EAI_NONAME 8, EAI_NODATA 7), a server error for any other failure (EAI_AGAIN ...) */
-static void
-negative_result(xpc_object_t arr, const char *name, int rtype, int rc, int other_found)
-{
-	long neg = other_found ? NEG_NO_DATA : (rc == 8 || rc == 7 ? NEG_NXDOMAIN : NEG_SERVER_ERROR);
-	xpc_object_t d = result_dict(kDNSServiceErr_NoSuchRecord, name, rtype, 0, 0, neg);
-
-	xpc_array_append_value(arr, d);
-	xpc_release(d);
+	return (arr);
 }
 
 struct job {
 	struct req *r;
 	char *host;
+	char *scheme;				/* service_scheme, or 0 */
 	unsigned long protocols;
-	char *scheme_name;			/* the name of the SVCB / HTTPS query, or 0 */
-	int scheme_type;
 };
 
 static char *
@@ -253,24 +226,19 @@ sdup(const char *s)
 static void
 job_work(struct job *j)
 {
-	xpc_object_t arr = xpc_array_create(0, 0);
-	int want4 = (j->protocols & kDNSServiceProtocol_IPv4) || !(j->protocols & kDNSServiceProtocol_IPv6);
-	int want6 = (j->protocols & kDNSServiceProtocol_IPv6) || !(j->protocols & kDNSServiceProtocol_IPv4);
-	int n4 = 0, n6 = 0, rc4 = 0, rc6 = 0, any;
-	long neg;
+	struct qres *res = malloc(sizeof(struct qres) * 3);
+	xpc_object_t arr;
+	int nres = res ? resolve(j->host, j->protocols, j->scheme, res) : 0;
 
-	if (want4) n4 = family_results(arr, j->host, AF_INET_, &rc4);
-	if (want6) n6 = family_results(arr, j->host, AF_INET6_, &rc6);
-	any = n4 + n6 > 0;
-	if (want4 && n4 == 0) negative_result(arr, j->host, kDNSServiceType_A, rc4, any);
-	if (want6 && n6 == 0) negative_result(arr, j->host, kDNSServiceType_AAAA, rc6, any);
-	neg = any ? NEG_NO_DATA : (rc4 == 8 || rc4 == 7 || rc6 == 8 || rc6 == 7 ? NEG_NXDOMAIN : NEG_SERVER_ERROR);
-	if (j->scheme_name) {		/* the HTTPS / SVCB record: there is none (a resolver of /etc/hosts and the system library gives none) */
-		xpc_object_t d = result_dict(kDNSServiceErr_NoSuchRecord, j->scheme_name, j->scheme_type, 0, 0, neg);
+	arr = build_results(res, nres);
+	if (verbose) {
+		int i;
 
-		xpc_array_append_value(arr, d);
-		xpc_release(d);
+		out("mdnsresponder: resolved "); out(j->host);
+		for (i = 0; i < nres; i++) { out(" type "); outn(res[i].type); out(": "); outn(res[i].n); if (res[i].n == 0) { out(" (negative "); outn(res[i].neg); out(")"); } }
+		out("\n");
 	}
+	free(res);
 	dispatch_async(q, ^{
 		struct req *r = j->r;
 
@@ -282,12 +250,12 @@ job_work(struct job *j)
 			xpc_dictionary_set_value(m, "results", arr);
 			xpc_connection_send_message(r->peer, m);
 			xpc_release(m);
-			if (verbose) { out("mdnsresponder: answered id "); outn((long)r->id); out(" for "); out(j->host); out(neg == NEG_NXDOMAIN ? " (no such name)\n" : "\n"); }
+			if (verbose) { out("mdnsresponder: answered id "); outn((long)r->id); out("\n"); }
 		}
 		xpc_release(arr);
 		r->busy = 0;
 		if (r->cancelled) free(r);	/* req_free left the struct to the worker */
-		free(j->host); free(j->scheme_name); free(j);
+		free(j->host); free(j->scheme); free(j);
 	});
 }
 
@@ -304,28 +272,18 @@ handle_getaddrinfo(xpc_object_t peer, xpc_object_t m)
 
 	if (xpc_dictionary_get_value(m, "id") == 0 || params == 0 || xpc_get_type(params) != (void *)&_xpc_type_dictionary) return (kDNSServiceErr_BadParam);
 	host = xpc_dictionary_get_string(params, "hostname");
-	if (host == 0 || host[0] == 0) return (kDNSServiceErr_BadParam);
+	if (host == 0 || host[0] == 0 || slen(host) > 253) return (kDNSServiceErr_BadParam);
+	/* the real daemon refuses a request without these three (dnssd_xpc_parameters_get_flags / interface_index / protocols: "valid") */
+	if (xpc_dictionary_get_value(params, "flags") == 0 || xpc_dictionary_get_value(params, "interface_index") == 0 ||
+	    xpc_dictionary_get_value(params, "protocols") == 0) return (kDNSServiceErr_BadParam);
 	if (req_find(peer, id)) return (kDNSServiceErr_BadParam);
+	scheme = xpc_dictionary_get_string(params, "service_scheme");
+	if (scheme && slen(scheme) > 90) return (kDNSServiceErr_BadParam);
 	r = malloc(sizeof(*r)); j = malloc(sizeof(*j));
-	if (!r || !j) { free(r); free(j); return (-65539); }	/* NoMemory */
+	if (!r || !j) { free(r); free(j); return (kDNSServiceErr_NoMemory); }
 	r->next = reqs; reqs = r; xpc_retain(peer); r->peer = peer; r->id = id; r->cancelled = 0; r->busy = 1;
-	j->r = r; j->host = sdup(host); j->protocols = xpc_dictionary_get_uint64(params, "protocols"); j->scheme_name = 0; j->scheme_type = 0;
-	if ((scheme = xpc_dictionary_get_string(params, "service_scheme")) != 0) {
-		/* "_443._https" asks for the HTTPS record of the host itself, any other scheme for an SVCB record of "<scheme>.<host>" */
-		if (ieq(scheme, "_443._https")) { j->scheme_name = sdup(host); j->scheme_type = kDNSType_HTTPS; }
-		else {
-			size_t a = slen(scheme), b = slen(host), i;
-
-			j->scheme_name = malloc(a + b + 2);
-			if (j->scheme_name) {
-				for (i = 0; i < a; i++) j->scheme_name[i] = scheme[i];
-				j->scheme_name[a] = '.';
-				for (i = 0; i <= b; i++) j->scheme_name[a + 1 + i] = host[i];
-			}
-			j->scheme_type = kDNSType_SVCB;
-		}
-	}
-	if (verbose) { out("mdnsresponder: pid "); outn(xpc_connection_get_pid(peer)); out(" getaddrinfo id "); outn((long)id); out(" "); out(host); out(" protocols "); outn((long)j->protocols); out("\n"); }
+	j->r = r; j->host = sdup(host); j->scheme = scheme ? sdup(scheme) : 0; j->protocols = xpc_dictionary_get_uint64(params, "protocols");
+	if (verbose) { out("mdnsresponder: pid "); outn(xpc_connection_get_pid(peer)); out(" getaddrinfo id "); outn((long)id); out(" "); out(host); out(" protocols "); outn((long)j->protocols); if (scheme) { out(" scheme "); out(scheme); } out("\n"); }
 	dispatch_async(dispatch_get_global_queue(0, 0), ^{ job_work(j); });
 	return (kDNSServiceErr_NoError);
 }
@@ -367,6 +325,8 @@ main(int argc, char **argv)
 	for (i = 1; i < argc; i++) {
 		if (streq(argv[i], "-v")) verbose = 1;
 		else if (prefix(argv[i], "name=")) name = argv[i] + 5;
+		else if (prefix(argv[i], "hosts=")) hosts_path = argv[i] + 6;
+		else if (prefix(argv[i], "resolv=")) resolv_path = argv[i] + 7;
 	}
 	q = dispatch_queue_create("com.apple.mDNSResponder.dnssd", 0);
 	svc = xpc_connection_create_mach_service(name, q, 1 /* XPC_CONNECTION_MACH_SERVICE_LISTENER */);

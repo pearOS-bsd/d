@@ -5,5 +5,5 @@ install-name:    '/usr/lib/libSystem.B.dylib'
 current-version: 1351
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ dyld_stub_binder, _atol, _dlopen, _dlsym, _dispatch_queue_create, _exit, _fflush, _printf, _sleep, _strcmp, __NSConcreteStackBlock, __NSConcreteGlobalBlock, __Block_object_assign, __Block_object_dispose ]
+    symbols:         [ dyld_stub_binder, _atol, _getaddrinfo, _dlopen, _dlsym, _dispatch_queue_create, _exit, _fflush, _printf, _sleep, _strcmp, __NSConcreteStackBlock, __NSConcreteGlobalBlock, __Block_object_assign, __Block_object_dispose ]
 ...

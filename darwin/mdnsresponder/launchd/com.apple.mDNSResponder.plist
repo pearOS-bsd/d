@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- mdnsresponder (github.com/pearOS-bsd/d, darwin/mdnsresponder): the job of the Mac's /System/Library/LaunchDaemons/com.apple.mDNSResponder.plist
+     (label com.apple.mDNSResponder.reloaded) with our program and the one Mach service it serves, com.apple.dnssd.service (the
+     getaddrinfo of libdns_services, used by Network.framework, CFNetwork and WebKit).  The Mac's job also has com.apple.mDNSResponder.control
+     and .log_utility (dns-sd tools; not served) and the socket /var/run/mDNSResponder (the system's mDNSResponder package listens there, for
+     libsystem_dnssd and libinfo).  Started at the first look-up.  The launchd of d reads it from /usr/libexec/pearos/jobs. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.mDNSResponder.reloaded</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/mdnsresponder</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.dnssd.service</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

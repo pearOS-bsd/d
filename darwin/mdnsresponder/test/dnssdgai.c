@@ -26,6 +26,7 @@ extern int strcmp(const char *a, const char *b);
 typedef void *obj;
 static obj (*f_create)(void);
 static void (*f_queue)(obj, void *), (*f_host)(obj, const char *), (*f_proto)(obj, unsigned int), (*f_scheme)(obj, const char *);
+static void (*f_flags)(obj, unsigned int), (*f_ifidx)(obj, unsigned int);
 static void (*f_rh)(obj, void (^)(obj *, size_t)), (*f_eh)(obj, void (^)(int, int)), (*f_act)(obj), (*f_inv)(obj);
 static int (*f_type)(obj), (*f_neg)(obj), (*f_rproto)(obj);
 static const char *(*f_hostname)(obj), *(*f_actual)(obj);
@@ -81,6 +82,7 @@ main(int argc, char **argv)
 	if (argc < 2) { printf("usage: dnssdgai HOSTNAME [PROTOCOLS [SERVICE_SCHEME [SECONDS]]]\n"); return (1); }
 	if (!h) { printf("no libdns_services\n"); return (1); }
 	f_create = sym(h, "dnssd_getaddrinfo_create"); f_queue = sym(h, "dnssd_getaddrinfo_set_queue"); f_host = sym(h, "dnssd_getaddrinfo_set_hostname");
+	f_flags = sym(h, "dnssd_getaddrinfo_set_flags"); f_ifidx = sym(h, "dnssd_getaddrinfo_set_interface_index");
 	f_proto = sym(h, "dnssd_getaddrinfo_set_protocols"); f_scheme = sym(h, "dnssd_getaddrinfo_set_service_scheme");
 	f_rh = sym(h, "dnssd_getaddrinfo_set_result_handler"); f_eh = sym(h, "dnssd_getaddrinfo_set_event_handler");
 	f_act = sym(h, "dnssd_getaddrinfo_activate"); f_inv = sym(h, "dnssd_getaddrinfo_invalidate");
@@ -93,7 +95,10 @@ main(int argc, char **argv)
 	g = f_create();
 	f_queue(g, q);
 	f_host(g, argv[1]);
-	if (argc > 2) f_proto(g, (unsigned int)atol(argv[2]));
+	/* the daemon refuses (BadParam) a request without flags, interface_index and protocols: a caller sets them, as WebKit does */
+	f_flags(g, 0);
+	f_ifidx(g, 0);
+	f_proto(g, argc > 2 ? (unsigned int)atol(argv[2]) : 0);
 	if (argc > 3 && strcmp(argv[3], "-") != 0) f_scheme(g, argv[3]);
 	f_rh(g, ^(obj *res, size_t n) {
 		size_t i;
