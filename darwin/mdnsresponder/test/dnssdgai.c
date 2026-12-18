@@ -36,6 +36,12 @@ static obj (*f_cnames)(obj);
 static size_t (*f_ccount)(obj);
 static const char *(*f_cname)(obj, size_t);
 
+static unsigned int (*f_sprio)(obj), (*f_sport)(obj);
+static const char *(*f_sname)(obj);
+static int (*f_svalid)(obj);
+static const void *(*f_ech)(obj, size_t *);
+static void (*f_alpn)(obj, _Bool (^)(const char *)), (*f_hints)(obj, _Bool (^)(const unsigned char *));
+
 static void *
 sym(void *h, const char *n)
 {
@@ -91,6 +97,10 @@ main(int argc, char **argv)
 	f_actual = sym(h, "dnssd_getaddrinfo_result_get_actual_hostname"); f_addr = sym(h, "dnssd_getaddrinfo_result_get_address");
 	f_ifx = sym(h, "dnssd_getaddrinfo_result_get_interface_index"); f_cnames = sym(h, "dnssd_getaddrinfo_result_get_cnames");
 	f_ccount = sym(h, "dnssd_cname_array_get_count"); f_cname = sym(h, "dnssd_cname_array_get_cname");
+	f_sprio = dlsym(h, "dnssd_getaddrinfo_result_get_service_priority"); f_sport = dlsym(h, "dnssd_getaddrinfo_result_get_service_port");
+	f_sname = dlsym(h, "dnssd_getaddrinfo_result_get_service_name"); f_svalid = dlsym(h, "dnssd_getaddrinfo_result_service_is_valid");
+	f_ech = dlsym(h, "dnssd_getaddrinfo_result_get_ech_config");
+	f_alpn = dlsym(h, "dnssd_getaddrinfo_result_enumerate_alpn_values"); f_hints = dlsym(h, "dnssd_getaddrinfo_result_enumerate_service_address_hints");
 	q = dispatch_queue_create("dnssdgai", 0);
 	g = f_create();
 	f_queue(g, q);
@@ -113,6 +123,18 @@ main(int argc, char **argv)
 			    f_actual(res[i]) ? f_actual(res[i]) : "-", a, f_ifx(res[i]), f_rproto(res[i]), f_neg(res[i]));
 			for (k = 0; k < nc; k++) printf("%s%s", k ? "," : "", f_cname(cn, k));
 			printf("]\n");
+			if (f_type(res[i]) == 5 && f_sprio) {		/* a service binding (HTTPS): what Network.framework reads from it */
+				const void *ech; size_t esz = 0;
+				const char *sn;
+
+				ech = f_ech(res[i], &esz); sn = f_sname(res[i]);
+
+				printf("  svcb valid=%d priority=%u port=%u name=%s ech=%ld bytes\n", f_svalid(res[i]), (unsigned)f_sprio(res[i]), (unsigned)f_sport(res[i]),
+				    sn ? (*sn ? sn : "(root)") : "-", ech ? (long)esz : 0L);
+				fflush(0);
+				f_alpn(res[i], ^_Bool(const char *v) { printf("  alpn %s\n", v); return (1); });
+				f_hints(res[i], ^_Bool(const unsigned char *sa) { char hb[64]; addr(sa, hb); printf("  hint %s\n", hb); return (1); });
+			}
 		}
 		fflush(0);
 	});
