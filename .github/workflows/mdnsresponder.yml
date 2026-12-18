@@ -1,0 +1,26 @@
+name: mdnsresponder
+on:
+  push:
+    paths: ['darwin/mdnsresponder/**', '.github/workflows/mdnsresponder.yml']
+  pull_request:
+    paths: ['darwin/mdnsresponder/**', '.github/workflows/mdnsresponder.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the Mach-O daemon and the test programs
+        run: |
+          L=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          CC=clang LD64=$L sh darwin/mdnsresponder/build.sh out
+          CC=clang LD64=$L sh darwin/mdnsresponder/test/build.sh out
+      - name: Check the binaries and the job
+        run: |
+          for b in mdnsresponder dnssdgai gai; do file out/$b | grep -q 'Mach-O 64-bit x86_64 executable'; done
+          OD=$(ls /usr/lib/llvm-*/bin/llvm-objdump | tail -1)
+          $OD --macho --dylibs-used out/mdnsresponder | tee dylibs.txt
+          grep -q 'libSystem.B.dylib' dylibs.txt
+          $OD --macho --syms out/mdnsresponder | grep -q '_main'
+          for p in darwin/mdnsresponder/launchd/*.plist; do python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb')); assert d['Label'] and 'com.apple.dnssd.service' in d['MachServices']" "$p"; done
