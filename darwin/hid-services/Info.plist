@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>com.apple.backboard.hid-services</string>
+	<key>CFBundleName</key><string>hid-services</string>
+	<key>BSServiceDomains</key>
+	<dict>
+		<key>BKSHIDServices</key>
+		<dict>
+			<key>MachName</key><string>com.apple.backboard.hid-services.xpc</string>
+			<key>Services</key>
+			<dict>
+				<key>BKHIDEventDeliveryObserver</key><dict/>
+				<key>BKHIDEventDeliveryManager</key><dict/>
+				<key>com.apple.windowserver.remote-view-events</key><dict/>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>
