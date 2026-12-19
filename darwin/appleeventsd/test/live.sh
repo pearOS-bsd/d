@@ -51,7 +51,7 @@ env __APPLEEVENTSSERVICENAME=com.pearos.t.aed "$W/aeprobe" ent 2>&1 | tee "$W/ou
 echo "--- ours: a launched process (command 700), a lookup that waits for its check-in"
 clang -O1 -o "$W/launched" "$H/launched.c" 2>"$W/build-l.log" || cat "$W/build-l.log"
 env __APPLEEVENTSSERVICENAME=com.pearos.t.aed perl -e 'alarm 40; exec @ARGV' "$W/launched" 2>&1 | tee "$W/ours.launched"
-grep -q " 0 failures" "$W/ours.launched" && echo "LAUNCHED: ok" || { echo "LAUNCHED: FAILED"; LFAIL=1; }
+grep -q "^0 failures" "$W/ours.launched" && echo "LAUNCHED: ok" || { echo "LAUNCHED: FAILED"; LFAIL=1; }
 echo "--- our daemon"; cat "$W/aed.log" 2>/dev/null
 sudo launchctl bootout system /Library/LaunchDaemons/com.pearos.t.aed.plist
 sudo rm -f /Library/LaunchDaemons/com.pearos.t.aed.plist
