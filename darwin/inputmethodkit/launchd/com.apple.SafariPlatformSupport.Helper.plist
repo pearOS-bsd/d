@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- com.apple.SafariPlatformSupport.Helper (github.com/pearOS-bsd/d, darwin/inputmethodkit): the XPC service of SafariPlatformSupport.framework (Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc,
+     XPCService ServiceType Application, JoinExistingSession, RunLoopType _NSApplicationMain).  The shared listener 'com.apple.view-bridge' of ViewBridge belongs to it: every AppKit process that focuses a text view
+     asks it for that listener (+[NSXPCSharedListener _endpointForListenerNamed:fromServiceNamed:...], seen on the Mac with an XPC interposer, SwiftUI/docs/EVIDENCE.md 81-82); without the service the look-up is NOT FOUND and
+     the client retries without end (thousands of look-ups a second, the main thread busy).  The program is Apple's, from the Mac's files (macdeps).  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.SafariPlatformSupport.Helper</string>
+	<key>Program</key>
+	<string>/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.SafariPlatformSupport.Helper</key>
+		<true/>
+	</dict>
+	<key>XPCService</key>
+	<dict>
+		<key>JoinExistingSession</key>
+		<true/>
+		<key>RunLoopType</key>
+		<string>_NSApplicationMain</string>
+		<key>ServiceType</key>
+		<string>Application</string>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/tmp/SafariPlatformSupport.Helper.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+		<key>WS_SOCKET</key>
+		<string>/var/run/WindowServer.sock</string>
+	</dict>
+</dict>
+</plist>
