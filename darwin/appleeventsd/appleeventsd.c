@@ -67,6 +67,9 @@ extern void *CFBundleGetIdentifier(void *b);
 extern unsigned char CFStringGetCString(void *s, char *buf, long n, unsigned int enc);
 extern void CFRelease(void *o);
 extern xpc_object_t xpc_retain(xpc_object_t o);
+extern char *xpc_copy_description(xpc_object_t o);
+extern unsigned long long dispatch_time(unsigned long long when, long long delta);
+extern void dispatch_after(unsigned long long when, dq q, void (^blk)(void));
 extern void xpc_release(xpc_object_t o);
 extern void *xpc_get_type(xpc_object_t o);
 extern char _xpc_type_dictionary;
@@ -81,6 +84,7 @@ extern void free(void *p);
 #define XPC_CONNECTION_MACH_SERVICE_LISTENER 1
 #define AE_CHECK_IN 100
 #define AE_LOOKUP 300
+#define AE_LAUNCHED 700		/* the launcher announces a process it started (struct pending) */
 #define AE_COPY_ENTITLEMENTS 600
 #define SYSTEM_ASN 1ULL		/* PSN {0, kSystemProcess} */
 
@@ -89,6 +93,17 @@ static int verbose;
 /* the processes that checked in: the message is kept (it holds the send right of the process's Apple Event port) */
 struct client { struct client *next; xpc_object_t conn, checkin; int pid; char *bundle; unsigned long long asn; };
 static struct client *clients;
+
+/* a process some launcher started and told us about (command 700) that has not checked in yet.  Seen on pearOS with Apple's AE.framework in `open`:
+ *   {command 700, pid (int64), asn (uint64), bundleID, appName, signature (int64), noHintedPort (bool), supressOAPP (bool), options {SupressInitialOAPPEvent: bool}}
+ * sent right after the launch and before the application checks in (command 100); the answer here is {success true}.  Apple Events for the process (the launcher sends the
+ * 'odoc' next: a lookup, command 300, by asn / pid / bundle identifier) wait until it has checked in, as they must: its Apple Event port exists only then.  supressOAPP is
+ * given back in the application's check-in reply, so that an application started to open documents is not also sent the 'oapp' event. */
+struct pending { struct pending *next; long long pid; unsigned long long asn; char *bundle; char *name; long long signature; int supress; };
+static struct pending *pendings;
+struct waiter { struct waiter *next; xpc_object_t conn, req; };
+static struct waiter *waiters;
+static dq gq;
 
 static void
 forget(xpc_object_t c)
@@ -132,6 +147,23 @@ tail(const char *p)
 	return s;
 }
 
+/* is there a launched process (700) that has not checked in and matches the lookup keys? */
+static int
+pending_for(xpc_object_t m)
+{
+	unsigned long long asn = xpc_dictionary_get_value(m, "asn") ? xpc_dictionary_get_uint64(m, "asn") : 0;
+	long long pid = xpc_dictionary_get_value(m, "pid") ? xpc_dictionary_get_int64(m, "pid") : 0;
+	const char *bid = xpc_dictionary_get_string(m, "bundleID");
+	struct pending *q;
+
+	for (q = pendings; q; q = q->next) {
+		if (asn && q->asn == asn) return 1;
+		if (pid && q->pid == pid) return 1;
+		if (!asn && !pid && bid && q->bundle && strcasecmp(bid, q->bundle) == 0) return 1;
+	}
+	return 0;
+}
+
 /* command 300: the entries of the processes that match every given key */
 static xpc_object_t
 lookup(xpc_object_t m)
@@ -170,14 +202,65 @@ lookup(xpc_object_t m)
 	return arr;
 }
 
+/* answer a deferred lookup (once: the waiter is unlinked by whoever comes first) */
+static void
+answer_waiter(struct waiter *w, int timeout)
+{
+	struct waiter **p;
+	xpc_object_t arr, r;
+
+	for (p = &waiters; *p && *p != w; p = &(*p)->next) ;
+	if (*p == 0) return;
+	*p = w->next;
+	arr = lookup(w->req);
+	if ((r = xpc_dictionary_create_reply(w->req)) != 0) {
+		xpc_dictionary_set_bool(r, "success", 1);
+		xpc_dictionary_set_value(r, "result", arr);
+		xpc_connection_send_message(w->conn, r);
+		xpc_release(r);
+	}
+	if (verbose) dprintf(2, "appleeventsd: deferred lookup answered%s\n", timeout ? " (timeout)" : "");
+	xpc_release(arr); xpc_release(w->req); xpc_release(w->conn); free(w);
+}
+
 static void
 message(xpc_object_t c, xpc_object_t m)
 {
 	long long cmd = xpc_dictionary_get_value(m, "command") ? xpc_dictionary_get_int64(m, "command") : -1;
 	xpc_object_t r;
+	int suppress = 0;
 
+	if (cmd == AE_LAUNCHED) {
+		struct pending *q = malloc(sizeof *q);
+		const char *b = xpc_dictionary_get_string(m, "bundleID"), *n = xpc_dictionary_get_string(m, "appName");
+
+		if (q) {
+			q->pid = xpc_dictionary_get_int64(m, "pid"); q->asn = xpc_dictionary_get_uint64(m, "asn");
+			q->bundle = b ? strdup(b) : 0; q->name = n ? strdup(n) : 0; q->signature = xpc_dictionary_get_int64(m, "signature");
+			q->supress = xpc_dictionary_get_bool(m, "supressOAPP");
+			q->next = pendings; pendings = q;
+		}
+		if (verbose) dprintf(2, "appleeventsd: pid %d announces launched pid %lld asn 0x%llx %s\n", xpc_connection_get_pid(c), q ? q->pid : 0, q ? q->asn : 0, b ? b : "");
+		if ((r = xpc_dictionary_create_reply(m)) == 0) return;
+		xpc_dictionary_set_bool(r, "success", 1);
+		xpc_connection_send_message(c, r);
+		xpc_release(r);
+		return;
+	}
 	if (cmd == AE_LOOKUP) {
-		xpc_object_t arr = lookup(m);
+		xpc_object_t arr;
+
+		if (pending_for(m)) {		/* launched and not checked in yet: answer when it has (or after 20 s) */
+			struct waiter *w = malloc(sizeof *w);
+
+			if (w) {
+				w->conn = xpc_retain(c); w->req = xpc_retain(m); w->next = waiters; waiters = w;
+				if (verbose) dprintf(2, "appleeventsd: pid %d lookup waits for a launched process\n", xpc_connection_get_pid(c));
+				dispatch_after(dispatch_time(0, 20000000000LL), gq, ^{ answer_waiter(w, 1); });
+				return;
+			}
+		}
+		arr = lookup(m);
 
 		if ((r = xpc_dictionary_create_reply(m)) == 0) return;
 		xpc_dictionary_set_bool(r, "success", 1);
@@ -204,7 +287,7 @@ message(xpc_object_t c, xpc_object_t m)
 		return;
 	}
 	if (cmd != AE_CHECK_IN) {
-		if (verbose) dprintf(2, "appleeventsd: pid %d command %lld: not served, connection cancelled (Apple's answer)\n", xpc_connection_get_pid(c), cmd);
+		if (verbose) { char *dsc = xpc_copy_description(m); dprintf(2, "appleeventsd: pid %d command %lld: not served, connection cancelled (Apple's answer): %s\n", xpc_connection_get_pid(c), cmd, dsc ? dsc : ""); if (dsc) free(dsc); }
 		xpc_connection_cancel(c);
 		return;
 	}
@@ -223,16 +306,30 @@ message(xpc_object_t c, xpc_object_t m)
 				if (strncmp(tail(path), "loginwindow", 11) == 0 || (k->bundle && strcmp(k->bundle, "com.apple.loginwindow") == 0)) k->asn = SYSTEM_ASN;
 			}
 			k->next = clients; clients = k;
+			{	/* a process a launcher announced (700): it has the ASN given then, and the answer says whether to suppress 'oapp' */
+				struct pending **pp, *q;
+
+				for (pp = &pendings; (q = *pp) != 0; pp = &q->next)
+					if (q->pid == k->pid) { k->asn = q->asn; suppress = q->supress; *pp = q->next; free(q->bundle); free(q->name); free(q); break; }
+			}
 		}
 		if (verbose) dprintf(2, "appleeventsd: pid %d checks in: %s signature %lld%s\n", xpc_connection_get_pid(c), n ? n : "?",
 		    xpc_dictionary_get_int64(m, "signature"), xpc_dictionary_get_bool(m, "needsProcessAssertions") ? " needsProcessAssertions" : "");
 	}
 	if ((r = xpc_dictionary_create_reply(m)) == 0) return;
 	xpc_dictionary_set_bool(r, "success", 1);
-	xpc_dictionary_set_bool(r, "supressOAPP", 0);
+	xpc_dictionary_set_bool(r, "supressOAPP", suppress);
 	xpc_dictionary_set_int64(r, "session", 0);
 	xpc_connection_send_message(c, r);
 	xpc_release(r);
+	{	/* lookups that waited for this process */
+		struct waiter *w, *nx;
+
+		for (w = waiters; w; w = nx) {
+			nx = w->next;
+			if (!pending_for(w->req)) answer_waiter(w, 0);
+		}
+	}
 }
 
 int
@@ -240,6 +337,7 @@ main(int argc, char **argv)
 {
 	const char *name = "com.apple.coreservices.appleevents";
 	dq q = dispatch_queue_create("com.apple.coreservices.appleevents", 0);
+	gq = q;
 	xpc_object_t l;
 	int i;
 
