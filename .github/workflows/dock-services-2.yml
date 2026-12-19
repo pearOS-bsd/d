@@ -33,9 +33,15 @@ jobs:
           strings out/analyticsd | grep -q 'not entitled'
           strings out/filecoordinationd | grep -q 'addSubscriber:forID:appBundleID:fileURL:completionHandler:'
           strings out/filecoordinationd | grep -q 'addPublisher:forID:withValues:isOld:'
+          # Apple's daemon is a host of Foundation's arbiter (research: Ghidra, FCMain.o): the class and the initialiser it calls
+          strings out/filecoordinationd | grep -q 'NSFileAccessArbiter'
+          strings out/filecoordinationd | grep -q 'initWithQueue:isSubarbiter:listener:'
+          strings out/filecoordinationd | grep -q 'initWithQueue:rootFileAccessNode:'
+          strings out/filecoordinationd | grep -q 'com.apple.FileCoordination'
           strings out/csnameddatad | grep -q 'getNamedData:withReply:'
           strings out/dmd | grep -q 'com.apple.private.dmd.policy'
           strings out/dmd | grep -q 'addRegistration:replyHandler:'
           strings out/useractivityd | grep -q 'doRegisterForBestAppChangeNotification'
           strings out/uninstalld | grep -q 'queueRequest:withPriority:reply:'
           for p in darwin/{usernoted,appleeventsd,analyticsd,filecoordinationd,csnameddatad,dmd,useractivityd,uninstalld}/launchd/*.plist; do python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb')); assert d['Label'] and d['MachServices']" "$p"; done
+          python3 -c "import plistlib; d=plistlib.load(open('darwin/filecoordinationd/launchd/com.apple.FileCoordination.plist','rb')); assert 'com.apple.FileCoordination' in d['MachServices'] and 'com.apple.ProgressReporting' in d['MachServices']"
