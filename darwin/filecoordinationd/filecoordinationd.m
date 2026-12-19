@@ -215,11 +215,69 @@ standard(NSURL *u)
 }
 @end
 
+/* The file coordination arbiter.  Apple's /usr/sbin/filecoordinationd (Foundation-5026.6.7.5, FCMain.o, decompiled with Ghidra, evidence in
+ * research/docs/FILECOORDINATION-WIRE.md) is a host: its entry point makes an NSXPCListener for com.apple.FileCoordination on the main queue and gives
+ * it to Foundation's own NSFileAccessArbiter (initWithQueue:isSubarbiter:listener:), which is the listener's delegate and does ALL the work (claims,
+ * conflicts, presenters: protocol NSFileAccessArbiterXPCInterface); a second listener, com.apple.ProgressReporting, goes to Foundation's
+ * NSProgressRegistrar (initWithQueue:rootFileAccessNode:, the arbiter's rootNode: a progress is matched against the same file tree).  The rest of
+ * Apple's main (MIG server of com.apple.FileCoordination.kernel.ipc = host special port 30, the VFS "nspace" resolver for dataless files) needs
+ * kernel support pearOS does not have and is left out.  We do the same with the Foundation that runs on pearOS. */
+@interface NSObject (FCHost)
++ (void)_setFileNameLocalizationEnabled:(BOOL)on;
+- (id)initWithQueue:(dispatch_queue_t)q isSubarbiter:(BOOL)sub listener:(NSXPCListener *)l;
+- (id)initWithQueue:(dispatch_queue_t)q rootFileAccessNode:(id)node;
+- (id)rootNode;
+- (void)_setQueue:(dispatch_queue_t)q;
+@end
+
+static id mainArbiter, progressRegistrar;	/* the objects live as long as the process */
+
+static int
+serve_arbiter(void)
+{
+	Class arbiterClass = objc_getClass("NSFileAccessArbiter"), registrarClass = objc_getClass("NSProgressRegistrar");
+	NSXPCListener *l;
+
+	if (!arbiterClass) return 0;
+	[objc_getClass("NSError") _setFileNameLocalizationEnabled:NO];
+	l = [[NSXPCListener alloc] initWithMachServiceName:@"com.apple.FileCoordination"];
+	[(id)l _setQueue:dispatch_get_main_queue()];
+	mainArbiter = [[arbiterClass alloc] initWithQueue:dispatch_get_main_queue() isSubarbiter:NO listener:l];
+	l.delegate = mainArbiter;
+	[l resume];
+	L("serving com.apple.FileCoordination with Foundation's NSFileAccessArbiter");
+	if (registrarClass) {
+		NSXPCListener *p = [[NSXPCListener alloc] initWithMachServiceName:@"com.apple.ProgressReporting"];
+
+		progressRegistrar = [[registrarClass alloc] initWithQueue:dispatch_get_main_queue() rootFileAccessNode:[mainArbiter rootNode]];
+		p.delegate = progressRegistrar;
+		[p resume];
+		L("serving com.apple.ProgressReporting with Foundation's NSProgressRegistrar");
+	} else {
+		/* a Foundation without the registrar class: our own registry (same wire, see above) */
+		publishers = [NSMutableDictionary new];
+		subscribers = [NSMutableDictionary new];
+		PRRegistry *d = [PRRegistry new];
+		NSXPCListener *q = [[NSXPCListener alloc] initWithMachServiceName:@"com.apple.ProgressReporting"];
+
+		progressRegistrar = d;
+		q.delegate = d;
+		[q resume];
+		L("serving com.apple.ProgressReporting with our registry");
+	}
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
 	@autoreleasepool {
-		const char *name = argc > 1 ? argv[1] : "com.apple.ProgressReporting";
 		logging = getenv("FC_LOG") != 0;
+		/* no argument: the arbiter and the registrar as Apple's daemon; a service name: only our own progress registry on that name (tests) */
+		if (argc <= 1 && !getenv("FC_OWN_PROGRESS_ONLY") && serve_arbiter()) {
+			extern void dispatch_main(void);
+			dispatch_main();
+		}
+		const char *name = argc > 1 ? argv[1] : "com.apple.ProgressReporting";
 		publishers = [NSMutableDictionary new];
 		subscribers = [NSMutableDictionary new];
 		PRRegistry *d = [PRRegistry new];
