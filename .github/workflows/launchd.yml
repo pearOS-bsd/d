@@ -1,9 +1,9 @@
 name: launchd
 on:
   push:
-    paths: ['darwin/launchd/**', 'darwin/webkit/**', '.github/workflows/launchd.yml']
+    paths: ['darwin/launchd/**', 'darwin/webkit/**', 'darwin/inputmethodkit/**', '.github/workflows/launchd.yml']
   pull_request:
-    paths: ['darwin/launchd/**', 'darwin/webkit/**', '.github/workflows/launchd.yml']
+    paths: ['darwin/launchd/**', 'darwin/webkit/**', 'darwin/inputmethodkit/**', '.github/workflows/launchd.yml']
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -27,3 +27,9 @@ jobs:
           sh -n darwin/launchd/test/multi-instance.sh
           grep -q 'JSTATIC' darwin/launchd/launchd.c
           for p in darwin/webkit/launchd/*.plist darwin/launchd/test/com.pearos.test.multi.plist; do python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb')); assert d['Label'] and d['MachServices'] and d['XPCService']['_MultipleInstances'] is True" "$p"; done
+      - name: "Long program paths (an XPC service deep in a framework: HIServices is 203 bytes) and the input method job plists"
+        run: |
+          # the program path of a job is held in args[8][320]: 160 cut the path of com.apple.hiservices-xpcservice at ".xpc/" (chroot: Permission denied, the access check passed on the directory)
+          grep -q 'char args\[8\]\[320\]' darwin/launchd/launchd.c
+          for p in darwin/inputmethodkit/launchd/*.plist; do python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb')); assert d['Label'] and d['MachServices'] and d['Program'].startswith('/System/Library/') and d['UserName']=='@USER@'" "$p"; done
+          python3 -c "import plistlib; d=plistlib.load(open('darwin/inputmethodkit/launchd/com.apple.hiservices-xpcservice.plist','rb')); assert len(d['Program'])>160"

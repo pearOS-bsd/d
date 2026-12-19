@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- CursorUIViewService (github.com/pearOS-bsd/d, darwin/inputmethodkit): the view service of TextInputUI (TextInputUIMacHelper.framework/Versions/A/XPCServices/CursorUIViewService.xpc, bundle identifier
+     com.apple.TextInputUI.xpc.CursorUIViewService, XPCService JoinExistingSession, RunLoopType _NSApplicationMain, ServiceType User): the cursor UI of the text input stack.  On the Mac VM it starts with the first
+     selection of an input method (pid next to the input method's).  The program is Apple's, from the Mac's files (macdeps/framework-resources.sh); a ViewBridge service: it needs ViewBridgeAuxiliary
+     (darwin/viewbridge).  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.TextInputUI.xpc.CursorUIViewService</string>
+	<key>Program</key>
+	<string>/System/Library/PrivateFrameworks/TextInputUIMacHelper.framework/Versions/A/XPCServices/CursorUIViewService.xpc/Contents/MacOS/CursorUIViewService</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/PrivateFrameworks/TextInputUIMacHelper.framework/Versions/A/XPCServices/CursorUIViewService.xpc/Contents/MacOS/CursorUIViewService</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.TextInputUI.xpc.CursorUIViewService</key>
+		<true/>
+	</dict>
+	<key>XPCService</key>
+	<dict>
+		<key>JoinExistingSession</key>
+		<true/>
+		<key>RunLoopType</key>
+		<string>_NSApplicationMain</string>
+		<key>ServiceType</key>
+		<string>User</string>
+	</dict>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+		<key>WS_SOCKET</key>
+		<string>/var/run/WindowServer.sock</string>
+	</dict>
+</dict>
+</plist>

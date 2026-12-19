@@ -329,7 +329,8 @@ static struct svc svcs[256];
  * RunAtLoad (started now; otherwise at the first look-up of one of its names, the on-demand start of the Mac's launchd), UserName (the job runs as that user:
  * started through chroot(8) -u -g / (in the foreground, the same pid); a check-in for one of its names is accepted from that user's processes).
  */
-struct ljob { char label[96]; char args[8][160]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][160]; int nenv; char out[160], err[160]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; };
+/* 2026-12-19: paths of 160 bytes cut the program path of a deep XPC service (HIServices .../XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/... is 203): chroot then ran the .xpc directory (Permission denied) and the access(X_OK) check passed on the cut path. */
+struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][320]; int nenv; char out[320], err[320]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; };
 /* The slots 0 .. JSTATIC-1 are the jobs of the plists (nljobs of them); JSTATIC .. NJOBS-1 are the instances of an XPC service with _MultipleInstances (WebKit's WebContent, Networking, GPU):
  * each look-up of the service by its bundle identifier (0x324) starts a new process with a port of its own (isinst, tmpl = the job it is a copy of, iport = its port). */
 #define	JSTATIC	64

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- com.apple.hiservices-xpcservice (github.com/pearOS-bsd/d, darwin/inputmethodkit): the XPC service of HIServices.framework
+     (ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/XPCServices/com.apple.hiservices-xpcservice.xpc, bundle identifier
+     com.apple.hiservices-xpcservice, XPCService ServiceType User).  The text input stack of AppKit asks it at the first key of a process; without it the client logs
+     "Connection Invalid error for service com.apple.hiservices-xpcservice" and the look-up is NOT FOUND.  The program is Apple's own, from the Mac's files (macdeps/framework-resources.sh).
+     The launchd of d has no registry of XPC bundles: the bundle identifier is the name of a job whose program is the bundle's (as darwin/viewbridge).  The program path is 203 bytes
+     long: it needs the 320-byte argument buffer of launchd.c (160 cut it at ".xpc/" and chroot reported "Permission denied").  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.hiservices-xpcservice</string>
+	<key>Program</key>
+	<string>/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/com.apple.hiservices-xpcservice</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/com.apple.hiservices-xpcservice</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.hiservices-xpcservice</key>
+		<true/>
+	</dict>
+	<key>XPCService</key>
+	<dict>
+		<key>ServiceType</key>
+		<string>User</string>
+	</dict>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+		<key>WS_SOCKET</key>
+		<string>/var/run/WindowServer.sock</string>
+	</dict>
+</dict>
+</plist>
