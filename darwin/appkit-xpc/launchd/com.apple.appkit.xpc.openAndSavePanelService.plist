@@ -10,10 +10,10 @@
 	<key>Label</key>
 	<string>com.apple.appkit.xpc.openAndSavePanelService</string>
 	<key>Program</key>
-	<string>/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService</string>
+	<string>/tmp/big/appkit-xpc/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService</string>
+		<string>/tmp/big/appkit-xpc/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService</string>
 	</array>
 	<key>MachServices</key>
 	<dict>
