@@ -10,6 +10,10 @@
  * internals and aborts elsewhere).  Built on a Mac, no SDK headers:
  *   cc -arch x86_64 -fobjc-arc -framework Foundation -Wl,-sectcreate,__TEXT,__info_plist,Info.plist -o hid-services hid-services.m
  * hid-services -dump PATTERN... lists protocols and classes by name.
+ * State (2026-12-19, pearOS VM): the open panel's process connects to com.apple.windowserver.remote-view-events and logs, as on the Mac, "Got activation reply from server",
+ * "Established", "Remote proxy: <CPXRemoteViewEventProtocolClientCallsServer>" (the "invalidated at once" seen earlier was the client process exiting at the end of the test).
+ * BKHIDEventDeliveryManager is established too ("Remote proxy: <BKSHIDEventDeliveryManagerServerInterface>"); its target only logs "Dropping message. No method found" (no
+ * protocol methods: the BSServiceInterface is made with interfaceWithIdentifier:).  The panel stays nil for other reasons: docs WEBKIT.md section 20.
  * HID_LOG=1 logs on stderr. */
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
