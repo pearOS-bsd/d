@@ -216,7 +216,7 @@ standard(NSURL *u)
 @end
 
 /* The file coordination arbiter.  Apple's /usr/sbin/filecoordinationd (Foundation-5026.6.7.5, FCMain.o, decompiled with Ghidra, evidence in
- * research/docs/FILECOORDINATION-WIRE.md) is a host: its entry point makes an NSXPCListener for com.apple.FileCoordination on the main queue and gives
+ * docs development/APPS-ON-PEAROS.md, section File coordination) is a host: its entry point makes an NSXPCListener for com.apple.FileCoordination on the main queue and gives
  * it to Foundation's own NSFileAccessArbiter (initWithQueue:isSubarbiter:listener:), which is the listener's delegate and does ALL the work (claims,
  * conflicts, presenters: protocol NSFileAccessArbiterXPCInterface); a second listener, com.apple.ProgressReporting, goes to Foundation's
  * NSProgressRegistrar (initWithQueue:rootFileAccessNode:, the arbiter's rootNode: a progress is matched against the same file tree).  The rest of
@@ -232,6 +232,20 @@ standard(NSURL *u)
 
 static id mainArbiter, progressRegistrar;	/* the objects live as long as the process */
 
+/* FC_LOG=1: log the clients of the arbiter (the arbiter itself is the listener's delegate; this one only looks and passes the call on) */
+@interface FCLogDelegate : NSObject <NSXPCListenerDelegate>
+@end
+@implementation FCLogDelegate
+- (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)c
+{
+	BOOL ok = [(id <NSXPCListenerDelegate>)mainArbiter listener:listener shouldAcceptNewConnection:c];
+
+	L("arbiter connection from pid %d: %s", c.processIdentifier, ok ? "accepted" : "refused");
+	return ok;
+}
+@end
+static FCLogDelegate *logDelegate;
+
 static int
 serve_arbiter(void)
 {
@@ -243,7 +257,7 @@ serve_arbiter(void)
 	l = [[NSXPCListener alloc] initWithMachServiceName:@"com.apple.FileCoordination"];
 	[(id)l _setQueue:dispatch_get_main_queue()];
 	mainArbiter = [[arbiterClass alloc] initWithQueue:dispatch_get_main_queue() isSubarbiter:NO listener:l];
-	l.delegate = mainArbiter;
+	if (logging) { logDelegate = [FCLogDelegate new]; l.delegate = logDelegate; } else l.delegate = mainArbiter;
 	[l resume];
 	L("serving com.apple.FileCoordination with Foundation's NSFileAccessArbiter");
 	if (registrarClass) {
