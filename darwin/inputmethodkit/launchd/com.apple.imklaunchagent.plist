@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- com.apple.imklaunchagent (github.com/pearOS-bsd/d, darwin/inputmethodkit): the launch agent of InputMethodKit, as a job of the stack's launchd.  The Mac's own job
+     (/System/Library/LaunchAgents/com.apple.imklaunchagent.plist: same label, program and Mach services, plus LimitLoadToSessionType) must exist as a FILE too, because HIToolbox's
+     isLaunchdOption (fileExistsAtPath of the plist and of the program) decides whether TSM takes the modern IMK client path; but the per-user launchd that loads that folder is a
+     different launchd than the one the Mach look-ups go to, so the agent it starts cannot check in (bootstrap_check_in of com.apple.inputmethodkit.launchagent: "not allowed", the
+     agent exits with status 1 every 10 s).  The services therefore belong to this job, in the launchd that every client asks.  The program is Apple's, from the Mac's files (macdeps).
+     alex = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.imklaunchagent</string>
+	<key>ProcessType</key>
+	<string>App</string>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.inputmethodkit.launcher</key>
+		<true/>
+		<key>com.apple.inputmethodkit.launchagent</key>
+		<true/>
+		<key>com.apple.inputmethodkit.getxpcendpoint</key>
+		<true/>
+		<key>com.apple.inputmethodkit.setxpcendpoint</key>
+		<true/>
+	</dict>
+	<key>EnableTransactions</key>
+	<true/>
+	<key>Program</key>
+	<string>/System/Library/Frameworks/InputMethodKit.framework/Resources/imklaunchagent</string>
+	<key>UserName</key>
+	<string>alex</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/imklaunchagent.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key><string>/Users/alex</string>
+		<key>USER</key><string>alex</string>
+		<key>LOGNAME</key><string>alex</string>
+		<key>WS_SOCKET</key><string>/var/run/WindowServer.sock</string>
+	</dict>
+</dict>
+</plist>
