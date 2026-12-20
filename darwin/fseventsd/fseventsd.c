@@ -76,7 +76,7 @@ static void out(const char *s) { write(2, s, strlen(s)); }
 static void lg(const char *fmt, u64 a, u64 b) { char t[256]; if (!logon) return; snprintf(t, sizeof t, fmt, a, b); out("fseventsd: "); out(t); out("\n"); }
 static u64 now_ms(void) { u64 tv[2]; gettimeofday(tv, NULL); return tv[0] * 1000 + (tv[1] % 1000000) / 1000; }
 static u64 now_s(void) { u64 tv[2]; gettimeofday(tv, NULL); return tv[0]; }
-static u8 mtx[64]; static void lock(void) { pthread_mutex_lock(mtx); } static void unlock(void) { pthread_mutex_unlock(mtx); }
+static u8 mtx[64] = { 0xa7, 0xab, 0xaa, 0x32 };	/* PTHREAD_MUTEX_INITIALIZER of libpthread: signature 0x32AAABA7 */ static void lock(void) { pthread_mutex_lock(mtx); } static void unlock(void) { pthread_mutex_unlock(mtx); }
 
 /* ---------- crc32 of the page header (MSB first, polynomial 0x04c11db7, init 0, no final xor, 0 -> 1: fseventsd 0x100003ecd / 0x100010ed3) ---------- */
 static u32 crctab[256];
@@ -135,7 +135,7 @@ static vol_t vols[16]; static int nvols;
 static void rescan_mounts(void) {
 	static u8 buf[2168 * 64]; int n = getfsstat_(buf, sizeof buf, 2), i;
 	for (i = 0; i < n; i++) { u8 *e = buf + (u64)i * 2168; u32 dev = *(u32 *)(e + 48); const char *mnt = (const char *)(e + 88), *fs = (const char *)(e + 72); int j; for (j = 0; j < nvols; j++) if (vols[j].dev == dev) break;
-		if (j == nvols) { if (nvols == 16) continue; if (!strcmp(fs, "devfs") || !strcmp(fs, "autofs") || !strcmp(fs, "fdescfs")) continue; memset(&vols[j], 0, sizeof vols[j]); vols[j].dev = dev; nvols++; strlcpy(vols[j].mnt, mnt, sizeof vols[j].mnt); } }
+		if (j == nvols) { if (nvols == 16) continue; if (!strcmp(mnt, "/") && getenv("FSEVENTSD_NO_ROOT_SKIP") == NULL) { int q; for (q = 0; q < n; q++) if (!strcmp((const char *)(buf + (u64)q * 2168 + 88), "/System/Volumes/Data")) break; if (q < n) continue; } if (!strcmp(fs, "devfs") || !strcmp(fs, "autofs") || !strcmp(fs, "fdescfs")) continue; memset(&vols[j], 0, sizeof vols[j]); vols[j].dev = dev; nvols++; strlcpy(vols[j].mnt, mnt, sizeof vols[j].mnt); } }
 }
 static void uuid_make(char *o) { u8 b[16]; u32 i; for (i = 0; i < 4; i++) { u32 r = arc4random(); memcpy(b + i * 4, &r, 4); } b[6] = (b[6] & 15) | 0x40; b[8] = (b[8] & 0x3f) | 0x80; snprintf(o, 37, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]); }
 static int vol_open(vol_t *v) {		/* creates <mnt>/.fseventsd and fseventsd-uuid as Apple's does; ignore / no_log marker files are honoured */
@@ -189,6 +189,8 @@ static void send_batch(stream_t *s, pend_t *pe, int n) {
 	for (i = 0; i < n; i++) tot += strlen(pe[i].path) + 1;
 	blob = malloc(tot + 1); tot = 0;
 	for (i = 0; i < n; i++) { unsigned long l = strlen(pe[i].path) + 1; off[i] = tot; memcpy(blob + tot, pe[i].path, l); tot += l; fl[i] = pe[i].flags; ids[i] = pe[i].id; if (pe[i].id > s->lastdelivered) s->lastdelivered = pe[i].id; }
+	lg("deliver batch of %ld events (blob %ld bytes)", n, tot);
+	if (logon) for (i = 0; i < n; i++) { char t[1300]; snprintf(t, sizeof t, "   [%d] id %lu flags 0x%x off %u %s\n", i, (unsigned long)ids[i], fl[i], off[i], blob + off[i]); out(t); }
 	memset(m, 0, sizeof m);
 	w[0] = 0x80000013; w[1] = 0x78; w[2] = s->d2f; w[3] = 0; w[5] = 67000; w[6] = 4;
 	void *ptr[4] = { off, fl, ids, blob }; u32 sz[4] = { 4 * n, 4 * n, 8 * n, (u32)tot };
@@ -229,7 +231,11 @@ static ent_t *ring_find(const char *path, u64 now) {	/* newest entry of this pat
 	return NULL;
 }
 static void log_event(u32 dev, u32 pid, const char *path, u32 flags, u64 ino, u32 docid) {
+	char full[1400]; vol_t *dv = vol_for(dev, 1);
+	/* the data volume of pearOS is firmlinked into / as on the Mac: the Mac's kernel names its files /System/Volumes/Data/..., the client strips the prefix again (FSEvents.framework caller_path) */
+	if (dv && !strcmp(dv->mnt, "/System/Volumes/Data") && strncmp(path, "/System/Volumes/Data/", 21)) { snprintf(full, sizeof full, "/System/Volumes/Data%s%s", path[0] == '/' ? "" : "/", path); path = full; }
 	u64 now = now_ms(); ent_t *r = ring_find(path, now); ent_t e; int i;
+	if (logon) { out("event "); out(path); lg(" type-flags 0x%lx dev %ld", flags, dev); }
 	if (r && r->dev == dev) { r->flags |= flags; r->id = nextid++; r->ms = now; r->pid = pid; if (ino) r->ino = ino; e = *r; }
 	else { memset(&e, 0, sizeof e); e.id = nextid++; e.flags = flags; e.path = (char *)path; e.dev = dev; e.pid = pid; e.ino = ino; e.docid = docid; e.ms = now; ring_put(&e); e = ring[(ringhead - 1) % RING]; }
 	vol_for(dev, 1);
@@ -305,6 +311,7 @@ static void replay(stream_t *s) {
 		while ((de = readdir_(d))) { u64 nm; if (hexname((char *)de + 21, &nm) && nm > s->since) { char f[1400]; snprintf(f, sizeof f, "%s/%s", v->dir, (char *)de + 21); each_record(f, rep_cb, &r); } } closedir(d); if (r.maxid > last) last = r.maxid; }
 	for (k = 0; k < (int)n; k++) { ent_t *e = &ring[(ringhead - n + k) % RING]; if (e->path && e->id > s->since) { deliver_entry(s, e, 1); if (e->id > last) last = e->id; } }
 	if (s->npend > 1) qsort(s->pend, s->npend, sizeof *s->pend, cmp_pend);
+	stream_flush(s);	/* the client clears its history wait only for a batch of exactly one HistoryDone event (implementation_callback_rpc), so it goes alone */
 	stream_queue(s, last ? last : lastid(), W_HISTORYDONE, s->dev ? "/" : s->paths[0]);
 	s->historydone_sent = 1; stream_flush(s);
 }
@@ -331,7 +338,7 @@ static int do_register(u32 *q, u32 uid, u32 pid, u32 *rep) {
 	  if (since == ~0UL) s->historydone_sent = 1; else replay(s);
 	  for (i = 0; i < 16; i++) rep[i] = 0; rep[0] = 0x80000012; rep[1] = 0x28; rep[2] = q[2]; rep[5] = 66100; rep[6] = 1; rep[7] = priv; rep[9] = 0x00140000;
 	  if (a1) vm_deallocate(mach_task_self_, a1, s1); if (a2) vm_deallocate(mach_task_self_, a2, s2); if (a3) vm_deallocate(mach_task_self_, a3, s3); if (a4) vm_deallocate(mach_task_self_, a4, s4);
-	  lg("registered stream %ld (%ld paths)", slot, np); return 0;
+	  lg("registered stream %ld (%ld paths)", slot, np); lg("  since 0x%lx flags 0x%lx", since, flags); lg("  latency bits 0x%lx dev %ld", latbits, dev); if (logon) { out("  path0 "); out(s->paths[0]); out("\n"); } return 0;
 bad:	  stream_free(s); }
 fail:	if (a1) vm_deallocate(mach_task_self_, a1, s1); if (a2) vm_deallocate(mach_task_self_, a2, s2); if (a3) vm_deallocate(mach_task_self_, a3, s3); if (a4) vm_deallocate(mach_task_self_, a4, s4);
 	if (d2f) mach_port_deallocate(mach_task_self_, d2f);
@@ -378,8 +385,10 @@ static void *reader(void *a) {
 		struct { int fd; short ev, rev; } pf = { kfd, 1, 0 }; int pr = poll(&pf, 1, 50); u64 now = now_ms(); int i;
 		if (pr > 0) { long n = read(kfd, tmp, sizeof tmp); if (n > 0) { if (klen + n > kcap) { kcap = (klen + n) * 2; kbuf = realloc(kbuf, kcap); } memcpy(kbuf + klen, tmp, n); klen += n; parse_kernel(); } }
 		lock();
-		for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (!s->used || !s->npend) continue; u64 lat = (u64)(s->latency * 1000.0); if ((s->flags & CF_NODEFER) ? now - s->lastsend >= lat || now - s->firstms >= lat : now - s->firstms >= lat) stream_flush(s); }
-		sweep(0); unlock();
+		for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (!s->used || !s->npend) continue; u64 lat = (u64)(s->latency * 1000.0); if ((s->flags & CF_NODEFER) ? (now - s->lastsend >= lat && now - s->firstms >= 40) || now - s->firstms >= lat : now - s->firstms >= lat) stream_flush(s);	/* NoDefer: the first event of a quiet period leaves after 40 ms, which lets a burst of one operation travel together (Apple's daemon lags about as much behind the kernel) */ }
+		sweep(0);
+		{ static u64 lastflush; if (now - lastflush > 10000) { for (i = 0; i < nvols; i++) if (vols[i].plen > 12) page_flush(&vols[i]); lastflush = now; } }
+		unlock();
 	}
 	return NULL;
 }

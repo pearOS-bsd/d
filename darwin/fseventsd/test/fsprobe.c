@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 
 static FSEventStreamEventId base;
 static int nev;
@@ -19,6 +20,24 @@ static void cb(ConstFSEventStreamRef s, void *info, size_t n, void *paths, const
 	size_t i;
 	for (i = 0; i < n; i++) { { if (getenv("FSPROBE_ABS")) printf("event id %llu flags 0x%x %s\n", (unsigned long long)id[i], fl[i], p[i]); else printf("event id+%lld flags 0x%x %s\n", (long long)id[i] - (long long)base, fl[i], p[i]); } nev++; }
 	fflush(stdout);
+}
+
+/* the file operations of the scenario: done directly (on a Mac the kernel makes the events), or through fsfeed FEED (pearOS until darwinator emits events: it does the operation and writes the record) */
+static void op(const char *what, const char *a, const char *b)
+{
+	const char *feed = getenv("FSPROBE_FEED"), *tool = getenv("FSPROBE_FEEDTOOL");
+	char cmd[2400];
+	if (feed && tool) {
+		if (!strcmp(what, "create")) { snprintf(cmd, sizeof cmd, "%s %s create %s && %s %s write %s", tool, feed, a, tool, feed, a); system(cmd); }
+		else if (!strcmp(what, "mv")) { snprintf(cmd, sizeof cmd, "%s %s mv %s %s", tool, feed, a, b); system(cmd); }
+		else { snprintf(cmd, sizeof cmd, "%s %s %s %s", tool, feed, what, a); system(cmd); }
+		return;
+	}
+	if (!strcmp(what, "create")) { int fd = open(a, O_CREAT | O_WRONLY, 0644); write(fd, "x", 1); close(fd); }
+	else if (!strcmp(what, "mv")) rename(a, b);
+	else if (!strcmp(what, "rm")) unlink(a);
+	else if (!strcmp(what, "mkdir")) mkdir(a, 0755);
+	else if (!strcmp(what, "rmdir")) rmdir(a);
 }
 
 static dev_t devof(const char *p) { struct stat st; if (stat(p, &st)) { perror(p); exit(2); } return st.st_dev; }
@@ -69,17 +88,19 @@ int main(int argc, char **argv)
 		if (getenv("FSPROBE_EXTERNAL")) { int k; for (k = 0; k < secs; k++) { sleep(1); FSEventStreamFlushSync(st); } printf("events %d\n", nev); return 0; }
 		char f[1024], g[1024];
 		snprintf(f, sizeof f, "%s/fsprobe-a.txt", dir); snprintf(g, sizeof g, "%s/fsprobe-b.txt", dir);
-		int fd = open(f, O_CREAT | O_WRONLY, 0644); write(fd, "x", 1); close(fd);
-		if (getenv("FSPROBE_GAP")) usleep((useconds_t)(atof(getenv("FSPROBE_GAP")) * 1e6));
-		FSEventStreamFlushSync(st);
-		printf("flushed after create\n");
-		rename(f, g);
-		if (getenv("FSPROBE_GAP")) usleep((useconds_t)(atof(getenv("FSPROBE_GAP")) * 1e6));
-		FSEventStreamFlushSync(st);
-		printf("flushed after rename\n");
-		unlink(g);
-		FSEventStreamFlushSync(st);
-		printf("flushed after unlink\n");
+		if (getenv("FSPROBE_FEED") && getenv("FSPROBE_FEEDTOOL")) {	/* one fsfeed process does the whole sequence, so the events are milliseconds apart as on a Mac */
+			char cmd[2400]; snprintf(cmd, sizeof cmd, "%s %s scen %s %s", getenv("FSPROBE_FEEDTOOL"), getenv("FSPROBE_FEED"), f, g); system(cmd);
+		} else {
+			op("create", f, 0);
+			if (getenv("FSPROBE_GAP")) usleep((useconds_t)(atof(getenv("FSPROBE_GAP")) * 1e6));
+			op("mv", f, g);
+			if (getenv("FSPROBE_GAP")) usleep((useconds_t)(atof(getenv("FSPROBE_GAP")) * 1e6));
+			op("rm", g, 0);
+		}
+		if (getenv("FSPROBE_SETTLE")) usleep((useconds_t)(atof(getenv("FSPROBE_SETTLE")) * 1e6));
+		FSEventStreamFlushSync(st); printf("flushed after create\n");
+		FSEventStreamFlushSync(st); printf("flushed after rename\n");
+		FSEventStreamFlushSync(st); printf("flushed after unlink\n");
 		sleep(secs);
 		FSEventStreamStop(st); FSEventStreamInvalidate(st); FSEventStreamRelease(st);
 		printf("events %d\n", nev);

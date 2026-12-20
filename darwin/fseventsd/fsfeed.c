@@ -28,6 +28,7 @@ int main(int argc, char **argv) {
 	else if (!strcmp(op, "rmdir")) { hdr(1); obj(p, 1); if (rmdir(p)) return 4; fin(fd); }
 	else if (!strcmp(op, "chmod")) { if (chmod(p, 0600)) return 4; hdr(2); obj(p, 1); fin(fd); }
 	else if (!strcmp(op, "mv") && q) { hdr(3); obj(p, 1); if (rename(p, q)) return 4; obj(q, 1); fin(fd); }
+	else if (!strcmp(op, "scen") && q) { int f2 = open(p, 0x201 | 0x200, 0644); if (f2 < 0) return 4; write(f2, &one, 1); close(f2); hdr(0); obj(p, 1); fin(fd); hdr(4); obj(p, 1); fin(fd); hdr(3); obj(p, 1); if (rename(p, q)) return 4; obj(q, 1); fin(fd); hdr(1); obj(q, 1); if (unlink(q)) return 4; fin(fd); }
 	else if (!strcmp(op, "raw") && q) { t = (int)strtoul(p, 0, 0); hdr(t); obj(q, 0); fin(fd); }
 	else return 2;
 	return 0;
