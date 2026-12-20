@@ -392,7 +392,7 @@ static void *reader(void *a) {
 		struct { int fd; short ev, rev; } pf = { kfd, 1, 0 }; int pr = poll(&pf, 1, 50); u64 now = now_ms(); int i;
 		if (pr > 0) { long n = read(kfd, tmp, sizeof tmp); if (n > 0) { if (klen + n > kcap) { kcap = (klen + n) * 2; kbuf = realloc(kbuf, kcap); } memcpy(kbuf + klen, tmp, n); klen += n; parse_kernel(); } }
 		lock();
-		for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (!s->used || !s->npend) continue; u64 lat = (u64)(s->latency * 1000.0); if ((s->flags & CF_NODEFER) ? (now - s->lastsend >= lat && now - s->firstms >= 40) || now - s->firstms >= lat : now - s->firstms >= lat) stream_flush(s);	/* NoDefer: the first event of a quiet period leaves after 40 ms, which lets a burst of one operation travel together (Apple's daemon lags about as much behind the kernel) */ }
+		for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (!s->used || !s->npend) continue; u64 lat = (u64)(s->latency * 1000.0); if ((s->flags & CF_NODEFER) ? (now - s->lastsend >= lat && now - s->firstms >= 100) || now - s->firstms >= lat : now - s->firstms >= lat) stream_flush(s);	/* NoDefer: the first event of a quiet period leaves after 100 ms, which lets a burst of one operation travel together (Apple's daemon lags about as much behind the kernel) */ }
 		sweep(0);
 		{ static u64 lastflush; if (now - lastflush > 10000) { for (i = 0; i < nvols; i++) if (vols[i].plen > 12) page_flush(&vols[i]); lastflush = now; } }
 		unlock();
