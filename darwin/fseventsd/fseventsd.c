@@ -1,0 +1,402 @@
+/* fseventsd for pearOS: the FSEvents daemon of macOS 26 (job com.apple.fseventsd, Mach service com.apple.FSEvents).
+ * 1. reads the kernel event stream of /dev/fsevents (FSEVENTS_CLONE; record format of xnu bsd/vfs/vfs_fsevents.c copy_out_kfse, bsd/sys/fsevents.h);
+ * 2. numbers the events, merges them per path and keeps the per-volume history in <volume>/.fseventsd (gzip files of "3SLD" pages named by the next event id, fseventsd-uuid);
+ * 3. serves the Mach routines of Apple's FSEvents.framework client (MIG subsystem "f2d" 66000-66006, callback "d2f" 67000), found by decompiling both sides: docs/development/FSEVENTSD.md.
+ * Plain C, raw Mach messages, no Apple code.  Usage: fseventsd [-d]   Test input: FSEVENTSD_FEED=/path replaces /dev/fsevents (a file or FIFO of kernel records).
+ * Environment: FSEVENTSD_LOG=1 logs to stderr. */
+typedef unsigned int u32; typedef unsigned long u64; typedef unsigned char u8; typedef unsigned short u16; typedef int i32; typedef long i64;
+#define NULL ((void *)0)
+extern u32 bootstrap_port, mach_task_self_;
+extern int bootstrap_check_in(u32, const char *, u32 *);
+extern int mach_msg(void *, int, u32, u32, u32, u32, u32);
+extern void mach_msg_destroy(void *);
+extern int mach_port_allocate(u32, u32, u32 *);
+extern int mach_port_insert_member(u32, u32, u32);
+extern int mach_port_deallocate(u32, u32);
+extern int mach_port_mod_refs(u32, u32, u32, i32);
+extern int mach_port_request_notification(u32, u32, i32, u32, u32, u32, u32 *);
+extern int vm_deallocate(u32, u64, u64);
+extern long read(int, void *, unsigned long); extern long write(int, const void *, unsigned long);
+extern int open(const char *, int, ...); extern int close(int); extern int ioctl(int, unsigned long, ...);
+extern int unlink(const char *); extern int rename(const char *, const char *); extern int mkdir(const char *, int);
+extern int poll(void *, u32, int); extern int gettimeofday(void *, void *); extern int getuid_(void) __asm("_getuid");
+extern int lstat_(const char *, void *) __asm("_lstat$INODE64"); extern int stat_(const char *, void *) __asm("_stat$INODE64");
+extern int getfsstat_(void *, int, int) __asm("_getfsstat$INODE64");
+extern void *opendir(const char *); extern void *readdir_(void *) __asm("_readdir$INODE64"); extern int closedir(void *);
+extern void *malloc(unsigned long); extern void *calloc(unsigned long, unsigned long); extern void *realloc(void *, unsigned long); extern void free(void *);
+extern void *memmove(void *, const void *, unsigned long); extern void *memcpy(void *, const void *, unsigned long); extern void *memset(void *, int, unsigned long); extern int memcmp(const void *, const void *, unsigned long);
+extern unsigned long strlen(const char *); extern int strcmp(const char *, const char *); extern int strncmp(const char *, const char *, unsigned long);
+extern char *strrchr(const char *, int); extern unsigned long strlcpy(char *, const char *, unsigned long);
+extern int snprintf(char *, unsigned long, const char *, ...); extern unsigned long strtoul(const char *, char **, int);
+extern int pthread_create(void *, const void *, void *(*)(void *), void *);
+extern int pthread_mutex_lock(void *); extern int pthread_mutex_unlock(void *);
+extern char *getenv(const char *); extern void exit(int); extern u32 arc4random(void);
+
+/* ---------- constants (xnu bsd/sys/fsevents.h) ---------- */
+enum { FSE_CREATE_FILE, FSE_DELETE, FSE_STAT_CHANGED, FSE_RENAME, FSE_CONTENT_MODIFIED, FSE_EXCHANGE, FSE_FINDER_INFO_CHANGED, FSE_CREATE_DIR, FSE_CHOWN,
+	FSE_XATTR_MODIFIED, FSE_XATTR_REMOVED, FSE_DOCID_CREATED, FSE_DOCID_CHANGED, FSE_UNMOUNT_PENDING, FSE_CLONE, FSE_ACTIVITY, FSE_MAX_EVENTS };
+enum { ARG_VNODE = 1, ARG_STRING, ARG_PATH, ARG_INT32, ARG_INT64, ARG_RAW, ARG_INO, ARG_UID, ARG_DEV, ARG_MODE, ARG_GID, ARG_FINFO, ARG_AUDIT_TOKEN, ARG_DONE = 0xb33f };
+#define FSEVENTS_CLONE 0x80187301UL
+/* flags the daemon sends to the client: the encoding Apple's FSEvents.framework decodes in implementation_callback_rpc (docs/development/FSEVENTSD.md) */
+#define W_CREATED 0x1u
+#define W_REMOVED 0x2u
+#define W_INODEMETA 0x4u
+#define W_RENAMED 0x8u
+#define W_MODIFIED 0x10u
+#define W_FINDERINFO 0x40u
+#define W_CREATED_DIR 0x80u
+#define W_CHOWN 0x100u
+#define W_XATTR 0x200u
+#define W_XATTR_REMOVED 0x400u
+#define W_CLONED 0x4000u
+#define W_LASTHLINK 0x80000u
+#define W_HLINK 0x100000u
+#define W_OWN 0x200000u
+#define W_SYMLINK 0x400000u
+#define W_FILE 0x800000u
+#define W_DIR 0x1000000u
+#define W_MOUNT 0x2000000u
+#define W_UNMOUNT 0x4000000u
+#define W_HISTORYDONE 0x8000000u
+#define W_WRAPPED 0x10000000u
+#define W_MUSTSCAN 0x20000000u
+#define W_USERDROP 0x40000000u
+#define W_KERNDROP 0x80000000u
+#define CF_FILEEVENTS 0x10u
+#define CF_NODEFER 0x2u
+#define CF_IGNORESELF 0x8u
+#define CF_MARKSELF 0x20u
+#define MERGE_MS 3000
+#define RING 65536
+#define MAXSTREAM 128
+
+static int logon;
+static char *dupstr(const char *s) { unsigned long n = strlen(s) + 1; char *p = malloc(n); if (p) memcpy(p, s, n); return p; }
+static void out(const char *s) { write(2, s, strlen(s)); }
+static void lg(const char *fmt, u64 a, u64 b) { char t[256]; if (!logon) return; snprintf(t, sizeof t, fmt, a, b); out("fseventsd: "); out(t); out("\n"); }
+static u64 now_ms(void) { u64 tv[2]; gettimeofday(tv, NULL); return tv[0] * 1000 + (tv[1] % 1000000) / 1000; }
+static u64 now_s(void) { u64 tv[2]; gettimeofday(tv, NULL); return tv[0]; }
+static u8 mtx[64]; static void lock(void) { pthread_mutex_lock(mtx); } static void unlock(void) { pthread_mutex_unlock(mtx); }
+
+/* ---------- crc32 of the page header (MSB first, polynomial 0x04c11db7, init 0, no final xor, 0 -> 1: fseventsd 0x100003ecd / 0x100010ed3) ---------- */
+static u32 crctab[256];
+static void crcinit(void) { u32 i, j, u; for (i = 0; i < 256; i++) { u = i << 24; for (j = 0; j < 8; j++) u = (u & 0x80000000u) ? (u << 1) ^ 0x04c11db7u : u << 1; crctab[i] = u; } }
+static u32 pagecrc(const u8 *b, u32 n) { u32 u = 0, i; for (i = 0; i < n; i++) u = (u << 8) ^ crctab[(u8)(b[i] ^ (u >> 24))]; return u + (u == 0); }
+static u32 gzcrc32(const u8 *b, u64 n, u32 c) { u32 i, k; c = ~c; for (i = 0; i < n; i++) { c ^= b[i]; for (k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0 - (c & 1))); } return ~c; }
+
+/* ---------- gzip: write stored deflate blocks (valid gzip, readable by gzread), read any deflate (own inflate) ---------- */
+typedef struct { const u8 *in; u64 n, pos; u32 bit, nb; u8 *out; u64 olen, ocap; int err; } inf_t;
+static int getbits(inf_t *s, int need) { u32 v = s->bit; while ((int)s->nb < need) { if (s->pos >= s->n) { s->err = 1; return 0; } v |= (u32)s->in[s->pos++] << s->nb; s->nb += 8; } s->bit = v >> need; s->nb -= need; return v & ((1u << need) - 1); }
+typedef struct { u16 count[16], sym[320]; } huff_t;
+static void hbuild(huff_t *h, const u8 *len, int n) { int i, offs[16]; memset(h->count, 0, sizeof h->count); for (i = 0; i < n; i++) h->count[len[i]]++; h->count[0] = 0; offs[1] = 0; for (i = 1; i < 15; i++) offs[i + 1] = offs[i] + h->count[i]; for (i = 0; i < n; i++) if (len[i]) h->sym[offs[len[i]]++] = i; }
+static int hdec(inf_t *s, huff_t *h) { int code = 0, first = 0, index = 0, len; for (len = 1; len <= 15; len++) { code |= getbits(s, 1); int c = h->count[len]; if (s->err) return -1; if (code - c < first) return h->sym[index + (code - first)]; index += c; first += c; first <<= 1; code <<= 1; } return -1; }
+static void oput(inf_t *s, u8 c) { if (s->olen == s->ocap) { s->ocap = s->ocap ? s->ocap * 2 : 65536; s->out = realloc(s->out, s->ocap); if (!s->out) { s->err = 1; return; } } s->out[s->olen++] = c; }
+static const u16 lbase[] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258}, lext[] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+static const u16 dbase[] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577}, dext[] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+static void codes(inf_t *s, huff_t *l, huff_t *d) { int sym; while (!s->err) { sym = hdec(s, l); if (sym < 0) { s->err = 1; return; } if (sym < 256) oput(s, sym); else if (sym == 256) return; else { sym -= 257; if (sym >= 29) { s->err = 1; return; } int len = lbase[sym] + getbits(s, lext[sym]); int ds = hdec(s, d); if (ds < 0 || ds >= 30) { s->err = 1; return; } u64 dist = dbase[ds] + getbits(s, dext[ds]); if (dist > s->olen) { s->err = 1; return; } while (len--) oput(s, s->out[s->olen - dist]); } } }
+static void inflate_one(inf_t *s) {
+	int last;
+	do {
+		last = getbits(s, 1); int type = getbits(s, 2);
+		if (type == 0) { s->bit = 0; s->nb = 0; if (s->pos + 4 > s->n) { s->err = 1; return; } u32 len = s->in[s->pos] | s->in[s->pos + 1] << 8; s->pos += 4; if (s->pos + len > s->n) { s->err = 1; return; } while (len--) oput(s, s->in[s->pos++]); }
+		else if (type == 1) { static huff_t l, d; static int init; if (!init) { u8 ln[320]; int i; for (i = 0; i < 144; i++) ln[i] = 8; for (; i < 256; i++) ln[i] = 9; for (; i < 280; i++) ln[i] = 7; for (; i < 288; i++) ln[i] = 8; hbuild(&l, ln, 288); for (i = 0; i < 30; i++) ln[i] = 5; hbuild(&d, ln, 30); init = 1; } codes(s, &l, &d); }
+		else if (type == 2) { static const u8 ord[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15}; u8 ln[320]; huff_t lc, l, d; int nl = getbits(s, 5) + 257, nd = getbits(s, 5) + 1, nc = getbits(s, 4) + 4, i; if (nl > 286 || nd > 30) { s->err = 1; return; }
+			memset(ln, 0, sizeof ln); for (i = 0; i < nc; i++) ln[ord[i]] = getbits(s, 3); hbuild(&lc, ln, 19); i = 0;
+			while (i < nl + nd && !s->err) { int sym = hdec(s, &lc); if (sym < 0) { s->err = 1; return; } if (sym < 16) ln[i++] = sym; else { int rep, v = 0; if (sym == 16) { if (!i) { s->err = 1; return; } v = ln[i - 1]; rep = 3 + getbits(s, 2); } else if (sym == 17) rep = 3 + getbits(s, 3); else rep = 11 + getbits(s, 7); if (i + rep > nl + nd) { s->err = 1; return; } while (rep--) ln[i++] = v; } }
+			hbuild(&l, ln, nl); hbuild(&d, ln + nl, nd); codes(s, &l, &d); }
+		else { s->err = 1; return; }
+	} while (!last && !s->err);
+	s->bit = 0; s->nb = 0;
+}
+/* gunzip a whole buffer (several members): returns malloc'd data, *len; NULL on error */
+static u8 *gunzip(const u8 *b, u64 n, u64 *len) {
+	inf_t s; memset(&s, 0, sizeof s); s.in = b; s.n = n;
+	while (s.pos + 18 <= n) { if (b[s.pos] != 0x1f || b[s.pos + 1] != 0x8b || b[s.pos + 2] != 8) { s.err = 1; break; } u8 fl = b[s.pos + 3]; s.pos += 10;
+		if (fl & 4) { u32 x = b[s.pos] | b[s.pos + 1] << 8; s.pos += 2 + x; } if (fl & 8) { while (s.pos < n && b[s.pos++]) ; } if (fl & 16) { while (s.pos < n && b[s.pos++]) ; } if (fl & 2) s.pos += 2;
+		inflate_one(&s); if (s.err) break; s.pos += 8; }
+	if (s.err && !s.olen) { free(s.out); return NULL; }
+	*len = s.olen; return s.out ? s.out : malloc(1);
+}
+static u8 *gzip_stored(const u8 *d, u64 n, u64 *len) {
+	u64 nblk = (n + 65534) / 65535 + (n == 0), i, o = 0; u8 *p = malloc(10 + nblk * 5 + n + 8); u32 c = gzcrc32(d, n, 0);
+	if (!p) return NULL; p[0] = 0x1f; p[1] = 0x8b; p[2] = 8; memset(p + 3, 0, 6); p[9] = 3; o = 10;
+	for (i = 0; i < nblk || (n == 0 && i == 0); i++) { u64 k = n - i * 65535; if (k > 65535) k = 65535; p[o++] = (i + 1 == nblk); p[o++] = k & 255; p[o++] = k >> 8; p[o++] = ~k & 255; p[o++] = (~k >> 8) & 255; memcpy(p + o, d + i * 65535, k); o += k; }
+	memcpy(p + o, &c, 4); o += 4; u32 isz = (u32)n; memcpy(p + o, &isz, 4); o += 4; *len = o; return p;
+}
+
+/* ---------- events and the merged log (one entry per path, merged while it is younger than MERGE_MS) ---------- */
+typedef struct { u64 id, ino, ms; u32 flags, docid, pid; u32 dev; char *path; } ent_t;
+static ent_t ring[RING]; static u64 nextid = 1; static u32 ringhead;			/* ring[(head-1)] is the newest */
+static u64 lastid(void) { return nextid - 1; }
+
+typedef struct { u32 dev; char mnt[1024]; char uuid[37]; char dir[1100]; int ignored, nolog; u8 *page; u32 plen, pcap; u64 pmax; u64 filebytes; char curfile[1200]; u64 curmax; } vol_t;
+static vol_t vols[16]; static int nvols;
+
+static void rescan_mounts(void) {
+	static u8 buf[2168 * 64]; int n = getfsstat_(buf, sizeof buf, 2), i;
+	for (i = 0; i < n; i++) { u8 *e = buf + (u64)i * 2168; u32 dev = *(u32 *)(e + 48); const char *mnt = (const char *)(e + 88), *fs = (const char *)(e + 72); int j; for (j = 0; j < nvols; j++) if (vols[j].dev == dev) break;
+		if (j == nvols) { if (nvols == 16) continue; if (!strcmp(fs, "devfs") || !strcmp(fs, "autofs") || !strcmp(fs, "fdescfs")) continue; memset(&vols[j], 0, sizeof vols[j]); vols[j].dev = dev; nvols++; strlcpy(vols[j].mnt, mnt, sizeof vols[j].mnt); } }
+}
+static void uuid_make(char *o) { u8 b[16]; u32 i; for (i = 0; i < 4; i++) { u32 r = arc4random(); memcpy(b + i * 4, &r, 4); } b[6] = (b[6] & 15) | 0x40; b[8] = (b[8] & 0x3f) | 0x80; snprintf(o, 37, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]); }
+static int vol_open(vol_t *v) {		/* creates <mnt>/.fseventsd and fseventsd-uuid as Apple's does; ignore / no_log marker files are honoured */
+	u8 st[144]; char p[1300]; int fd;
+	if (v->dir[0]) return 0;
+	snprintf(v->dir, sizeof v->dir, "%s%s.fseventsd", v->mnt, v->mnt[1] ? "/" : "");
+	snprintf(p, sizeof p, "%s/ignore", v->dir); if (!lstat_(p, st)) { v->ignored = 1; return 0; }
+	snprintf(p, sizeof p, "%s/no_log", v->dir); if (!lstat_(p, st)) v->nolog = 1;
+	if (lstat_(v->dir, st) && mkdir(v->dir, 0700)) { v->ignored = 1; return -1; }
+	snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir); fd = open(p, 0, 0);
+	if (fd >= 0) { long n = read(fd, v->uuid, 36); close(fd); if (n != 36) v->uuid[0] = 0; else v->uuid[36] = 0; }
+	if (!v->uuid[0]) { uuid_make(v->uuid); fd = open(p, 0x601, 0600); if (fd >= 0) { write(fd, v->uuid, 36); close(fd); } }
+	return 0;
+}
+static vol_t *vol_for(u32 dev, int create) {
+	int i; for (i = 0; i < nvols; i++) if (vols[i].dev == dev) { vol_open(&vols[i]); return &vols[i]; }
+	if (!create) return NULL; rescan_mounts(); for (i = 0; i < nvols; i++) if (vols[i].dev == dev) { vol_open(&vols[i]); return &vols[i]; }
+	return NULL;
+}
+static const char *volrel(vol_t *v, const char *p) { unsigned long m = strlen(v->mnt); if (m > 1 && !strncmp(p, v->mnt, m) && (p[m] == '/' || !p[m])) p += m; while (*p == '/') p++; return p; }
+
+/* page: records path\0 id(8) flags(4) ino(8) docid(4); header "3SLD" crc32 length (le) */
+static void page_add(vol_t *v, ent_t *e) {
+	const char *rp = volrel(v, e->path); u32 need = strlen(rp) + 1 + 24;
+	if (v->plen + need > 0x3ffff || !v->page) { if (v->page && v->plen > 12) { /* flushed by the caller */ } }
+	if (v->pcap < v->plen + need + 16) { v->pcap = (v->plen + need + 16) * 2; if (v->pcap < 0x40000) v->pcap = 0x40000; v->page = realloc(v->page, v->pcap); }
+	if (!v->plen) { memcpy(v->page, "3SLD", 4); memset(v->page + 4, 0, 8); v->plen = 12; }
+	u8 *p = v->page + v->plen; memcpy(p, rp, need - 24); p += need - 24; memcpy(p, &e->id, 8); memcpy(p + 8, &e->flags, 4); memcpy(p + 12, &e->ino, 8); memcpy(p + 20, &e->docid, 4); v->plen += need;
+	if (e->id > v->pmax) v->pmax = e->id;
+}
+static void page_flush(vol_t *v) {
+	char np[1300]; int fd; u64 gl; u8 *gz;
+	if (!v->plen || v->nolog || v->ignored) { v->plen = 0; return; }
+	memcpy(v->page + 8, &v->plen, 4); u32 z = 0; memcpy(v->page + 4, &z, 4); u32 c = pagecrc(v->page, v->plen); memcpy(v->page + 4, &c, 4);
+	gz = gzip_stored(v->page, v->plen, &gl); if (!gz) return;
+	if (!v->curfile[0] || v->filebytes >= 0x400000) { snprintf(v->curfile, sizeof v->curfile, "%s/%016lx", v->dir, v->pmax + 1); v->filebytes = 0; }
+	fd = open(v->curfile, 0x209, 0600);	/* O_WRONLY|O_CREAT|O_APPEND */
+	if (fd >= 0) { write(fd, gz, gl); close(fd); v->filebytes += v->plen; snprintf(np, sizeof np, "%s/%016lx", v->dir, v->pmax + 1); if (strcmp(np, v->curfile)) { rename(v->curfile, np); strlcpy(v->curfile, np, sizeof v->curfile); } }
+	free(gz); v->plen = 0;
+}
+
+/* ---------- streams ---------- */
+typedef struct { u64 id; u32 flags; char *path; } pend_t;
+typedef struct { int used; u32 d2f, priv, pid, uid, dev; u32 flags; u64 since; double latency; int np, nx; char *paths[64], *excl[64]; pend_t *pend; int npend, cpend; u64 firstms, lastsend, lastdelivered; int historydone_sent; } stream_t;
+static stream_t streams[MAXSTREAM]; static u32 pset;
+
+static const u8 ndr[8] = {0, 0, 0, 0, 1, 0, 0, 0};
+static int under(const char *p, const char *root) { unsigned long n = strlen(root); while (n > 1 && root[n - 1] == '/') n--; if (n == 1 && root[0] == '/') return 1; return !strncmp(p, root, n) && (p[n] == '/' || p[n] == 0); }
+static void send_batch(stream_t *s, pend_t *pe, int n) {
+	u32 *off = malloc(4 * n + 4), *fl = malloc(4 * n + 4); u64 *ids = malloc(8 * n + 8); u64 tot = 0; int i; char *blob; u8 m[128]; u32 *w = (u32 *)m; u64 z;
+	for (i = 0; i < n; i++) tot += strlen(pe[i].path) + 1;
+	blob = malloc(tot + 1); tot = 0;
+	for (i = 0; i < n; i++) { unsigned long l = strlen(pe[i].path) + 1; off[i] = tot; memcpy(blob + tot, pe[i].path, l); tot += l; fl[i] = pe[i].flags; ids[i] = pe[i].id; if (pe[i].id > s->lastdelivered) s->lastdelivered = pe[i].id; }
+	memset(m, 0, sizeof m);
+	w[0] = 0x80000013; w[1] = 0x78; w[2] = s->d2f; w[3] = 0; w[5] = 67000; w[6] = 4;
+	void *ptr[4] = { off, fl, ids, blob }; u32 sz[4] = { 4 * n, 4 * n, 8 * n, (u32)tot };
+	for (i = 0; i < 4; i++) { u32 *d = w + 7 + i * 4; z = (u64)ptr[i]; memcpy(d, &z, 8); d[2] = 0x01000100; d[3] = sz[i]; }
+	memcpy(m + 92, ndr, 8); w[25] = n; w[26] = n; w[27] = n; w[28] = n; w[29] = (u32)tot;
+	int kr = mach_msg(m, 0x11, 0x78, 0, 0, 2000, 0);
+	if (kr) { lg("send to client failed 0x%lx (%ld events)", (u64)kr, n); mach_msg_destroy(m); }
+	free(off); free(fl); free(ids); free(blob);
+}
+static void stream_flush(stream_t *s) { int i; if (!s->npend) return; send_batch(s, s->pend, s->npend); for (i = 0; i < s->npend; i++) free(s->pend[i].path); s->npend = 0; s->firstms = 0; s->lastsend = now_ms(); }
+static void stream_queue(stream_t *s, u64 id, u32 flags, const char *path) {
+	int i; for (i = 0; i < s->npend; i++) if (!strcmp(s->pend[i].path, path)) { s->pend[i].flags |= flags; if (id > s->pend[i].id) s->pend[i].id = id; return; }
+	if (s->npend == s->cpend) { s->cpend = s->cpend ? s->cpend * 2 : 64; s->pend = realloc(s->pend, s->cpend * sizeof *s->pend); }
+	s->pend[s->npend].id = id; s->pend[s->npend].flags = flags; s->pend[s->npend].path = dupstr(path); s->npend++; if (!s->firstms) s->firstms = now_ms();
+}
+static void stream_free(stream_t *s) { int i; for (i = 0; i < s->npend; i++) free(s->pend[i].path); free(s->pend); for (i = 0; i < s->np; i++) free(s->paths[i]); for (i = 0; i < s->nx; i++) free(s->excl[i]); memset(s, 0, sizeof *s); }
+static void stream_drop(stream_t *s) { if (s->priv) mach_port_mod_refs(mach_task_self_, s->priv, 1, -1); if (s->d2f) mach_port_deallocate(mach_task_self_, s->d2f); stream_free(s); }
+
+/* does the event (path, flags) concern stream s, and what does the stream get */
+static void deliver_entry(stream_t *s, ent_t *e, int history) {
+	int i; u32 fl = e->flags; char tmp[1100]; const char *p = e->path;
+	if (s->dev) { vol_t *v = vol_for(s->dev, 1); if (!v || v->dev != e->dev) return; tmp[0] = '/'; strlcpy(tmp + 1, volrel(v, e->path), sizeof tmp - 1); p = tmp; }
+	for (i = 0; i < s->np; i++) if (under(p, s->paths[i])) break;
+	if (i == s->np) return;
+	for (i = 0; i < s->nx; i++) if (under(p, s->excl[i])) return;
+	if (!history) { if ((s->flags & CF_IGNORESELF) && e->pid == s->pid) return; }
+	if ((s->flags & CF_MARKSELF) && e->pid == s->pid) fl |= W_OWN;
+	if (!(s->flags & CF_FILEEVENTS)) {	/* directory level: the containing directory, trailing slash, no flags (observed on the Mac) */
+		char d[1100]; strlcpy(d, p, sizeof d); char *sl = strrchr(d, '/'); if (!sl) return; sl[1] = 0;
+				stream_queue(s, e->id, 0, d); return; }
+	stream_queue(s, e->id, fl, p);
+}
+
+static void ring_put(ent_t *e) { ent_t *r = &ring[ringhead % RING]; if (r->path) free(r->path); *r = *e; r->path = dupstr(e->path); ringhead++; }
+static ent_t *ring_find(const char *path, u64 now) {	/* newest entry of this path younger than the merge window */
+	u32 i, n = ringhead < RING ? ringhead : RING; if (n > 4096) n = 4096;
+	for (i = 1; i <= n; i++) { ent_t *r = &ring[(ringhead - i) % RING]; if (now - r->ms > MERGE_MS) break; if (r->path && !strcmp(r->path, path)) return r; }
+	return NULL;
+}
+static void log_event(u32 dev, u32 pid, const char *path, u32 flags, u64 ino, u32 docid) {
+	u64 now = now_ms(); ent_t *r = ring_find(path, now); ent_t e; int i;
+	if (r && r->dev == dev) { r->flags |= flags; r->id = nextid++; r->ms = now; r->pid = pid; if (ino) r->ino = ino; e = *r; }
+	else { memset(&e, 0, sizeof e); e.id = nextid++; e.flags = flags; e.path = (char *)path; e.dev = dev; e.pid = pid; e.ino = ino; e.docid = docid; e.ms = now; ring_put(&e); e = ring[(ringhead - 1) % RING]; }
+	vol_for(dev, 1);
+	for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].historydone_sent) deliver_entry(&streams[i], &e, 0);
+}
+
+/* ---------- kernel records -> events ---------- */
+typedef struct { char path[1100]; u32 dev; u64 ino; i32 mode; u32 uid, docid; int have; } grp_t;
+static u32 flags_for(int type, int second, i32 mode) {
+	u32 f = 0;
+	switch (type) { case FSE_CREATE_FILE: f = W_CREATED; break; case FSE_CREATE_DIR: f = W_CREATED_DIR; break; case FSE_DELETE: f = W_REMOVED; break; case FSE_STAT_CHANGED: f = W_INODEMETA; break;
+	case FSE_RENAME: case FSE_EXCHANGE: f = W_RENAMED; break; case FSE_CONTENT_MODIFIED: f = W_MODIFIED; break; case FSE_FINDER_INFO_CHANGED: f = W_FINDERINFO; break; case FSE_CHOWN: f = W_CHOWN; break;
+	case FSE_XATTR_MODIFIED: f = W_XATTR; break; case FSE_XATTR_REMOVED: f = W_XATTR_REMOVED; break; case FSE_CLONE: f = second ? W_CREATED | W_CLONED : 0; break; case FSE_DOCID_CREATED: case FSE_DOCID_CHANGED: f = W_INODEMETA; break; }
+	switch (mode & 0170000) { case 0100000: f |= W_FILE; break; case 040000: f |= W_DIR; break; case 0120000: f |= W_SYMLINK; break; }
+	if (mode & (i32)0x80000000) f |= W_HLINK; if (mode & 0x40000000) f |= W_LASTHLINK; if (mode & 0x08000000) f |= W_CLONED;
+	return f;
+}
+static u8 *kbuf; static u64 klen, kcap;
+static void handle_record(int type, u32 pid, grp_t *g, int ng) {
+	int i; if (type == FSE_ACTIVITY || type == FSE_UNMOUNT_PENDING) return;
+	if ((type == FSE_RENAME || type == FSE_EXCHANGE || type == FSE_CLONE) && ng >= 2) { for (i = 0; i < 2; i++) if (g[i].path[0]) log_event(g[i].dev ? g[i].dev : g[0].dev, pid, g[i].path, flags_for(type, i, g[i].mode ? g[i].mode : g[0].mode), g[i].ino, g[i].docid); return; }
+	if (ng >= 1 && g[0].path[0]) log_event(g[0].dev, pid, g[0].path, flags_for(type, 0, g[0].mode), g[0].ino, g[0].docid);
+}
+static void parse_kernel(void) {	/* int32 type, int32 pid, args (u16 type, u16 len, data)..., u16 FSE_ARG_DONE */
+	u64 pos = 0;
+	while (klen - pos >= 10) {
+		u8 *p = kbuf + pos, *end = kbuf + klen; i32 type; u32 pid; grp_t g[2]; int ng = 0, done = 0; memset(g, 0, sizeof g);
+		memcpy(&type, p, 4); memcpy(&pid, p + 4, 4); p += 8; type &= 0xfff;
+		while (p + 2 <= end) {
+			u16 at, len; memcpy(&at, p, 2); if (at == ARG_DONE) { p += 2; done = 1; break; } if (p + 4 > end) break; memcpy(&len, p + 2, 2); if (p + 4 + len > end) break; u8 *d = p + 4; grp_t *c = ng ? &g[ng - 1] : &g[0];
+			if (at == ARG_STRING || at == ARG_PATH) { if (ng == 2) ng = 2; else ng++; c = &g[ng - 1]; unsigned long l = len; if (l >= sizeof c->path) l = sizeof c->path - 1; memcpy(c->path, d, l); c->path[l] = 0; c->have = 1; }
+			else if (at == ARG_DEV && len == 4) memcpy(&c->dev, d, 4); else if (at == ARG_INO && len == 8) memcpy(&c->ino, d, 8); else if (at == ARG_MODE && len == 4) memcpy(&c->mode, d, 4);
+			else if (at == ARG_UID && len == 4) memcpy(&c->uid, d, 4); else if (at == ARG_GID && len == 4) memcpy(&c->docid, d, 4);
+			else if (at == ARG_FINFO && len >= 24) { memcpy(&c->ino, d, 8); memcpy(&c->dev, d + 8, 4); memcpy(&c->mode, d + 12, 4); memcpy(&c->uid, d + 16, 4); memcpy(&c->docid, d + 20, 4); }
+			p += 4 + len;
+		}
+		if (!done) break;
+		lock(); handle_record(type, pid, g, ng); unlock(); pos = p - kbuf;
+	}
+	if (pos) { memmove(kbuf, kbuf + pos, klen - pos); klen -= pos; }
+}
+
+/* ---------- finalising entries into the volume pages, and the history on disk ---------- */
+static u32 pagedhead; static u64 startid;
+static void sweep(int all) {
+	u64 now = now_ms(); int i;
+	if (ringhead - pagedhead > RING) pagedhead = ringhead - RING;
+	while (pagedhead < ringhead) { ent_t *r = &ring[pagedhead % RING]; if (!all && now - r->ms <= MERGE_MS) break; vol_t *v = vol_for(r->dev, 0); if (v && !v->ignored) { page_add(v, r); if (v->plen > 0x3e000) page_flush(v); } pagedhead++; }
+	for (i = 0; i < nvols; i++) if (all && vols[i].plen > 12) page_flush(&vols[i]);
+}
+static int hexname(const char *n, u64 *v) { int i; u64 x = 0; for (i = 0; i < 16; i++) { char c = n[i]; if (c >= '0' && c <= '9') x = x * 16 + (c - '0'); else if (c >= 'a' && c <= 'f') x = x * 16 + c - 'a' + 10; else return 0; } if (n[16]) return 0; *v = x; return 1; }
+static u8 *readfile(const char *p, u64 *n) { u8 st[144]; int fd = open(p, 0, 0); u8 *b; long r; u64 sz, got = 0; if (fd < 0) return NULL; if (stat_(p, st)) { close(fd); return NULL; } memcpy(&sz, st + 96, 8); b = malloc(sz + 1); while (b && got < sz && (r = read(fd, b + got, sz - got)) > 0) got += r; close(fd); *n = got; return b; }
+typedef void (*rec_cb)(void *ctx, u64 id, u32 flags, u64 ino, u32 docid, const char *path);
+static void each_record(const char *file, rec_cb cb, void *ctx) {	/* every record of a log file: pages "3SLD", crc checked */
+	u64 n, un, o = 0; u8 *g = readfile(file, &n), *d; if (!g) return; d = gunzip(g, n, &un); free(g); if (!d) return;
+	while (o + 12 <= un) { u32 len, crc, c2; memcpy(&crc, d + o + 4, 4); memcpy(&len, d + o + 8, 4); if (memcmp(d + o, "3SLD", 4) || len < 12 || o + len > un) break;
+		u8 *pg = d + o; u32 z = 0; memcpy(pg + 4, &z, 4); c2 = pagecrc(pg, len); memcpy(pg + 4, &crc, 4); if (c2 != crc) { o += len; continue; }
+		u8 *p = pg + 12, *e = pg + len; while (p < e) { char *path = (char *)p; u64 pl = strlen(path); if (p + pl + 25 > e) break; u8 *q = p + pl + 1; u64 id, ino; u32 fl, doc; memcpy(&id, q, 8); memcpy(&fl, q + 8, 4); memcpy(&ino, q + 12, 8); memcpy(&doc, q + 20, 4); cb(ctx, id, fl, ino, doc, path); p = q + 24; }
+		o += len; }
+	free(d);
+}
+typedef struct { stream_t *s; vol_t *v; u64 since, below; u64 maxid; } rep_t;
+static void rep_cb(void *c, u64 id, u32 fl, u64 ino, u32 doc, const char *path) {
+	rep_t *r = c; if (id <= r->since || id >= r->below) return; char full[1300]; snprintf(full, sizeof full, "%s%s%s", r->v->mnt, r->v->mnt[1] ? "/" : "", path);
+	ent_t e; memset(&e, 0, sizeof e); e.id = id; e.flags = fl; e.ino = ino; e.docid = doc; e.path = full; e.dev = r->v->dev; deliver_entry(r->s, &e, 1); if (id > r->maxid) r->maxid = id;
+}
+static int cmp_pend(const void *a, const void *b) { u64 x = ((const pend_t *)a)->id, y = ((const pend_t *)b)->id; return x < y ? -1 : x > y; }
+extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
+static void replay(stream_t *s) {
+	int i, k; rep_t r; u64 below = startid, last = 0; u32 n = ringhead < RING ? ringhead : RING;
+	if (n && ring[(ringhead - n) % RING].id < below) below = ring[(ringhead - n) % RING].id;
+	for (i = 0; i < nvols; i++) { vol_t *v = &vols[i]; vol_open(v); if (v->ignored) continue; void *d = opendir(v->dir); if (!d) continue; u8 *de; r.s = s; r.v = v; r.since = s->since; r.below = below; r.maxid = 0;
+		while ((de = readdir_(d))) { u64 nm; if (hexname((char *)de + 21, &nm) && nm > s->since) { char f[1400]; snprintf(f, sizeof f, "%s/%s", v->dir, (char *)de + 21); each_record(f, rep_cb, &r); } } closedir(d); if (r.maxid > last) last = r.maxid; }
+	for (k = 0; k < (int)n; k++) { ent_t *e = &ring[(ringhead - n + k) % RING]; if (e->path && e->id > s->since) { deliver_entry(s, e, 1); if (e->id > last) last = e->id; } }
+	if (s->npend > 1) qsort(s->pend, s->npend, sizeof *s->pend, cmp_pend);
+	stream_queue(s, last ? last : lastid(), W_HISTORYDONE, s->dev ? "/" : s->paths[0]);
+	s->historydone_sent = 1; stream_flush(s);
+}
+
+/* ---------- the Mach side ---------- */
+static u32 *reply_simple(u32 *r, u32 *q, u32 size, int kr) { u32 i; for (i = 0; i < size / 4 + 2; i++) r[i] = 0; r[0] = 0x12; r[1] = size; r[2] = q[2]; r[5] = q[5] + 100; r[7] = 1; r[8] = (u32)kr; return r; }
+static stream_t *by_priv(u32 p) { int i; for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].priv == p) return &streams[i]; return NULL; }
+static int do_register(u32 *q, u32 uid, u32 pid, u32 *rep) {
+	u64 a1, a2, a3, a4; u32 s1, s2, s3, s4, d2f, dev, np, totlen, nx, xlen, flags; u64 latbits, since; u8 *m = (u8 *)q; int i, slot = -1, kr = 0x10000003; double lat;
+	if ((i32)q[0] >= 0 || q[6] != 5 || q[1] != 0xa0) return kr;
+	memcpy(&a1, m + 40, 8); s1 = q[13]; memcpy(&a2, m + 56, 8); s2 = q[17]; memcpy(&a3, m + 72, 8); s3 = q[21]; memcpy(&a4, m + 88, 8); s4 = q[25];
+	d2f = q[7]; memcpy(&dev, m + 112, 4); memcpy(&np, m + 116, 4); memcpy(&totlen, m + 124, 4); memcpy(&nx, m + 128, 4); memcpy(&xlen, m + 136, 4); memcpy(&latbits, m + 140, 8); memcpy(&flags, m + 148, 4); memcpy(&since, m + 152, 8);
+	/* descriptor sizes are at +52 (idx 13), +68 (17), +84 (21), +100 (25): the MIG layout of the request */
+	if (np == 0 || np > 0x1000 || s1 != np * 4 || totlen != s2 || s2 > 0x400000 || s4 > 0x400000 || s3 != nx * 4 || nx > 0x1000) goto fail;
+	for (i = 0; i < MAXSTREAM; i++) if (!streams[i].used) { slot = i; break; }
+	if (slot < 0) goto fail;
+	{ stream_t *s = &streams[slot]; u32 *o1 = (u32 *)a1, *o3 = (u32 *)a3; const char *b2 = (const char *)a2, *b4 = (const char *)a4; u32 priv = 0, prev = 0;
+	  memset(s, 0, sizeof *s);
+	  for (i = 0; i < (int)np && i < 64; i++) { if (o1[i] >= s2) goto bad; s->paths[s->np++] = dupstr(b2 + o1[i]); }
+	  for (i = 0; i < (int)nx && i < 64; i++) { if (o3[i] >= s4) goto bad; s->excl[s->nx++] = dupstr(b4 + o3[i]); }
+	  if (mach_port_allocate(mach_task_self_, 1, &priv)) goto bad;
+	  mach_port_insert_member(mach_task_self_, priv, pset); mach_port_request_notification(mach_task_self_, priv, 70, 1, priv, 0x15, &prev); if (prev) mach_port_deallocate(mach_task_self_, prev);
+	  memcpy(&lat, &latbits, 8); s->used = 1; s->d2f = d2f; s->priv = priv; s->pid = pid; s->uid = uid; s->dev = dev; s->flags = flags; s->since = since; s->latency = lat;
+	  if (since == ~0UL) s->historydone_sent = 1; else replay(s);
+	  for (i = 0; i < 16; i++) rep[i] = 0; rep[0] = 0x80000012; rep[1] = 0x28; rep[2] = q[2]; rep[5] = 66100; rep[6] = 1; rep[7] = priv; rep[9] = 0x00140000;
+	  if (a1) vm_deallocate(mach_task_self_, a1, s1); if (a2) vm_deallocate(mach_task_self_, a2, s2); if (a3) vm_deallocate(mach_task_self_, a3, s3); if (a4) vm_deallocate(mach_task_self_, a4, s4);
+	  lg("registered stream %ld (%ld paths)", slot, np); return 0;
+bad:	  stream_free(s); }
+fail:	if (a1) vm_deallocate(mach_task_self_, a1, s1); if (a2) vm_deallocate(mach_task_self_, a2, s2); if (a3) vm_deallocate(mach_task_self_, a3, s3); if (a4) vm_deallocate(mach_task_self_, a4, s4);
+	if (d2f) mach_port_deallocate(mach_task_self_, d2f);
+	return kr;
+}
+static void last_before(u32 dev, u64 t, u64 *res) {
+	vol_t *v = vol_for(dev, 1); u64 names[256], best = 0; int n = 0, i; *res = 0; if (!v || v->ignored) return;
+	void *d = opendir(v->dir); u8 *de; if (!d) return; while ((de = readdir_(d)) && n < 256) { u64 nm; if (hexname((char *)de + 21, &nm)) names[n++] = nm; } closedir(d);
+	for (i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (names[j] < names[i]) { u64 x = names[i]; names[i] = names[j]; names[j] = x; }
+	for (i = n - 1; i >= 0; i--) { char f[1400]; u8 st[144]; u64 ct, sz; snprintf(f, sizeof f, "%s/%016lx", v->dir, names[i]); if (lstat_(f, st)) continue; memcpy(&ct, st + 64, 8); memcpy(&sz, st + 96, 8); if (ct <= t && (i64)sz > 0) { best = names[i]; break; } }
+	if (best) *res = best;	/* max id in the file + 1 = the file's name (fseventsd 0x10000946c returns the highest id it reads, plus one) */
+}
+static void purge_events(u32 dev, u64 upto) {
+	vol_t *v = vol_for(dev, 1); void *d; u8 *de; if (!v || v->ignored) return; d = opendir(v->dir); if (!d) return;
+	while ((de = readdir_(d))) { u64 nm; if (hexname((char *)de + 21, &nm) && (upto == ~0UL || nm < upto)) { char f[1400]; snprintf(f, sizeof f, "%s/%s", v->dir, (char *)de + 21); unlink(f); if (!strcmp(f, v->curfile)) v->curfile[0] = 0; } } closedir(d);
+}
+static void serve(void) {
+	static u32 buf[4096]; u32 rep[32]; u32 *q = buf;
+	for (;;) {
+		u32 id, size, local, *tr, uid, pid;
+		if (mach_msg(buf, 2 | 0x100000 | 0x03000000, 0, sizeof buf, pset, 0, 0) != 0) continue;
+		id = buf[5]; size = buf[1]; local = buf[3]; tr = buf + ((size + 3) & ~3u) / 4; uid = tr[6]; pid = tr[10];
+		lock();
+		switch (id) {
+		case 66000: { int kr = do_register(q, uid, pid, rep); if (kr) reply_simple(rep, q, 0x24, kr); else { unlock(); mach_msg(rep, 1, 0x28, 0, 0, 0, 0); continue; } break; }
+		case 66001: { stream_t *s = by_priv(local); reply_simple(rep, q, 0x2c, 0); if (s) { stream_flush(s); memcpy(&rep[9], &s->lastdelivered, 8); } else { u64 z = 0; memcpy(&rep[9], &z, 8); } break; }
+		case 66002: { vol_t *v = vol_for(q[8], 1); const char *u = !v ? "NO-UUID-NO-DEV-INFO" : v->ignored ? "NO-UUID-VOLUME-IS-IGNORED" : v->uuid; reply_simple(rep, q, 0x48, 0); memset(&rep[9], 0, 36); memcpy(&rep[9], u, strlen(u) > 36 ? 36 : strlen(u)); break; }
+		case 66003: { u64 c = lastid(); reply_simple(rep, q, 0x2c, 0); memcpy(&rep[9], &c, 8); break; }
+		case 66004: { u64 t, r; memcpy(&t, &q[9], 8); last_before(q[8], t, &r); reply_simple(rep, q, 0x2c, 0); memcpy(&rep[9], &r, 8); break; }
+		case 66005: { u64 up; memcpy(&up, &q[9], 8); if (tr[6] != 0) { reply_simple(rep, q, 0x28, 5); rep[9] = 13; rep[1] = 0x28; } else { purge_events(q[8], up); reply_simple(rep, q, 0x28, 0); rep[9] = 0; } break; }
+		case 66006: { stream_t *s = by_priv(local); reply_simple(rep, q, 0x24, 0); if (s) { u32 p = s->priv; s->priv = 0; stream_drop(s); mach_port_mod_refs(mach_task_self_, p, 1, -1); } break; }
+		case 70: { stream_t *s = by_priv(local); if (s) { u32 p = s->priv; s->priv = 0; stream_drop(s); mach_port_mod_refs(mach_task_self_, p, 1, -1); } unlock(); continue; }
+		default: unlock(); if (buf[2]) { reply_simple(rep, q, 0x24, -303); mach_msg(rep, 1, 0x24, 0, 0, 0, 0); } else mach_msg_destroy(buf); continue;
+		}
+		unlock(); if (buf[2] == 0) continue; mach_msg(rep, 1, rep[1], 0, 0, 0, 0);
+	}
+}
+
+/* ---------- the kernel side ---------- */
+static int kfd = -1;
+static void *reader(void *a) {
+	u8 tmp[65536]; (void)a;
+	for (;;) {
+		struct { int fd; short ev, rev; } pf = { kfd, 1, 0 }; int pr = poll(&pf, 1, 50); u64 now = now_ms(); int i;
+		if (pr > 0) { long n = read(kfd, tmp, sizeof tmp); if (n > 0) { if (klen + n > kcap) { kcap = (klen + n) * 2; kbuf = realloc(kbuf, kcap); } memcpy(kbuf + klen, tmp, n); klen += n; parse_kernel(); } }
+		lock();
+		for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (!s->used || !s->npend) continue; u64 lat = (u64)(s->latency * 1000.0); if ((s->flags & CF_NODEFER) ? now - s->lastsend >= lat || now - s->firstms >= lat : now - s->firstms >= lat) stream_flush(s); }
+		sweep(0); unlock();
+	}
+	return NULL;
+}
+int main(int argc, char **argv) {
+	u32 port = 0, tid[2]; const char *feed = getenv("FSEVENTSD_FEED"); int kr, i;
+	logon = getenv("FSEVENTSD_LOG") != NULL; (void)argc; (void)argv;
+	crcinit(); startid = 2; nextid = 2;
+	kr = bootstrap_check_in(bootstrap_port, "com.apple.FSEvents", &port);
+	if (kr) { char t[80]; snprintf(t, sizeof t, "fseventsd: bootstrap_check_in(com.apple.FSEvents) failed 0x%x\n", kr); out(t); return 1; }
+	mach_port_allocate(mach_task_self_, 3, &pset); mach_port_insert_member(mach_task_self_, port, pset);
+	rescan_mounts();
+	for (i = 0; i < nvols; i++) { vol_t *v = &vols[i]; vol_open(v); if (v->ignored) continue; void *d = opendir(v->dir); u8 *de; if (!d) continue; while ((de = readdir_(d))) { u64 nm; if (hexname((char *)de + 21, &nm) && nm > nextid) nextid = nm; } closedir(d); }
+	startid = nextid;
+	if (feed) kfd = open(feed, 2, 0);
+	else { int dfd = open("/dev/fsevents", 0, 0); if (dfd < 0) { out("fseventsd: Could not access /dev/fsevents.\n"); return 1; } else { struct { i64 list; i32 num, depth; i64 fdp; } a; static signed char list[FSE_MAX_EVENTS]; int cfd = -1; for (i = 0; i < FSE_MAX_EVENTS; i++) list[i] = (i == FSE_ACTIVITY) ? 0 : 1; a.list = (i64)list; a.num = FSE_MAX_EVENTS; a.depth = 4096; a.fdp = (i64)&cfd; if (ioctl(dfd, FSEVENTS_CLONE, &a) < 0) { out("fseventsd: /dev/fsevents clone failed!\n"); return 1; } close(dfd); kfd = cfd; } }
+	if (kfd < 0) { out("fseventsd: cannot open the event source\n"); return 1; }
+	(void)tid; { u8 th[16]; if (pthread_create(th, NULL, reader, NULL)) return 1; }
+	lg("serving com.apple.FSEvents, next event id %ld", nextid, 0);
+	serve(); return 0;
+}
