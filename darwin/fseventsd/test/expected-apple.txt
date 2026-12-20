@@ -1,0 +1,33 @@
+== S1 file events
+started since now
+event flags 0x11900 <D>/fsprobe-a.txt
+event flags 0x10a00 <D>/fsprobe-b.txt
+flushed after create
+flushed after rename
+flushed after unlink
+events 2
+== S2 replay since the first run's base
+   1 event flags 0x10 <D>
+   2 event flags 0x10a00 <D>/fsprobe-b.txt
+   2 event flags 0x11900 <D>/fsprobe-a.txt
+   1 events 5
+   1 flushed after create
+   1 flushed after rename
+   1 flushed after unlink
+   1 history flushed
+   1 started since id
+== S3 directory level (no FileEvents)
+started since now
+event flags 0x0 <D>/
+flushed after create
+flushed after rename
+flushed after unlink
+events 1
+== S4 info
+uuid <UUID>
+current id nonzero 1, monotonic 1
+uuid <UUID>(null)
+current id nonzero 1, monotonic 1
+== S5 purge (run as root on both) and before
+purge result 1
+lastbefore 0

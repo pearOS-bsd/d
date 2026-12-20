@@ -230,7 +230,14 @@ static ent_t *ring_find(const char *path, u64 now) {	/* newest entry of this pat
 	for (i = 1; i <= n; i++) { ent_t *r = &ring[(ringhead - i) % RING]; if (now - r->ms > MERGE_MS) break; if (r->path && !strcmp(r->path, path)) return r; }
 	return NULL;
 }
+static u32 dev_for_path(const char *p) {	/* the kernel leaves dev out for an object that is gone (the last link of a deleted file): the volume whose mount point is the longest prefix of the path */
+	int i, best = -1; unsigned long bl = 0;
+	for (i = 0; i < nvols; i++) { unsigned long m = strlen(vols[i].mnt); if (m > bl && !strncmp(p, vols[i].mnt, m) && (p[m] == '/' || !p[m])) { bl = m; best = i; } }
+	if (best < 0) for (i = 0; i < nvols; i++) if (!strcmp(vols[i].mnt, "/System/Volumes/Data")) best = i;
+	return best >= 0 ? vols[best].dev : 0;
+}
 static void log_event(u32 dev, u32 pid, const char *path, u32 flags, u64 ino, u32 docid) {
+	if (!dev) { rescan_mounts(); dev = dev_for_path(path); }
 	char full[1400]; vol_t *dv = vol_for(dev, 1);
 	/* the data volume of pearOS is firmlinked into / as on the Mac: the Mac's kernel names its files /System/Volumes/Data/..., the client strips the prefix again (FSEvents.framework caller_path) */
 	if (dv && !strcmp(dv->mnt, "/System/Volumes/Data") && strncmp(path, "/System/Volumes/Data/", 21)) { snprintf(full, sizeof full, "/System/Volumes/Data%s%s", path[0] == '/' ? "" : "/", path); path = full; }

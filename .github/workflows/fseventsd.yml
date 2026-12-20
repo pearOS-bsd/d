@@ -1,0 +1,36 @@
+name: fseventsd
+on:
+  push:
+    paths: ['darwin/fseventsd/**', '.github/workflows/fseventsd.yml']
+  pull_request:
+    paths: ['darwin/fseventsd/**', '.github/workflows/fseventsd.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the Mach-O daemon and the kernel stand-in
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/fseventsd/build.sh out
+          file out/fseventsd out/fsfeed
+          strings out/fseventsd | grep -q 'com.apple.FSEvents'
+      - name: The job plist is valid and has the Mac's service name
+        run: python3 -c "import plistlib; d=plistlib.load(open('darwin/fseventsd/launchd/com.apple.fseventsd.plist','rb')); assert d['Label']=='com.apple.fseventsd' and 'com.apple.FSEvents' in d['MachServices']"
+  client:
+    # Apple's real client and the kernel-stream dumper compile against the real SDK; the daemon on this runner is Apple's own (a smoke test of the probe)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build fsprobe and fsdump
+        run: |
+          cc -o fsprobe darwin/fseventsd/test/fsprobe.c -framework CoreServices -framework CoreFoundation
+          cc -o fsdump darwin/fseventsd/test/fsdump.c
+      - name: Probe against Apple's fseventsd
+        run: |
+          mkdir -p /tmp/fw
+          ./fsprobe info /tmp/fw
+          FSPROBE_SETTLE=0.5 ./fsprobe watch /tmp/fw 1 | tee out.txt
+          grep -q 'fsprobe-a.txt' out.txt
