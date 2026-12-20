@@ -1,0 +1,29 @@
+== hard link: create, ln, rm original
+   1 event flags 0x110100 <D>/h2
+   1 event flags 0x111300 <D>/h1
+   1 event flags 0x20400 <D>
+   1 events 3
+== hard link kept: create, ln, rm one
+   1 event flags 0x110100 <D>/h4
+   1 event flags 0x11100 <D>/h3
+   1 event flags 0x111300 <D>/h3
+   1 event flags 0x20400 <D>
+   1 events 4
+== rename after a gap
+   1 event flags 0x10800 <D>/g2
+   1 event flags 0x10a00 <D>/g2
+   1 event flags 0x11100 <D>/g1
+   1 event flags 0x11900 <D>/g1
+   1 events 4
+== rename after a long gap
+   1 event flags 0x10200 <D>/g4
+   1 event flags 0x10800 <D>/g4
+   1 event flags 0x11100 <D>/g3
+   1 event flags 0x11900 <D>/g3
+   1 events 4
+== dir and chmod, touch, append
+   1 event flags 0x15500 <D>/d1/f
+   1 event flags 0x15700 <D>/d1/f
+   1 event flags 0x20100 <D>/d1
+   1 event flags 0x20300 <D>/d1
+   1 events 4

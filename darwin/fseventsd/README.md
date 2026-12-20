@@ -19,4 +19,4 @@ the daemon reads nothing in production; with the stub it serves history only.  `
 
 ## Test
 `test/fsprobe.c` is a client of Apple's real framework (build it on a Mac); `test/scenarios.sh` runs five scenarios (live events, replay since an id, directory level, uuid / current id, purge / before-time).  The same file runs against Apple's daemon on a Mac and against ours on the lab VM
-(`test/vm-run.sh`); `test/expected-apple.txt` / `expected-pearos.txt` are the two outputs of 2026-12-20 (identical; Apple's own output varies by one split event from run to run, see the doc).
+(`test/vm-run.sh`); `test/expected-apple.txt` / `expected-pearos-real-kernel.txt` are the two outputs of 2026-12-20 (identical; run with the real `/dev/fsevents` of darwinator `feat/fsevents-kernel`, no stand-in; Apple's own output varies by one split event from run to run).  `test/ops.sh` (hard links, rename after a gap, directories) is compared the same way: `expected-ops-*.txt`, the differences left are the kernel's (see the doc).

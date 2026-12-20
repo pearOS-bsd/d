@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/time.h>
 
 static FSEventStreamEventId base;
 static int nev;
@@ -68,6 +69,35 @@ int main(int argc, char **argv)
 		dev_t d = devof(argv[2]);
 		printf("purge result %d\n", (int)FSEventsPurgeEventsForDeviceUpToEventId(d, strtoull(argv[3], 0, 0)));
 		return 0;
+	}
+	if (!strcmp(argv[1], "ops") && argc >= 5) {	/* fsprobe ops DIR SECONDS "create:a ln:a:b mv:a:b rm:a sleep:1.5 ..." : a stream on DIR (FileEvents) and the operations done in this process */
+		const char *dir = argv[2]; char *list = strdup(argv[4]), *tok, *sv = NULL;
+		base = FSEventsGetCurrentEventId();
+		CFStringRef ps = CFStringCreateWithCString(0, dir, kCFStringEncodingUTF8);
+		CFArrayRef arr = CFArrayCreate(0, (const void **)&ps, 1, &kCFTypeArrayCallBacks);
+		FSEventStreamRef st = FSEventStreamCreate(0, cb, 0, arr, kFSEventStreamEventIdSinceNow, 0.2, kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer);
+		FSEventStreamSetDispatchQueue(st, dispatch_queue_create("fsprobe", 0));
+		if (!FSEventStreamStart(st)) { printf("start failed\n"); return 1; }
+		sleep(1);
+		for (tok = strtok_r(list, " ", &sv); tok; tok = strtok_r(NULL, " ", &sv)) {
+			char op_[16], a[512] = "", b[512] = "", pa[1100], pb[1100]; int n = sscanf(tok, "%15[^:]:%511[^:]:%511s", op_, a, b);
+			snprintf(pa, sizeof pa, "%s/%s", dir, a); snprintf(pb, sizeof pb, "%s/%s", dir, b);
+			if (!strcmp(op_, "flush")) FSEventStreamFlushSync(st);
+			else if (!strcmp(op_, "sleep")) usleep((useconds_t)(atof(a) * 1e6));
+			else if (!strcmp(op_, "create")) { int fd = open(pa, O_CREAT | O_WRONLY, 0644); write(fd, "x", 1); close(fd); }
+			else if (!strcmp(op_, "ln")) link(pa, pb);
+			else if (!strcmp(op_, "mv")) rename(pa, pb);
+			else if (!strcmp(op_, "rm")) unlink(pa);
+			else if (!strcmp(op_, "mkdir")) mkdir(pa, 0755);
+			else if (!strcmp(op_, "rmdir")) rmdir(pa);
+			else if (!strcmp(op_, "chmod")) chmod(pa, 0600);
+			else if (!strcmp(op_, "touch")) utimes(pa, NULL);
+			else if (!strcmp(op_, "append")) { int fd = open(pa, O_WRONLY | O_APPEND); write(fd, "y", 1); close(fd); }
+			(void)n;
+		}
+		usleep(500000); FSEventStreamFlushSync(st); sleep(atoi(argv[3]));
+		FSEventStreamStop(st); FSEventStreamInvalidate(st); FSEventStreamRelease(st);
+		printf("events %d\n", nev); return 0;
 	}
 	if (!strcmp(argv[1], "watch") && argc >= 4) {
 		const char *dir = argv[2];
