@@ -5,5 +5,5 @@ install-name:    '/usr/lib/libSystem.B.dylib'
 current-version: 1351
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ _write, _open, _close, dyld_stub_binder, _bootstrap_port, _bootstrap_check_in, _mach_msg, _mach_task_self_, _mach_port_allocate, _mach_port_insert_right, _mach_port_insert_member, _bootstrap_look_up, _mach_port_deallocate, _getenv, _exit, _mach_msg_destroy, _task_create_identity_token, _geteuid, _mach_vm_allocate, _mach_vm_deallocate, _mach_vm_map, _mach_make_memory_entry_64, _task_identity_token_get_task_port, _malloc, _calloc, _free, _random, _getattrlist, _pathconf, _getpid, _vm_page_size, _mach_error_string, _mach_vm_region ]
+    symbols:         [ _write, _open, _close, dyld_stub_binder, _bootstrap_port, _bootstrap_check_in, _mach_msg, _mach_task_self_, _mach_port_allocate, _mach_port_insert_right, _mach_port_insert_member, _bootstrap_look_up, _mach_port_deallocate, _getenv, _exit, _mach_msg_destroy, _task_create_identity_token, _geteuid, _mach_vm_allocate, _mach_vm_deallocate, _mach_vm_map, _mach_make_memory_entry_64, _task_identity_token_get_task_port, _malloc, _calloc, _free, _random, _getattrlist, _pathconf, _getpid, _vm_page_size, _mach_error_string, _mach_vm_region, '_getfsstat$INODE64', '_statfs$INODE64', _pthread_create, _usleep ]
 ...

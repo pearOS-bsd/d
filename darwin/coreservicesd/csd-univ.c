@@ -56,7 +56,11 @@ static void dump(const char *what, u8 *p, u32 n)
 }
 
 /* addresses of a universe differ per run: print refs and the contents, with pointers into the universe not printed */
+#ifdef CSD_LIB
+int csd_univ_run(u32 service, u32 u)
+#else
 int main(int argc, char **argv)
+#endif
 {
 	static u32 m[1024];
 	u32 token = 0, i, d, s, vref;
@@ -64,10 +68,14 @@ int main(int argc, char **argv)
 	u8 *rent, *fr;
 	int kr;
 
+#ifdef CSD_LIB
+	uid = u; svc = service;
+#else
 	uid = geteuid();
 	if (argc > 2) { uid = 0; for (i = 0; argv[2][i]; i++) uid = uid * 10 + (argv[2][i] - '0'); }
 	kr = bootstrap_look_up(bootstrap_port, argc > 1 ? argv[1] : "com.apple.CoreServices.coreservicesd", &svc);
 	if (kr) { out("look-up failed\n"); return (1); }
+#endif
 	mach_port_allocate(mach_task_self_, 1, &rp);
 	for (i = 0; i < 1024; i++) m[i] = 0;
 	kr = rpc(m, svc, 0x18, 10050, 0x1513);
