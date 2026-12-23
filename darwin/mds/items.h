@@ -128,6 +128,7 @@ static node *app_value(const ent_t *e, const char *a) {
 done:	CFRelease(pl); return r;
 }
 static node *extra_value(const ent_t *e, const char *a) {	/* attributes of importers: read from the file by the kind of the item */
+	if (e->imp) return NULL;	/* an importer read this file: what it did not set, the item does not have */
 	if (ent_isdir(e)) return !strncmp(a, "kMDIt", 5) && ext_hidden(e) ? app_value(e, a) : NULL;
 	if (!strncmp(a, "kMDItem", 7)) { if (conforms(e, "public.image")) { node *r = image_value(e, a); if (r) return r; } if (conforms(e, "public.audio")) { node *r = audio_value(e, a); if (r) return r; } if (conforms(e, "com.adobe.pdf")) return pdf_value(e, a); }
 	return NULL;
@@ -150,7 +151,7 @@ static node *fs_value(const ent_t *e, const char *a) {	/* values the Mac compute
 static ent_t fsc[NFSC]; static u32 fsc_tok[NFSC], fsc_n;
 static ent_t *fsc_find(u32 tok, u64 oid) { u32 i; for (i = 0; i < NFSC; i++) if (fsc[i].path && fsc_tok[i] == tok && fsc[i].oid == oid) return &fsc[i]; return NULL; }
 static ent_t *fsc_put(u32 tok, const char *path, const u8 *st) {
-	u32 k = fsc_n++ % NFSC; ent_t *e = &fsc[k]; u16 mode = *(u16 *)(st + 4); free(e->path); memset(e, 0, sizeof *e);
+	u32 k = fsc_n++ % NFSC; ent_t *e = &fsc[k]; u16 mode = *(u16 *)(st + 4); free(e->path); free(e->imp); memset(e, 0, sizeof *e);
 	e->oid = *(u64 *)(st + 8); e->path = strdup_(path); e->name = strrchr(e->path, '/'); e->name = e->name ? e->name + 1 : e->path; if (!e->name[0]) e->name = e->path; e->mode = mode; e->dev = *(u32 *)st; e->size = *(i64 *)(st + 96);
 	e->mtime = *(i64 *)(st + 48); e->mtime_ns = *(i64 *)(st + 56); e->btime = *(i64 *)(st + 80); e->btime_ns = *(i64 *)(st + 88); e->ctime = *(i64 *)(st + 64); e->uid = *(u32 *)(st + 16); e->gid = *(u32 *)(st + 20); e->blocks = *(i64 *)(st + 104);
 	fsc_tok[k] = tok; return e;
@@ -164,6 +165,8 @@ static node *names_for(const ent_t *e, int fsonly) {
 	if (!fsonly) { const char *c = kind_class(e); t = !strcmp(c, "dir") ? NM_DIR : !strcmp(c, "image") ? NM_IMAGE : !strcmp(c, "audio") ? NM_AUDIO : !strcmp(c, "pdf") ? NM_PDF : !strcmp(c, "app") ? NM_APP : NM_FILE;
 		for (i = 0; t[i]; i++) { node *v = attr_value(e, t[i]); if (v) add(r, n_str(t[i])); }
 		{ int has = 0; for (i = 0; t[i]; i++) if (!strcmp(t[i], "kMDItemAlternateNames")) has = 1; if (!has && attr_value(e, "kMDItemAlternateNames")) add(r, n_str("kMDItemAlternateNames")); } }
+	if (!fsonly && e->imp) { node *d = plist_decode(e->imp, e->implen, NULL); int k, j; if (d && d->type == N_DICT) for (k = 0; k + 1 < d->nkid; k += 2) { const char *nm = d->kid[k]->s; if (!nm || !strcmp(nm, "kMDItemTextContent")) continue;	/* what the importer set; mdls does not list the text */
+		for (j = 0; j < r->nkid && strcmp(r->kid[j]->s, nm); j++) ; if (j == r->nkid) add(r, n_str(nm)); } }
 	for (i = 0; i < 15; i++) add(r, n_str(NM_FS[i])); return r;
 }
 /* {message: FetchItems, fetchParams (md03 [path]), timeout}: reply {status, oids}; one sequence per path: store << 32 | 0xadd << 16 | 1, then the file id (the inode) */
@@ -186,6 +189,6 @@ static ent_t *item_by_oid(const u64 *o, u32 nw, u32 *at, int *fsonly) {
 	e = (store & FS_TOKEN) ? fsc_find(store, o[*at + 1]) : by_oid(o[*at + 1], store); *fsonly = (store & FS_TOKEN) != 0; (void)cnt; return e;
 }
 static void names_reply(xpc_object_t m, xpc_object_t r) {
-	unsigned long n = 0; const u64 *o = xpc_dictionary_get_data(m, "oids", &n); u32 at = 0, l; int fsonly = 0; ent_t *e; ixlock(); e = o ? item_by_oid(o, (u32)(n / 8), &at, &fsonly) : NULL;
+	unsigned long n = 0; const u64 *o = xpc_dictionary_get_data(m, "oids", &n); u32 at = 0, l; int fsonly = 0; ent_t *e; ixlock(); e = o ? item_by_oid(o, (u32)(n / 8), &at, &fsonly) : NULL; if (e && !fsonly) import_entry(e);
 	{ node *a = e ? names_for(e, fsonly) : n_arr(); u8 *b = plist_bytes(a, &l); ixunlock(); xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", b, l); free(b); }
 }
