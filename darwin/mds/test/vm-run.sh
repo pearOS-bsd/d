@@ -15,7 +15,7 @@ $SSH 'cd /root/mds && for a in "attrs /root/mds/vol/a" "paths" "attrs /root/mds/
 $SSH 'mkdir -p /root/mds/q' ; tar cf - -C "$H" tree.sh queries.sh | $SSH 'cd /root/mds/q && tar xf - && sh tree.sh /root/mds/vol >/dev/null'
 # the tree was rebuilt under the volumes: restart so that the index sees it, then the 16 queries against the Mac's expected output
 $SSH 'pkill -x mds; pkill -f "launchd /root/mds/jobs"; sleep 2; cd /root/mds; for try in 1 2 3; do : > m.log; daemon -f -o /root/mds/ld.log /root/cur/dout/launchd/launchd /root/mds/jobs/m.plist; sleep 4; grep -q serving m.log && break; pkill -x mds; pkill -f "launchd /root/mds/jobs"; sleep 3; done'
-$SSH 'cd /root/mds/q && QRETRY=3 sh queries.sh /root/mds/vol /root/mds/mdfind' > "${QOUT:-/tmp/mds-pearos-queries.txt}" 2>&1 || true
+$SSH 'cd /root/mds/q && sh queries.sh /root/mds/vol /root/mds/mdfind' > "${QOUT:-/tmp/mds-pearos-queries.txt}" 2>&1 || true
 $SSH 'pkill -x mds; pkill -f "launchd /root/mds/jobs"; true' || true
 grep -v UserQueryParser "$H/expected-queries-apple.txt" > /tmp/q-apple.$$; grep -v UserQueryParser "${QOUT:-/tmp/mds-pearos-queries.txt}" > /tmp/q-ours.$$; if diff /tmp/q-apple.$$ /tmp/q-ours.$$ > /dev/null; then echo "queries: identical to the Mac"; else echo "queries: DIFFERENT"; diff /tmp/q-apple.$$ /tmp/q-ours.$$ | head -20; fi; rm -f /tmp/q-apple.$$ /tmp/q-ours.$$
 echo "output in ${OUT:-/tmp/mds-pearos.txt}"
