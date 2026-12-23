@@ -13,7 +13,7 @@ extern int mach_port_allocate(u32, u32, u32 *);
 extern int mach_port_insert_member(u32, u32, u32);
 extern int vm_allocate(u32, u64 *, u64, int); extern int vm_deallocate(u32, u64, u64);
 extern long read(int, void *, unsigned long); extern long write(int, const void *, unsigned long);
-extern int open(const char *, int, ...); extern int close(int); extern int mkdir(const char *, int); extern int rename(const char *, const char *);
+extern int open(const char *, int, ...); extern int close(int); extern int mkdir(const char *, int); extern int chown(const char *, unsigned, unsigned); extern int chmod(const char *, int); extern int rename(const char *, const char *);
 extern int getuid_(void) __asm("_getuid");
 extern int stat_(const char *, void *) __asm("_stat$INODE64");
 extern int getfsstat_(void *, int, int) __asm("_getfsstat$INODE64");
@@ -58,15 +58,15 @@ static int policy_num(const char *n) { return !strcmp(n, "kMDConfigSearchLevelRe
 static void config_path(vol_t *v, char *o, unsigned long n) { snprintf(o, n, "%s%s.Spotlight-V100/VolumeConfiguration.plist", v->mnt, !strcmp(v->mnt, "/") ? "" : "/"); }
 static void config_write(vol_t *v) {
 	char dir[1200], f[1300], t[1300], vu[37], su[37]; char b[3000]; int fd, n;
-	snprintf(dir, sizeof dir, "%s%s.Spotlight-V100", v->mnt, !strcmp(v->mnt, "/") ? "" : "/"); mkdir(dir, 0700);
-	snprintf(f, sizeof f, "%s/Store-V2", dir); mkdir(f, 0700); uuid_str(v->suuid, su); uuid_str(v->vuuid, vu); snprintf(f, sizeof f, "%s/Store-V2/%s", dir, su); mkdir(f, 0770);
+	snprintf(dir, sizeof dir, "%s%s.Spotlight-V100", v->mnt, !strcmp(v->mnt, "/") ? "" : "/"); mkdir(dir, 0710); chmod(dir, 0710); chown(dir, 0, 308);	/* modes and owner as the Mac's (ls -le: drwx--x--- root:_mds_stores, gid 308) */
+	snprintf(f, sizeof f, "%s/Store-V2", dir); mkdir(f, 0710); chmod(f, 0710); chown(f, 0, 308); uuid_str(v->suuid, su); uuid_str(v->vuuid, vu); snprintf(f, sizeof f, "%s/Store-V2/%s", dir, su); mkdir(f, 0770); chmod(f, 0770); chown(f, 0, 308);
 	n = snprintf(b, sizeof b, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n"
 		"\t<key>Annotations</key>\n\t<dict>\n\t\t<key>DefaultStore_EffectiveSearch</key>\n\t\t<integer>%d</integer>\n\t\t<key>DefaultStore_RequestedSearch</key>\n\t\t<integer>%d</integer>\n\t</dict>\n"
 		"\t<key>ConfigurationVolumeUUID</key>\n\t<string>%s</string>\n\t<key>Exclusions</key>\n\t<array>\n\t</array>\n\t<key>Options</key>\n\t<dict>\n\t\t<key>ConfigurationType</key>\n\t\t<string>Default</string>\n\t</dict>\n"
 		"\t<key>Stores</key>\n\t<dict>\n\t\t<key>%s</key>\n\t\t<dict>\n\t\t\t<key>IndexVersion</key>\n\t\t\t<integer>102</integer>\n\t\t\t<key>PartialPath</key>\n\t\t\t<string>%s</string>\n\t\t\t<key>PolicyLevel</key>\n\t\t\t<string>%s</string>\n\t\t</dict>\n\t</dict>\n</dict>\n</plist>\n",
 		v->policy, v->policy, vu, su, v->mnt, v->level);
 	snprintf(t, sizeof t, "%s/VolumeConfiguration.plist.new", dir); snprintf(f, sizeof f, "%s/VolumeConfiguration.plist", dir);
-	fd = open(t, 0x601, 0600); if (fd < 0) { lg("cannot write the configuration of %s", (u64)v->mnt, 0); return; } write(fd, b, n); close(fd); rename(t, f);
+	fd = open(t, 0x601, 0600); if (fd < 0) { lg("cannot write the configuration of %s", (u64)v->mnt, 0); return; } write(fd, b, n); close(fd); chown(t, 0, 308); rename(t, f);
 }
 static void config_load(vol_t *v) {	/* ours or Apple's file: ConfigurationVolumeUUID, the first store UUID under Stores, its PolicyLevel */
 	char f[1300]; static char b[16384]; const char *p, *q;
@@ -126,6 +126,7 @@ static void rep_ool(u32 *r, u32 *q, u8 *data, u32 len, int kr, int withret) {
 static u8 *ool_copy(node *n, u32 *len) {	/* the blob must live in its own pages: the kernel moves it to the client */
 	u32 bl; u8 *b = plist_bytes(n, &bl); u64 a = 0; vm_allocate(mach_task_self_, &a, bl, 1); memcpy((void *)a, b, bl); free(b); *len = bl; return (u8 *)a;
 }
+static node *dget(node *d, const char *k); static void ix_build(void);
 static void serve(void) {
 	static u32 buf[4096]; u32 rep[32]; u32 *q = buf;
 	for (;;) {
@@ -136,6 +137,17 @@ static void serve(void) {
 		case 14000: rep_error(rep, q, 0); break;	/* mdsPingServer */
 		case 14009: { u32 n = buf[9]; char path[1100]; vol_t *v; if (n > 1024) { rep_error(rep, q, 22); break; } memcpy(path, &buf[10], n); path[n ? n - 1 : 0] = 0; v = vol_of(path);
 			if (!v) { rep_error(rep, q, 2); break; } { u32 l; u8 *o = ool_copy(store_attributes(v), &l); rep_ool(rep, q, o, l, 0, 1); } break; }
+		case 14010: {	/* mdsSetStoreAttributes(path, plist bytes): what mdutil -i on|off and -E send; the plist is a dict of kMDConfig* keys */
+			u64 a; u32 dsz = buf[10], n = buf[14]; char path[1100]; vol_t *v; node *d; u32 used;
+			memcpy(&a, &buf[7], 8); if (n > 1024 || !a) { rep_error(rep, q, 22); break; } memcpy(path, &buf[15], n); path[n ? n - 1 : 0] = 0; v = vol_of(path); d = dsz ? plist_decode((u8 *)a, dsz, &used) : NULL;
+			if (logon && d) { int k; for (k = 0; k + 1 < d->nkid; k += 2) { char t[300]; snprintf(t, sizeof t, "mds: 14010 %s = %s\n", d->kid[k]->s ? d->kid[k]->s : "?", d->kid[k + 1]->type == N_STR ? d->kid[k + 1]->s : d->kid[k + 1]->type == N_BOOL ? (d->kid[k + 1]->num ? "true" : "false") : "(other)"); out(t); } }
+			if (a) vm_deallocate(mach_task_self_, a, dsz);
+			if (!v || !d) { rep_error(rep, q, v ? 22 : 2); break; }
+			ixlock(); { node *lv = dget(d, "kMDConfigSearchLevel"), *er = dget(d, "kMDConfigErase");
+				if (lv && lv->s) { strlcpy(v->level, lv->s, sizeof v->level); v->policy = policy_num(lv->s); }
+				if (er && er->num) { uuid_new(v->suuid); if (v->policy >= 2) ix_build(); }
+				config_write(v); }
+			ixunlock(); { u32 i; for (i = 0; i < 10; i++) rep[i] = 0; rep[0] = 0x12; rep[1] = 0x28; rep[2] = q[2]; rep[5] = q[5] + 100; rep[7] = 1; rep[8] = 0; rep[9] = 0; } break; }	/* success of a routine with one out value: size 0x28, return code 0, the value */
 		case 14012: { u32 l; u8 *o = ool_copy(store_paths(), &l); rep_ool(rep, q, o, l, 0, 0); break; }
 		default: rep_error(rep, q, -303); break;	/* MIG_BAD_ID */
 		}
@@ -284,7 +296,7 @@ static void open_query(xpc_object_t m) {
 	q.p = qs && qs->s ? qs->s : ""; q.err = 0; pr = pp_or(&q); ws(&q); if (*q.p) q.err = 1;
 	lg("query \"%ld\" (parse error %ld)", (u64)(qs ? 1 : 0), q.err); if (logon && qs && qs->s) { out("mds: kMDQueryString = "); out(qs->s); out("\n"); }
 	cnt = calloc(nvols + 1, sizeof *cnt); sel = calloc(nvols + 1, sizeof *sel);
-	for (i = 0; i < nix && !q.err; i++) if (in_scope(&ix[i], sc) && pred_eval(pr, &ix[i])) { v = ix[i].vol; sel[v] = realloc(sel[v], (cnt[v] + 1) * sizeof **sel); sel[v][cnt[v]++] = i; }
+	for (i = 0; i < nix && !q.err; i++) if (vols[ix[i].vol].policy >= 2 && in_scope(&ix[i], sc) && pred_eval(pr, &ix[i])) { v = ix[i].vol; sel[v] = realloc(sel[v], (cnt[v] + 1) * sizeof **sel); sel[v][cnt[v]++] = i; }
 	w = malloc((nix + 3 * (nvols + 1)) * 8 + 64); pls = calloc(3 * (nvols + 1) + 2, sizeof *pls);
 	/* what Apple's mds sends (captured at _MDQueryCallback on the Mac): per store a sequence 0xadd with the oids of the hits (plist [null, [null x attributes] per oid]: the values are fetched afterwards), then 0xe01 for the store, 0xe01 of store 0 for the query */
 	for (v = 0; v < (u32)nvols; v++) if (cnt[v]) { u32 j, k; node *p = n_arr(); w[nw++] = (u64)store_token(v) << 32 | 0xaddUL << 16 | cnt[v]; add(p, n_null());
