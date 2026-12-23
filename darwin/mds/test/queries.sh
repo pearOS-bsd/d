@@ -1,8 +1,9 @@
 #!/bin/sh
 # queries.sh ROOT MDFIND [MDLS]: the same queries on both machines; paths are printed relative to ROOT, sorted
 R="$1"; F="${2:-mdfind}"
-# the lab VM loses about one client connection in 20 (the client gets no answer from the private launchd): a run that times out or answers nothing is repeated, up to 3 times
-run() { n=0; while [ $n -lt 3 ]; do if o=$(timeout ${QTIMEOUT:-15} "$F" "$@" 2>&1) && [ -n "$o" ]; then printf '%s\n' "$o"; return; fi; n=$((n+1)); done; printf '%s\n' "$o"; }
+# QRETRY=n repeats a run that answers nothing (default 0).  The lab's darwinator loses about 1 client connection in 20 whatever the server is (docs/development/MDS.md, "the flake"): a test run
+# on the lab needs QRETRY=3 until the workqueue emulation of darwinator is fixed; the Mac needs none.
+run() { n=0; while :; do if o=$(timeout ${QTIMEOUT:-15} "$F" "$@" 2>&1) && [ -n "$o" ]; then printf '%s\n' "$o"; return; fi; n=$((n+1)); [ $n -gt ${QRETRY:-0} ] && break; done; printf '%s\n' "$o"; }
 q() { printf '== %s\n' "$1"; shift; run "$@" | sed "s|^$R||; s|^/System/Volumes/Data$R||" | sort; }
 q 'name == hello' -onlyin "$R" 'kMDItemFSName == "hello"'
 q 'name == *.txt' -onlyin "$R" 'kMDItemFSName == "*.txt"'

@@ -13,7 +13,7 @@ extern int mach_port_allocate(u32, u32, u32 *);
 extern int mach_port_insert_member(u32, u32, u32);
 extern int vm_allocate(u32, u64 *, u64, int); extern int vm_deallocate(u32, u64, u64);
 extern long read(int, void *, unsigned long); extern long write(int, const void *, unsigned long);
-extern int open(const char *, int, ...); extern int close(int); extern int mkdir(const char *, int); extern int chown(const char *, unsigned, unsigned); extern int chmod(const char *, int); extern int rename(const char *, const char *);
+extern int gettimeofday(void *, void *); extern int open(const char *, int, ...); extern int close(int); extern int mkdir(const char *, int); extern int chown(const char *, unsigned, unsigned); extern int chmod(const char *, int); extern int rename(const char *, const char *);
 extern int getuid_(void) __asm("_getuid");
 extern int stat_(const char *, void *) __asm("_stat$INODE64");
 extern int getfsstat_(void *, int, int) __asm("_getfsstat$INODE64");
@@ -26,6 +26,7 @@ extern char *getenv(const char *); extern u32 arc4random(void);
 
 /* XPC: the client's first call is an XPC message {message = "GetClientPort"} to com.apple.metadata.mds (Metadata.framework, __MDAccessCopyClientPort): libxpc is Apple's/ours, not hand-rolled */
 typedef void *xpc_object_t; typedef void (^xpc_handler_t)(xpc_object_t);
+extern void *dispatch_source_create(const void *, unsigned long, unsigned long, void *); extern char _dispatch_source_type_mach_recv; extern void dispatch_source_set_event_handler(void *, void (^)(void)); extern void dispatch_resume(void *); extern void dispatch_main(void);
 extern xpc_object_t xpc_connection_create_mach_service(const char *, void *, u64); extern void xpc_connection_set_event_handler(xpc_object_t, xpc_handler_t); extern void xpc_connection_resume(xpc_object_t);
 extern void *xpc_get_type(xpc_object_t); extern const char *xpc_dictionary_get_string(xpc_object_t, const char *); extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, u32); extern void xpc_connection_send_message(xpc_object_t, xpc_object_t); extern void xpc_release(xpc_object_t);
@@ -127,10 +128,10 @@ static u8 *ool_copy(node *n, u32 *len) {	/* the blob must live in its own pages:
 	u32 bl; u8 *b = plist_bytes(n, &bl); u64 a = 0; vm_allocate(mach_task_self_, &a, bl, 1); memcpy((void *)a, b, bl); free(b); *len = bl; return (u8 *)a;
 }
 static node *dget(node *d, const char *k); static void ix_build(void);
-static void serve(void) {
+static void serve_msgs(u32 port) {	/* every message that is queued on the port now (called by the dispatch source of the port; no thread sits in mach_msg) */
 	static u32 buf[4096]; u32 rep[32]; u32 *q = buf;
 	for (;;) {
-		u32 id; if (mach_msg(buf, 2 | 0x100000 | 0x03000000, 0, sizeof buf, pset, 0, 0) != 0) continue;
+		u32 id; if (mach_msg(buf, 2 | 0x100 | 0x100000 | 0x03000000, 0, sizeof buf, port, 0, 0) != 0) return;
 		id = buf[5]; if (logon) { char t[200]; snprintf(t, sizeof t, "mds: request id %u size %u bits %x local %u (svc %u legacy %u)\n", id, buf[1], buf[0], buf[3], svc, legacy); out(t); if (id > 0x10000000) { u32 i; for (i = 0; i < buf[1] / 4 && i < 40; i++) { snprintf(t, sizeof t, "%08x ", buf[i]); out(t); } out("\n"); } }
 		switch (id) {
 		case 10031: case 10032: rep_port(rep, q); if (id == 10031 && buf[6] == 1) { u64 a; memcpy(&a, &buf[7], 8); if (a && buf[10]) vm_deallocate(mach_task_self_, a, buf[10]); } break;	/* the client's languages (plist bytes) are not used */
@@ -341,10 +342,15 @@ int main(int argc, char **argv) {
 	logon = getenv("MDS_LOG") != NULL;
 	if (bootstrap_check_in(bootstrap_port, "com.apple.metadata.mds.legacy", &legacy)) out("mds: bootstrap_check_in(com.apple.metadata.mds.legacy) failed (raw check-in only through the XPC handshake)\n");
 	mach_port_allocate(mach_task_self_, 1, &svc); mach_port_insert_right(mach_task_self_, svc, svc, 20);	/* receive right + a send right that is handed to clients */
-	mach_port_allocate(mach_task_self_, 3, &pset); mach_port_insert_member(mach_task_self_, svc, pset); if (legacy) mach_port_insert_member(mach_task_self_, legacy, pset); (void)p;
+	(void)p; (void)pset;
 	xpc_object_t l = xpc_connection_create_mach_service("com.apple.metadata.mds", NULL, 1);	/* XPC_CONNECTION_MACH_SERVICE_LISTENER */
-	xpc_connection_set_event_handler(l, ^(xpc_object_t peer) { if (xpc_get_type(peer) == &_xpc_type_connection) xpc_peer(peer); });
+	xpc_connection_set_event_handler(l, ^(xpc_object_t peer) { if (xpc_get_type(peer) == &_xpc_type_connection) { if (logon) { u64 tv[2]; char t[80]; gettimeofday(tv, NULL); snprintf(t, sizeof t, "mds: peer connection at %lu.%06lu\n", tv[0] % 1000, tv[1] % 1000000); out(t); } xpc_peer(peer); } else if (logon) { char *d = xpc_copy_description(peer); out("mds: listener event: "); out(d ? d : "?"); out("\n"); } });
 	xpc_connection_resume(l);
 	scan_volumes(); ix_build(); if (!getenv("MDS_NO_FSEVENTS")) fs_start(); lg("serving com.apple.metadata.mds, %ld volumes", nvols, 0);
-	serve(); return 0;
+	{	/* the raw MIG ports are served by dispatch sources of the same libdispatch as the XPC listener: a thread blocked in mach_msg beside them lost the listener's wakeups about once in 20 connections (docs/development/MDS.md) */
+		void *rq = dispatch_queue_create("mds.raw", NULL); u32 ports[2] = { svc, legacy }; int k;
+		for (k = 0; k < 2; k++) { u32 pt = ports[k]; void *src; if (!pt) continue; src = dispatch_source_create(&_dispatch_source_type_mach_recv, pt, 0, rq); dispatch_source_set_event_handler(src, ^{ serve_msgs(pt); }); dispatch_resume(src); }
+		dispatch_main();
+	}
+	return 0;
 }
