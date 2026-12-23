@@ -8,7 +8,7 @@ The Mac's `coreservicesd` is a 27 KB `main` that calls `_CoreServicesServerMain`
 Plain C, raw Mach messages, no Apple header or code (same style as `../svc-stub`): `sh build.sh OUT` gives `OUT/coreservicesd` and `OUT/csd-probe` (FreeBSD VM: clang + ld64.lld; CI: `CC=clang LD64=ld64.lld`).
 
 ## What it does (layout and the table of the routines: `research/docs/CORESERVICESD-WIRE.md`)
-Every routine of the four subsystems except ServerStatus 10051 and 17036-17039 (enumeration cache, transactions): check-in, session uid, FindService, the shared universe with one
+Every routine of the four subsystems except ServerStatus 10051: the enumeration cache and the transactions of file operations (17036-17039), check-in, session uid, FindService, the shared universe with one
 record per mount and the node entries (non-ASCII names hashed as CarbonCore does), FileIDTree 17019-17035, CSSeed, the Cacheable routines (no factory is served: CarbonCore then builds its
 table itself).  Volumes follow mounts and unmounts.  The Dock and Finder of macOS behave the same on it as on the Mac's daemon, so the image runs it by default
 (`wsbsd_coreservicesd_enable` in iso `etc-rc.conf`: AUTO = ours, own, mac, NO).
