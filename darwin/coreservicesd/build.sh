@@ -13,3 +13,5 @@ $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-
 $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -DCSD_LIB -c "$H/csd-univ.c" -o "$O/csd-univ-lib.o"
 $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/csd-selftest.c" -o "$O/csd-selftest.o"
 $LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-selftest" "$O/csd-selftest.o" "$O/csd-lib.o" "$O/csd-univ-lib.o" -L"$H" -lSystem
+$CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/csd-capi.c" -o "$O/csd-capi.o"
+$LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-capi" "$O/csd-capi.o" "$O/csd-lib.o" -L"$H" -lSystem "$H/CoreServices.tbd"
