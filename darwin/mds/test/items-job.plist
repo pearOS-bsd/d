@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.pearos.t.mds</string><key>RunAtLoad</key><true/>
+<key>MachServices</key><dict><key>com.apple.metadata.mds</key><true/><key>com.apple.metadata.mds.legacy</key><true/></dict>
+<key>ProgramArguments</key><array><string>/root/mds/mds</string></array>
+<key>EnvironmentVariables</key><dict><key>MDS_LOG</key><string>1</string><key>MDS_VOLUMES</key><string>/root/mds/itv</string></dict>
+<key>StandardErrorPath</key><string>/root/mds/m.log</string>
+</dict></plist>

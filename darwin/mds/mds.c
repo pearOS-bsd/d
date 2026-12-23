@@ -165,21 +165,31 @@ static void serve_msgs(u32 port) {	/* every message that is queued on the port n
 /* openQuery: the client sent {message, streamConnection (an endpoint), params (md03 plist: kMDQueryString, kMDScopeArray, kMDAttributeArray, ...)}; the server connects to the endpoint and sends
  * {message = "queryResults", status, oidVector (xpc data: u64 oids), valueArray (md03 array: one array of attribute values per oid)} (Metadata.framework _MDQueryHandleConnection). */
 /* ---------- the file name index (the first slice of Spotlight's store: name and basic attributes of every file of the volumes; live updates come with fseventsd) ---------- */
-typedef struct { u64 oid; char *path; const char *name; u32 vol; u32 mode; i64 size; i64 mtime; i64 mtime_ns, btime, btime_ns, ctime; u32 uid, gid; i64 blocks; } ent_t;
+typedef struct { u64 oid; char *path; const char *name; u32 vol; u32 mode; u32 dev; i64 size; i64 mtime; i64 mtime_ns, btime, btime_ns, ctime; u32 uid, gid; i64 blocks; } ent_t;
 static ent_t *ix; static u32 nix, cix;
-static u32 store_token(int i) { return 0x6b000000u + 0x20u * (u32)(i + 1); }	/* the Mac's tokens look like 0x6b000020, 0x6b000040, ... (store tokens of the real mds) */
+static u32 store_token(int i) { return 0x6b000000u | (u32)(i + 1) << 21; }	/* the Mac's tokens: 0x6b000000 | index << 21 (0x6b200000 for /, 0x6b400000 for the data volume); the same token with bit 20 set (0x6b500000) names the file-system-only store of that volume (captured with FetchItems on macOS 26.7.2) */
+#define FS_TOKEN 0x100000u
+/* what the Mac's mds never puts into the index (measured with mdfind on macOS 26.7.2, docs/development/MDS.md 3.6): hidden entries (a name that starts with a dot), everything inside a package (an .app, .bundle ...: the package is one item), the temporary and log folders, the Preferences and Logs folders of a Library.  Such items are still answered by FetchItems, from the file-system-only store. */
+static int in_package(const char *p); static int pkg_dir(const char *p);
+static int never_index(const char *p) {
+	const char *nm = strrchr(p, '/'), *q; unsigned long l; if (in_package(p)) return 1; if (p[0] == '/' && !p[1]) return 0; nm = nm ? nm + 1 : p; if (nm[0] == '.') return 1;
+	if (!strncmp(p, "/System/Volumes/Data/", 21)) p += 20;
+	if (!strcmp(p, "/tmp") || !strcmp(p, "/private/tmp") || !strcmp(p, "/var/log") || !strcmp(p, "/private/var/log")) return 1;
+	if (!strcmp(nm, "Preferences") || !strcmp(nm, "Logs")) { l = (unsigned long)(nm - p); if (l >= 9 && !strncmp(p + l - 9, "/Library/", 9)) return 1; q = p + l - 1; (void)q; }
+	return 0;
+}
 static void ix_add(u32 vol, const char *path, const u8 *st) {
 	ent_t *e; u16 mode = *(u16 *)(st + 4); if (nix == cix) { cix = cix ? cix * 2 : 1024; ix = realloc(ix, cix * sizeof *ix); }
-	e = &ix[nix++]; e->oid = 0x0fffffff00000000UL | (*(u64 *)(st + 8) & 0xffffffffUL); e->path = malloc(strlen(path) + 1); strlcpy(e->path, path, strlen(path) + 1); e->name = strrchr(e->path, '/'); e->name = e->name ? e->name + 1 : e->path; if (!e->name[0]) e->name = e->path;
-	e->vol = vol; e->mode = mode; e->size = *(i64 *)(st + 96); e->mtime = *(i64 *)(st + 48); e->mtime_ns = *(i64 *)(st + 56); e->btime = *(i64 *)(st + 80); e->btime_ns = *(i64 *)(st + 88); e->ctime = *(i64 *)(st + 64); e->uid = *(u32 *)(st + 16); e->gid = *(u32 *)(st + 20); e->blocks = *(i64 *)(st + 104);
+	e = &ix[nix++]; e->oid = *(u64 *)(st + 8); e->path = malloc(strlen(path) + 1); strlcpy(e->path, path, strlen(path) + 1); e->name = strrchr(e->path, '/'); e->name = e->name ? e->name + 1 : e->path; if (!e->name[0]) e->name = e->path;
+	e->vol = vol; e->mode = mode; e->dev = *(u32 *)st; e->size = *(i64 *)(st + 96); e->mtime = *(i64 *)(st + 48); e->mtime_ns = *(i64 *)(st + 56); e->btime = *(i64 *)(st + 80); e->btime_ns = *(i64 *)(st + 88); e->ctime = *(i64 *)(st + 64); e->uid = *(u32 *)(st + 16); e->gid = *(u32 *)(st + 20); e->blocks = *(i64 *)(st + 104);
 }
 extern void *opendir(const char *); extern void *readdir_(void *) __asm("_readdir$INODE64"); extern int closedir(void *); extern int lstat_(const char *, void *) __asm("_lstat$INODE64");
 static void ix_walk(u32 vol, const char *dir, int depth) {
 	void *d = opendir(dir); u8 *de; if (!d || depth > 40) { if (d) closedir(d); return; }
 	while ((de = readdir_(d))) {
 		const char *nm = (const char *)de + 21; char p[2048]; u8 st[144]; if (!strcmp(nm, ".") || !strcmp(nm, "..") || !strcmp(nm, ".Spotlight-V100") || !strcmp(nm, ".fseventsd")) continue;
-		snprintf(p, sizeof p, "%s%s%s", dir, !strcmp(dir, "/") ? "" : "/", nm); if (lstat_(p, st)) continue; ix_add(vol, p, st);
-		if ((*(u16 *)(st + 4) & 0xf000) == 0x4000) ix_walk(vol, p, depth + 1);
+		snprintf(p, sizeof p, "%s%s%s", dir, !strcmp(dir, "/") ? "" : "/", nm); if (lstat_(p, st) || never_index(p)) continue; ix_add(vol, p, st);
+		if ((*(u16 *)(st + 4) & 0xf000) == 0x4000 && !pkg_dir(p)) ix_walk(vol, p, depth + 1);
 	}
 	closedir(d);
 }
@@ -194,7 +204,7 @@ static void ix_remove_tree(const char *p) { u32 i, o = 0; unsigned long l = strl
 static int vol_prefix(const char *p) { int i, best = -1; unsigned long bl = 0; for (i = 0; i < nvols; i++) { unsigned long l = strlen(vols[i].mnt); if (!strncmp(p, vols[i].mnt, l) && (p[l] == 0 || p[l] == '/' || l == 1) && l >= bl) { best = i; bl = l; } } return best; }
 static void ix_refresh(const char *p) {	/* one path changed: forget it and what is below it, then look at the file system again */
 	int v = vol_prefix(p); u8 st[144]; if (v < 0) return; if (!strcmp(p, vols[v].mnt) && 0) return;
-	ix_remove_tree(p); if (!lstat_(p, st)) { ix_add(v, p, st); if ((*(u16 *)(st + 4) & 0xf000) == 0x4000) ix_walk(v, p, 0); }
+	ix_remove_tree(p); if (!never_index(p) && !lstat_(p, st)) { ix_add(v, p, st); if ((*(u16 *)(st + 4) & 0xf000) == 0x4000) ix_walk(v, p, 0); }
 }
 static u64 fs_events_seen;
 static void fs_cb(void *s, void *info, unsigned long n, void *paths, const u32 *flags, const u64 *ids) {
@@ -236,24 +246,51 @@ static void ut_tree(int i, int *out, int *n, int max) {	/* DFS preorder over the
 	int k; for (k = 0; k < *n; k++) if (out[k] == i) return; if (*n < max) out[(*n)++] = i;
 	for (k = ut_conf_off[i]; k < ut_conf_off[i + 1]; k++) ut_tree(ut_conf[k], out, n, max);
 }
+static int pkg_name(const char *comp, unsigned long l) {	/* a path component whose extension is declared as a package type (.app, .bundle, .framework, .rtfd ...) */
+	char t[256]; ent_t f; int ki, u, tr[40], n = 0, i; if (l >= sizeof t) return 0; memcpy(t, comp, l); t[l] = 0; memset(&f, 0, sizeof f); f.name = t; f.path = t; f.mode = 040755;
+	u = uti_index(&f, &ki); if (u < 0 || ki < 0) return 0; ut_tree(u, tr, &n, 40); for (i = 0; i < n; i++) if (!strcmp(ut_name[tr[i]], "com.apple.package")) return 1; return 0;
+}
+static int pkg_dir(const char *p) { const char *nm = strrchr(p, '/'); nm = nm ? nm + 1 : p; return pkg_name(nm, strlen(nm)); }
+static int in_package(const char *p) {	/* some ancestor is a package */
+	const char *c = p, *s; while ((s = strchr(c + (*c == '/'), '/'))) { if (s > c + 1 && pkg_name(c + (*c == '/'), (unsigned long)(s - c - (*c == '/')))) return 1; c = s; } return 0;
+}
 static const char *kind_of(const ent_t *e) { int ki; int u = uti_index(e, &ki); if (ent_isdir(e) && ki < 0) return "Folder"; if (ki >= 0 && ut_ext[ki].kind[0]) return ut_ext[ki].kind; if (!strcmp(ut_name[u], "public.unix-executable")) return "Unix executable"; if ((e->mode & 0xf000) == 0xa000) return "Alias"; return "Document"; }
 static int ext_hidden(const ent_t *e) { int ki; (void)uti_index(e, &ki); return ent_isdir(e) && ki >= 0 && !strcmp(ut_ext[ki].ext, "app"); }	/* the Finder hides the extension of applications (the Mac: kMDItemFSIsExtensionHidden = 1 for .app) */
 static const char *display_name(const ent_t *e, char *buf, unsigned long n) { unsigned long l = strlen(e->name); strlcpy(buf, e->name, n); if (ext_hidden(e) && l > 4) buf[l - 4] = 0; return buf; }
 extern void *opendir(const char *); extern void *readdir_(void *) __asm("_readdir$INODE64"); extern int closedir(void *);
+static void tree_size(const char *dir, i64 *logical, i64 *phys, int depth);
 static i64 node_count(const ent_t *e) { void *d = opendir(e->path); u8 *de; i64 n = 0; if (!d) return 0; while ((de = readdir_(d))) { const char *nm = (const char *)de + 21; if (strcmp(nm, ".") && strcmp(nm, "..")) n++; } closedir(d); return n; }
+static void tree_size(const char *dir, i64 *logical, i64 *phys, int depth) {	/* the size of a package is the sum of what is inside (the Mac's kMDItemLogicalSize / PhysicalSize of an .app) */
+	void *d = opendir(dir); u8 *de; if (!d || depth > 20) { if (d) closedir(d); return; }
+	while ((de = readdir_(d))) { const char *nm = (const char *)de + 21; char p[2048]; u8 st[144]; if (!strcmp(nm, ".") || !strcmp(nm, "..")) continue; snprintf(p, sizeof p, "%s/%s", dir, nm); if (lstat_(p, st)) continue;
+		if ((*(u16 *)(st + 4) & 0xf000) == 0x4000) tree_size(p, logical, phys, depth + 1); else { *logical += *(i64 *)(st + 96); *phys += *(i64 *)(st + 104) * 512; } }
+	closedir(d);
+}
 static double cfdate(i64 s, i64 ns) { return (double)(s - 978307200) + (double)ns / 1e9; }
 static double cfday(i64 s) { i64 d = (s - 978307200); d -= ((d % 86400) + 86400) % 86400; return (double)d; }	/* midnight UTC (the *_Ranking attributes) */
+/* an extension the system does not know: the content type is a dynamic identifier "dyn.<base 32>", built bit for bit as the system builds it (SDK/src/UTI.m; checked on macOS 26.7.2: x.zzz -> dyn.ah62d4rv4ge81y8x4,
+ * ü.ñññ -> dyn.ah62d4rv4ge86hqsd0hb5c).  Only ASCII letters change case.  The tree of such a file is [public.item, dyn.x, public.data] (captured with mdls). */
+static int dyn_name(const ent_t *e, char *out, unsigned long cap) {
+	static const char sym[] = "abcdefghkmnpqrstuvwxyz0123456789"; static const char head[] = "00000" "0011111100110000001111010011011000111010" "0011000100111101";	/* 0, conformance public.data, tag class public.filename-extension */
+	char bits[2200]; unsigned long nb, i, k; const char *dot = strrchr(e->name, '.'), *x; int ki;
+	if (ent_isdir(e) || (e->mode & 0xf000) == 0xa000 || !dot || dot == e->name || !dot[1] || ext_lookup(e->name, &ki) >= 0) return 0;
+	strlcpy(bits, head, sizeof bits); nb = strlen(bits);
+	for (x = dot + 1; *x && nb + 8 < sizeof bits; x++) { u8 c = (u8)*x; if (c >= 'A' && c <= 'Z') c += 32; for (k = 0; k < 8; k++) bits[nb++] = (c >> (7 - k)) & 1 ? '1' : '0'; }
+	while (nb && bits[nb - 1] == '0') nb--; while (nb % 5) bits[nb++] = '0'; if (4 + nb / 5 + 1 > cap) return 0;
+	memcpy(out, "dyn.", 4); for (i = 0; i < nb / 5; i++) { int v = 0; for (k = 0; k < 5; k++) v = v * 2 + (bits[i * 5 + k] == '1'); out[4 + i] = sym[v]; } out[4 + nb / 5] = 0; return 1;
+}
+static node *extra_value(const ent_t *e, const char *a); static node *fs_value(const ent_t *e, const char *a);
 static node *attr_value(const ent_t *e, const char *attr) {	/* NULL = no such attribute for the item (stored as a null) */
 	static char db[1100]; int ki, u = uti_index(e, &ki), isdir = ent_isdir(e); const char *a = attr;
 	if (!strcmp(a, "kMDItemPath")) return n_str(e->path);
 	if (!strcmp(a, "kMDItemFSName")) return n_str(e->name);
 	if (!strcmp(a, "kMDItemDisplayName")) return n_str(strdup_(display_name(e, db, sizeof db)));
-	if (!strcmp(a, "_kMDItemDisplayNameWithExtensions")) return n_str(strdup_(display_name(e, db, sizeof db)));
-	if (!strcmp(a, "kMDItemFSSize")) return isdir && !ext_hidden(e) ? NULL : n_int(isdir ? 0 : e->size);	/* folders have none (the Mac does not match them: test/expected-queries-apple.txt); a package shows 0 */
-	if (!strcmp(a, "kMDItemLogicalSize")) return isdir && !ext_hidden(e) ? NULL : n_int(isdir ? 0 : e->size);
-	if (!strcmp(a, "kMDItemPhysicalSize")) return isdir && !ext_hidden(e) ? NULL : n_int(isdir ? 0 : e->blocks * 512);
-	if (!strcmp(a, "kMDItemContentType")) return n_str(ut_name[u]);
-	if (!strcmp(a, "kMDItemContentTypeTree")) { int t[40], n = 0, i; node *r = n_arr(); ut_tree(u, t, &n, 40); for (i = 0; i < n; i++) add(r, n_str(ut_name[t[i]])); return r; }
+	if (!strcmp(a, "_kMDItemDisplayNameWithExtensions")) return n_str(e->name);
+	if (!strcmp(a, "kMDItemFSSize") || !strcmp(a, "kMDItemLogicalSize") || !strcmp(a, "kMDItemPhysicalSize")) {	/* folders have none (the Mac does not match them: test/expected-queries-apple.txt); a package has the sum of its contents */
+		i64 lo = e->size, ph = e->blocks * 512; if (isdir && !pkg_dir(e->path)) return NULL; if (isdir) { lo = ph = 0; tree_size(e->path, &lo, &ph, 0); }
+		return n_int(!strcmp(a, "kMDItemPhysicalSize") ? ph : lo); }
+	if (!strcmp(a, "kMDItemContentType")) { if (dyn_name(e, db, sizeof db)) return n_str(strdup_(db)); return n_str(ut_name[u]); }
+	if (!strcmp(a, "kMDItemContentTypeTree")) { if (dyn_name(e, db, sizeof db)) { node *r = n_arr(); add(r, n_str("public.item")); add(r, n_str(strdup_(db))); add(r, n_str("public.data")); return r; } int t[40], n = 0, i; node *r = n_arr(); ut_tree(u, t, &n, 40); for (i = 0; i < n; i++) add(r, n_str(ut_name[t[i]])); return r; }
 	if (!strcmp(a, "kMDItemKind")) return n_str(kind_of(e));
 	if (!strcmp(a, "kMDItemFSContentChangeDate") || !strcmp(a, "kMDItemContentModificationDate")) return n_date(cfdate(e->mtime, e->mtime_ns));
 	if (!strcmp(a, "kMDItemFSCreationDate") || !strcmp(a, "kMDItemContentCreationDate") || !strcmp(a, "kMDItemDateAdded")) return n_date(cfdate(e->btime, e->btime_ns));
@@ -261,12 +298,12 @@ static node *attr_value(const ent_t *e, const char *attr) {	/* NULL = no such at
 	if (!strcmp(a, "kMDItemContentCreationDate_Ranking") || !strcmp(a, "kMDItemDateAdded_Ranking")) return n_date(cfday(e->btime));
 	if (!strcmp(a, "kMDItemFSOwnerUserID")) return n_int(e->uid);
 	if (!strcmp(a, "kMDItemFSOwnerGroupID")) return n_int(e->gid);
-	if (!strcmp(a, "kMDItemFSInvisible")) return n_int(e->name[0] == '.');
-	if (!strcmp(a, "kMDItemFSIsExtensionHidden")) return n_int(ext_hidden(e));
+	if (!strcmp(a, "kMDItemFSInvisible")) return n_bool(e->name[0] == '.');
+	if (!strcmp(a, "kMDItemFSIsExtensionHidden")) return n_bool(ext_hidden(e));
 	if (!strcmp(a, "kMDItemFSLabel") || !strcmp(a, "kMDItemFSFinderFlags") || !strcmp(a, "kMDItemDocumentIdentifier")) return n_int(0);
-	if (!strcmp(a, "kMDItemFSCreatorCode") || !strcmp(a, "kMDItemFSTypeCode")) return n_str("");
+	if (!strcmp(a, "kMDItemFSCreatorCode") || !strcmp(a, "kMDItemFSTypeCode")) return n_int(0);	/* the Mac stores 0 (mdls prints ""); the 4 bytes of a type code are not set on our files */
 	if (!strcmp(a, "kMDItemFSNodeCount")) return isdir ? n_int(node_count(e)) : NULL;
-	return NULL;
+	return extra_value(e, a);
 }
 
 /* ---------- queries: kMDQueryString (predicate: attr ==|!=|<|>|<=|>= value[cdw], &&, ||, !, parentheses; * and ? wildcards) ---------- */
@@ -300,7 +337,7 @@ static int pred_eval(pred_t *p, const ent_t *e) {
 	{ node *v = attr_value(e, p->attr); int opc = p->mod[7], r, ci = strchr(p->mod, 'c') != NULL;
 	  if (!v) return opc == '!';
 	  if (v->type == N_ARR) { int k, any = 0; for (k = 0; k < v->nkid; k++) if (v->kid[k]->s && wild(p->val, v->kid[k]->s, ci)) any = 1; return opc == '!' ? !any : any; }	/* an attribute with several values matches when one does */
-	  if (v->type == N_INT) { i64 x = v->num, y = p->num; if (!p->isnum) { const char *c = p->val; int neg = *c == '-'; if (neg) c++; y = 0; while (*c >= '0' && *c <= '9') y = y * 10 + (*c++ - '0'); if (neg) y = -y; }	/* mdfind quotes numbers: kMDItemFSSize=="2" */ r = opc == '=' ? x == y : opc == '!' ? x != y : opc == '<' ? x < y : opc == '>' ? x > y : opc == 'l' ? x <= y : x >= y; return r; }
+	  if (v->type == N_INT || v->type == N_BOOL) { i64 x = v->num, y = p->num; if (!p->isnum) { const char *c = p->val; int neg = *c == '-'; if (neg) c++; y = 0; while (*c >= '0' && *c <= '9') y = y * 10 + (*c++ - '0'); if (neg) y = -y; }	/* mdfind quotes numbers: kMDItemFSSize=="2" */ r = opc == '=' ? x == y : opc == '!' ? x != y : opc == '<' ? x < y : opc == '>' ? x > y : opc == 'l' ? x <= y : x >= y; return r; }
 	  if (p->isnum) return 0;
 	  { int m, only = 1; const char *c; char fa[1100], fb[1100]; const char *pat = p->val, *sv = v->s;
 	    for (c = p->val; *c; c++) if (*c != '*') only = 0;
@@ -353,11 +390,12 @@ static void stores_reply(xpc_object_t r) {
 }
 /* {message: FetchAttributes, fetchParams (md03: [attribute names], {options}), oids (sequences: store << 32 | 0xfec << 16 | n, oids)}: reply {status, plistBytes = [null, [values of oid 1], ...]} (the Mac's reply to mdls) */
 static ent_t *by_oid(u64 oid, u32 store) { u32 i; for (i = 0; i < nix; i++) if (ix[i].oid == oid && store_token(ix[i].vol) == store) return &ix[i]; for (i = 0; i < nix; i++) if (ix[i].oid == oid) return &ix[i]; return NULL; }
+#include "items.h"
 static void fetch_reply(xpc_object_t m, xpc_object_t r) {
 	unsigned long n = 0, fl = 0; const u64 *o = xpc_dictionary_get_data(m, "oids", &n); const void *fp = xpc_dictionary_get_data(m, "fetchParams", &fl); node *attrs = fp ? plist_decode(fp, fl, NULL) : NULL, *rows = n_arr(); u32 l, k, i, nw = n / 8;
 	add(rows, n_null()); ixlock();
-	for (i = 0; i < nw;) { u32 cnt = o[i] & 0xffff, store = o[i] >> 32; u32 j; for (j = 0; j < cnt && i + 1 + j < nw; j++) { ent_t *e = by_oid(o[i + 1 + j], store); node *row = n_arr();
-			for (k = 0; attrs && k < (u32)attrs->nkid; k++) { node *v = e ? attr_value(e, attrs->kid[k]->s) : NULL; add(row, v ? v : n_null()); } add(rows, row); }
+	for (i = 0; i < nw;) { u32 cnt = o[i] & 0xffff, store = o[i] >> 32; u32 j; for (j = 0; j < cnt && i + 1 + j < nw; j++) { int fso = (store & FS_TOKEN) != 0; ent_t *e = fso ? fsc_find(store, o[i + 1 + j]) : by_oid(o[i + 1 + j], store); node *row = n_arr();
+			for (k = 0; attrs && k < (u32)attrs->nkid; k++) { node *v = e ? (fso ? fs_value(e, attrs->kid[k]->s) : attr_value(e, attrs->kid[k]->s)) : NULL; add(row, v ? v : n_null()); } add(rows, row); }
 		i += 1 + cnt; }
 	ixunlock(); { u8 *b = plist_bytes(rows, &l); xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", b, l); free(b); }
 }
@@ -369,7 +407,9 @@ static void xpc_peer(xpc_object_t peer) {
 		if (what && !strcmp(what, "openQuery")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { xpc_connection_send_message(peer, r); xpc_release(r); } open_query(m); return; }
 		if (what && !strcmp(what, "FetchAttributes")) { if (getenv("MDS_DUMP")) { unsigned long dl = 0; const void *dp = xpc_dictionary_get_data(m, "fetchParams", &dl); int fd = open("/root/mds/fetch.bin", 0x601, 0600); if (fd >= 0 && dp) { write(fd, dp, dl); close(fd); } }
 			xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { fetch_reply(m, r); xpc_connection_send_message(peer, r); xpc_release(r); } return; }
-		if (what && !strcmp(what, "FetchItems")) { if (getenv("MDS_DUMP")) { unsigned long dl = 0; const void *dp = xpc_dictionary_get_data(m, "fetchParams", &dl); int fd = open("/root/mds/items.bin", 0x601, 0600); if (fd >= 0 && dp) { write(fd, dp, dl); close(fd); } } }
+		if (what && !strcmp(what, "FetchItems")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { items_reply(m, r); xpc_connection_send_message(peer, r); xpc_release(r); } return; }
+		if (what && !strcmp(what, "FetchAttributeNames")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { names_reply(m, r); xpc_connection_send_message(peer, r); xpc_release(r); } return; }
+		if (0) { if (getenv("MDS_DUMP")) { unsigned long dl = 0; const void *dp = xpc_dictionary_get_data(m, "fetchParams", &dl); int fd = open("/root/mds/items.bin", 0x601, 0600); if (fd >= 0 && dp) { write(fd, dp, dl); close(fd); } } }
 		if (what && !strcmp(what, "requestAllStoresProperties")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { stores_reply(r); xpc_connection_send_message(peer, r); xpc_release(r); } return; }
 		if (what && !strcmp(what, "GetClientPort")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (!r) return; xpc_dictionary_set_mach_send(r, "clientPort", svc); xpc_connection_send_message(peer, r); xpc_release(r); }
 	});

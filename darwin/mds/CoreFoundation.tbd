@@ -5,5 +5,5 @@ install-name:    '/System/Library/Frameworks/CoreFoundation.framework/Versions/A
 current-version: 1
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ _CFArrayCreate, _CFStringCreateWithCString, _kCFTypeArrayCallBacks ]
+    symbols:         [ _CFArrayCreate, _CFDataCreate, _CFDictionaryGetTypeID, _CFDictionaryGetValue, _CFGetTypeID, _CFPropertyListCreateWithData, _CFRelease, _CFStringCreateWithCString, _CFStringGetCString, _CFStringGetTypeID, _kCFTypeArrayCallBacks ]
 ...
