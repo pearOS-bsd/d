@@ -18,6 +18,7 @@ extern int mach_port_type(u32 task, u32 name, u32 *ptype);
 extern int task_set_special_port(u32 task, int which, u32 port);
 extern long write(int fd, const void *buf, unsigned long n);
 extern int getpid(void);
+extern unsigned int getuid(void);
 extern int kill(int pid, int sig);
 extern int posix_spawn(int *pid, const char *path, const void *fa, const void *attr, char *const argv[], char *const envp[]);
 extern int mach_port_move_member(u32 task, u32 member, u32 after);
@@ -592,7 +593,7 @@ job_load(const char *path)
 	} else if ((i = pl_value_of(plbuf, "Program")) >= 0 && pl_string(plbuf, i, j->args[0], sizeof(j->args[0])) >= 0)
 		j->nargs = 1;
 	if ((i = pl_value_of(plbuf, "UserName")) >= 0) pl_string(plbuf, i, j->user, sizeof(j->user));
-	j->gid = 0; j->uid = j->user[0] ? user_uid(j->user, &j->gid) : 0;
+	j->gid = 0; j->uid = j->user[0] ? user_uid(j->user, &j->gid) : (int)getuid();	/* a job without UserName runs as the user of this launchd (root for the system's) */
 	if ((i = pl_value_of(plbuf, "RunAtLoad")) >= 0) { int t = pl_find(plbuf, i, "<"); j->runatload = t >= 0 && plbuf[t] == 't'; }
 	if ((i = pl_value_of(plbuf, "KeepAlive")) >= 0) {	/* true; or a dictionary: SuccessfulExit false = again only after an exit that failed (2), true = only after one that succeeded (3); other conditions: always (1) */
 		int t = pl_find(plbuf, i, "<");
@@ -1230,7 +1231,19 @@ main(int argc, char **argv, char **envp)
 			reply_port_key(&rq.h, "rootport", doms[0].port, 20);
 			continue;
 		}
-		if ((rq.h.id & 0xfff) == 0xcf) {		/* bootstrap_look_up_per_user (type 2, handle = the uid): the user's domain port when there is no name, else the name looked up from user/<uid>; for another user than the
+		if ((rq.h.id & 0xfff) == 0xd1) {		/* bootstrap_look_up_per_user with no name (Apple's libxpc: {type 1, handle 0, uid}): the port of the domain user/<uid>; the same rules as with a name */
+			const u32 *ud_ = xpc_find(&rq.h, xpc_start(&rq.h), "uid");
+			int ud;
+
+			if (ud_ == 0 || (*ud_ >> 12) != 4) { reply(&rq.h, 1, 22); continue; }
+			if (tr_uid(&rq.h) != 0 && tr_uid(&rq.h) != ud_[1]) { out("launchd:   per-user look-up of uid "); outx(ud_[1]); out(" refused\n"); reply(&rq.h, 1, 144); continue; }
+			ud = dom_get(DK_USER, (int)ud_[1], 0);
+			if (ud < 0) { reply(&rq.h, 1, 3); continue; }
+			out("launchd:   the domain port of user/"); outx(ud_[1]); out("\n");
+			reply_port(&rq.h, doms[ud].port, 20);
+			continue;
+		}
+		if ((rq.h.id & 0xfff) == 0xcf) {		/* bootstrap_look_up_per_user (type 2, handle = the uid, with a name): the name looked up from user/<uid>; for another user than the
 							 * sender's own only root may ask (the Mac answers a user that asks for uid 0 with the error 144) */
 			const u32 *ty = xpc_find(&rq.h, xpc_start(&rq.h), "type"), *hd = xpc_find(&rq.h, xpc_start(&rq.h), "handle"), *nm = xpc_find(&rq.h, xpc_start(&rq.h), "name");
 
@@ -1388,6 +1401,6 @@ main(int argc, char **argv, char **envp)
 			}
 		}
 		out("launchd: no handler for "); outx(rq.h.id); out(", error answer\n");
-		reply(&rq.h, (rq.h.id & 0xfff) >= 0x320, 3);
+		reply(&rq.h, (rq.h.id & 0xfff) >= 0x320 || (rq.h.id & 0xfff) == 0xcf, (rq.h.id & 0xfff) == 0xcf ? 1102 : 3);	/* a look-up of a name that does not exist is BOOTSTRAP_UNKNOWN_SERVICE (1102): Apple's libxpc hands the "error" of the answer to bootstrap_look_up unchanged (measured with 2, 3, 78, 113, 1102), a success with no port before */
 	}
 }
