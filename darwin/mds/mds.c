@@ -99,10 +99,20 @@ static vol_t *vol_of(const char *path) {	/* the volume that holds an existing pa
 }
 
 /* ---------- the answers ---------- */
+static const char *const firmlinks[] = { "/Applications", "/Library", "/System/Library/Assets", "/System/Library/AssetsV2", "/System/Library/Caches", "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library", "/System/Library/PreinstalledAssets", "/System/Library/PreinstalledAssetsV2", "/System/Library/Speech", "/Users", "/Volumes", "/cores", "/opt", "/pkg", "/private", "/usr/libexec/cups", "/usr/local", "/usr/share/snmp", NULL };	/* /usr/share/firmlinks of macOS 26.7.2, the order of the Mac's kMDSStoreFirmlinkMappings (sorted) */
+#define DATAVOL "/System/Volumes/Data"
+static int is_datavol(const char *mnt) { return !strcmp(mnt, DATAVOL); }
+static node *firmlink_dict(const vol_t *v) { node *d = n_dict(); int i; if (!is_datavol(v->mnt)) return d; for (i = 0; firmlinks[i]; i++) { char t[300]; snprintf(t, sizeof t, DATAVOL "%s", firmlinks[i]); put(d, firmlinks[i], n_str(strdup_(t))); } return d; }
+/* a path of the data volume as users see it: through the firmlink when there is one (/System/Volumes/Data/Users/a -> /Users/a), as fsgetpath answers on the Mac */
+static const char *user_path(const char *p) {
+	int i; if (strncmp(p, DATAVOL "/", 20 + 1)) return p;
+	for (i = 0; firmlinks[i]; i++) { unsigned long l = strlen(firmlinks[i]); if (!strncmp(p + 20, firmlinks[i], l) && (p[20 + l] == '/' || p[20 + l] == 0)) return p + 20; }
+	return p;
+}
 static node *store_props(vol_t *v) {	/* what Apple's mds answers to mdsCopyStoreAttributes (the Mac's output, test/expected-apple.txt) */
 	node *p = n_dict(), *a;
 	put(p, "kMDSDiskStoreIsLowLatency", n_bool(1)); put(p, "kMDSDiskStorePolicy", n_int(3)); put(p, "kMDSDiskStoreSpindleNumber", n_int(1)); put(p, "kMDSStoreDevice", n_int(v->dev));
-	put(p, "kMDSStoreFirmlinkMappings", n_dict()); put(p, "kMDSStoreHasPersistentUUID", n_bool(1)); put(p, "kMDSStoreIsBackup", n_bool(0));
+	put(p, "kMDSStoreFirmlinkMappings", firmlink_dict(v)); put(p, "kMDSStoreHasPersistentUUID", n_bool(1)); put(p, "kMDSStoreIsBackup", n_bool(0));
 	a = n_arr(); add(a, n_str("kMDQueryScopeComputer")); add(a, n_str("kMDQueryScopeAllIndexed")); add(a, n_str("kMDQueryScopeComputerIndexed")); put(p, "kMDSStoreMetaScopes", a);
 	a = n_arr(); add(a, n_str(v->mnt)); put(p, "kMDSStorePathScopes", a);
 	put(p, "kMDSStoreSupportsTCC", n_bool(1)); put(p, "kMDSStoreSupportsVolFS", n_bool(1)); put(p, "kMDSStoreUUID", n_uuid(v->suuid)); put(p, "kMDSVolumeUUID", n_uuid(v->vuuid));
@@ -184,12 +194,13 @@ static void ix_add(u32 vol, const char *path, const u8 *st) {
 	e->vol = vol; e->mode = mode; e->dev = *(u32 *)st; e->size = *(i64 *)(st + 96); e->mtime = *(i64 *)(st + 48); e->mtime_ns = *(i64 *)(st + 56); e->btime = *(i64 *)(st + 80); e->btime_ns = *(i64 *)(st + 88); e->ctime = *(i64 *)(st + 64); e->uid = *(u32 *)(st + 16); e->gid = *(u32 *)(st + 20); e->blocks = *(i64 *)(st + 104);
 }
 extern void *opendir(const char *); extern void *readdir_(void *) __asm("_readdir$INODE64"); extern int closedir(void *); extern int lstat_(const char *, void *) __asm("_lstat$INODE64");
+static int other_volume(u32 vol, const char *p) { int i; for (i = 0; i < nvols; i++) if ((u32)i != vol && !strcmp(vols[i].mnt, p)) return 1; return 0; }
 static void ix_walk(u32 vol, const char *dir, int depth) {
 	void *d = opendir(dir); u8 *de; if (!d || depth > 40) { if (d) closedir(d); return; }
 	while ((de = readdir_(d))) {
 		const char *nm = (const char *)de + 21; char p[2048]; u8 st[144]; if (!strcmp(nm, ".") || !strcmp(nm, "..") || !strcmp(nm, ".Spotlight-V100") || !strcmp(nm, ".fseventsd")) continue;
 		snprintf(p, sizeof p, "%s%s%s", dir, !strcmp(dir, "/") ? "" : "/", nm); if (lstat_(p, st) || never_index(p)) continue; ix_add(vol, p, st);
-		if ((*(u16 *)(st + 4) & 0xf000) == 0x4000 && !pkg_dir(p)) ix_walk(vol, p, depth + 1);
+		if ((*(u16 *)(st + 4) & 0xf000) == 0x4000 && !pkg_dir(p) && !other_volume(vol, p)) ix_walk(vol, p, depth + 1);
 	}
 	closedir(d);
 }
@@ -290,7 +301,7 @@ static const char *nfd_name(const char *s) {
 }
 static node *attr_value(const ent_t *e, const char *attr) {	/* NULL = no such attribute for the item (stored as a null) */
 	static char db[1100]; int ki, u = uti_index(e, &ki), isdir = ent_isdir(e); const char *a = attr;
-	if (!strcmp(a, "kMDItemPath")) return n_str(e->path);
+	if (!strcmp(a, "kMDItemPath")) return n_str(user_path(e->path));
 	if (!strcmp(a, "kMDItemFSName")) return n_str(nfd_name(e->name));
 	if (!strcmp(a, "kMDItemDisplayName")) return n_str(nfd_name(strdup_(display_name(e, db, sizeof db))));
 	if (!strcmp(a, "_kMDItemDisplayNameWithExtensions")) return n_str(nfd_name(e->name));
@@ -354,11 +365,12 @@ static int pred_eval(pred_t *p, const ent_t *e) {
 	    if (strchr(p->mod, 'd')) { fold(p->val, fa, sizeof fa); fold(v->s, fb, sizeof fb); pat = fa; sv = fb; }
 	    m = wild(pat, sv, ci); return opc == '!' ? !m : opc == '=' ? m : 0; } }
 }
+static int path_under(const char *p, const char *s, unsigned long l) { return !strncmp(p, s, l) && (p[l] == '/' || p[l] == 0 || l == 1 || s[l - 1] == '/'); }
 static int in_scope(const ent_t *e, node *scopes) {
 	int i; if (!scopes || !scopes->nkid) return 1;
 	for (i = 0; i < scopes->nkid; i++) { const char *s = scopes->kid[i]->s; unsigned long l; if (!s) continue; if (!strncmp(s, "kMDQueryScope", 13)) return 1;
 		/* the lab's path emulation reports the data volume as /System/Volumes/Data/...; the host path is without that prefix */
-		if (!strncmp(s, "/System/Volumes/Data/", 21)) s += 20; l = strlen(s); if (!strncmp(e->path, s, l) && (e->path[l] == '/' || e->path[l] == 0 || l == 1 || s[l - 1] == '/')) return 1; }
+		if (!strncmp(s, "/System/Volumes/Data/", 21)) s += 20; l = strlen(s); { const char *up = user_path(e->path); if (path_under(e->path, s, l) || path_under(up, s, l)) return 1; } }
 	return 0;
 }
 static node *dget(node *d, const char *k) { int i; for (i = 0; i + 1 < d->nkid; i += 2) if (d->kid[i]->s && !strcmp(d->kid[i]->s, k)) return d->kid[i + 1]; return NULL; }
