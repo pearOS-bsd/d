@@ -6,3 +6,7 @@ wsbridge.o: wsbridge.c
 	cc --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c wsbridge.c -o $@
 clean:
 	rm -f wsbridge wsbridge.o
+# the client that checks the bridge (test/wstest.c): make wstest
+wstest: test/wstest.c test/libSystem.tbd
+	cc --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -Wall -c test/wstest.c -o wstest.o
+	$(LD) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o $@ wstest.o -Ltest -lSystem

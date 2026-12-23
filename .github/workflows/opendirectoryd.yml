@@ -21,3 +21,16 @@ jobs:
           grep -q 'libSystem.B.dylib' dylibs.txt
           $OD --macho --syms out/opendirectoryd | grep -q '_main'
           for p in darwin/opendirectoryd/launchd/*.plist; do python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb')); assert d['Label'] and d['MachServices']" "$p"; done
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: odtest against Apple's opendirectoryd and ours
+        run: sh darwin/opendirectoryd/test/mac.sh "$RUNNER_TEMP/od" 2>&1 | tee mac.log
+      - name: The two outputs are identical (except the TIME lines)
+        run: grep -q "IDENTICAL" mac.log
