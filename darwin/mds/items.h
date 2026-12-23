@@ -166,7 +166,8 @@ static node *names_for(const ent_t *e, int fsonly) {
 		for (i = 0; t[i]; i++) { node *v = attr_value(e, t[i]); if (v) add(r, n_str(t[i])); }
 		{ int has = 0; for (i = 0; t[i]; i++) if (!strcmp(t[i], "kMDItemAlternateNames")) has = 1; if (!has && attr_value(e, "kMDItemAlternateNames")) add(r, n_str("kMDItemAlternateNames")); } }
 	if (!fsonly && e->imp) { node *d = plist_decode(e->imp, e->implen, NULL); int k, j; if (d && d->type == N_DICT) for (k = 0; k + 1 < d->nkid; k += 2) { const char *nm = d->kid[k]->s; if (!nm || !strcmp(nm, "kMDItemTextContent")) continue;	/* what the importer set; mdls does not list the text */
-		for (j = 0; j < r->nkid && strcmp(r->kid[j]->s, nm); j++) ; if (j == r->nkid) add(r, n_str(nm)); } }
+		for (j = 0; j < r->nkid && strcmp(r->kid[j]->s, nm); j++) {}
+		if (j == r->nkid) add(r, n_str(nm)); } }
 	for (i = 0; i < 15; i++) add(r, n_str(NM_FS[i])); return r;
 }
 /* {message: FetchItems, fetchParams (md03 [path]), timeout}: reply {status, oids}; one sequence per path: store << 32 | 0xadd << 16 | 1, then the file id (the inode) */

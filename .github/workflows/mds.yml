@@ -17,6 +17,7 @@ jobs:
           sh darwin/mds/build.sh out
           file out/mds
           strings out/mds | grep -q 'com.apple.metadata.mds'
+          file out/mdworker | grep -q Mach-O
       - name: The job plist is valid and has the Mac's service names
         run: python3 -c "import plistlib; d=plistlib.load(open('darwin/mds/launchd/com.apple.metadata.mds.plist','rb')); assert d['Label']=='com.apple.metadata.mds' and set(d['MachServices'])>={'com.apple.metadata.mds','com.apple.metadata.mds.legacy','com.apple.metadata.mds.xpcs','com.apple.metadata.mds.cachedelete'}"
   client:
