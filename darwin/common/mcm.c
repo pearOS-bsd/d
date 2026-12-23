@@ -14,6 +14,7 @@ extern int close(int);
 extern int rename(const char *, const char *);
 extern int unlink(const char *);
 extern int access(const char *, int);
+extern long getxattr(const char *, const char *, void *, size_t, unsigned int, int);
 extern int setxattr(const char *, const char *, const void *, size_t, unsigned int, int);
 extern void *malloc(size_t);
 extern void *calloc(size_t, size_t);
@@ -393,4 +394,22 @@ mcm_group_container(const struct mcm_user *u, const char *group, const char *cre
 	if (fresh) metadata(u, g, 7, 2, creator, group, uuid);
 	if (size && !scpy(root, size, g)) return 36;
 	return 0;
+}
+
+int
+mcm_container_uuid(const char *container, char *out)
+{
+	long n = getxattr(container, "com.apple.containermanager.uuid", out, 36, 0, 0);
+
+	if (n != 36) return 0;
+	out[36] = 0;
+	return 1;
+}
+
+int
+mcm_group_exists(const struct mcm_user *u, const char *group)
+{
+	char p[1400];
+
+	return snprintf(p, sizeof(p), "%s/Library/Group Containers/%s", u->home, group) < (int)sizeof(p) && exists(p);
 }

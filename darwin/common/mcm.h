@@ -18,6 +18,11 @@ int mcm_data_container(const struct mcm_user *u, const char *id, char *root, uns
 /* an application group container: ~/Library/Group Containers/<group> (class 7, schema 2), created for `creator` (the bundle identifier of the program that asked first) */
 int mcm_group_container(const struct mcm_user *u, const char *group, const char *creator, char *root, unsigned long size);
 
+/* the UUID of a container (the extended attribute com.apple.containermanager.uuid of its folder) into out (37 bytes); 0 if it has none */
+int mcm_container_uuid(const char *container, char *out);
+/* 1 if ~/Library/Group Containers/<group> exists */
+int mcm_group_exists(const struct mcm_user *u, const char *group);
+
 /* a binary property list (bplist00) writer for the metadata: a small tree */
 struct mcm_node;
 struct mcm_node *mcm_dict(void);
