@@ -3,12 +3,12 @@
 # Runs as root on the lab VM (kern.darwinator.dyld=1) with the binaries of d/darwin: launchd, svc-stub (D, default /root/cur/dout) and xpcmulti (this directory).
 #   sh multi-instance.sh [LAUNCHD] [XPCMULTI]       Exit status 0 = every check passed.
 L=${1:-./launchd}; X=${2:-./xpcmulti}; D=${D:-/root/cur/dout}; HERE=$(cd "$(dirname "$0")" && pwd); fail=0
-pkill -9 -f "/launchd( |$)" 2>/dev/null; pkill -9 -f "svc-stub com.pearos.test" 2>/dev/null; sleep 1
+pkill -9 -f "svc-stub com.pearos.test" 2>/dev/null; sleep 1
 count() { pgrep -f "svc-stub $1\$" | wc -l | tr -d ' '; }
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got $2, want $3"; fail=1; fi; }
 sed "s#/root/cur/dout#$D#" $HERE/com.pearos.test.multi.plist > /tmp/com.pearos.test.multi.plist
 sed -e 's#com.pearos.test.multi#com.pearos.test.single#g' -e '/_MultipleInstances/,+1d' /tmp/com.pearos.test.multi.plist > /tmp/com.pearos.test.single.plist
-(cd /tmp; nohup $L /tmp/com.pearos.test.multi.plist /tmp/com.pearos.test.single.plist >/tmp/multi-ld.log 2>&1 &)
+(cd /tmp; nohup $L /tmp/com.pearos.test.multi.plist /tmp/com.pearos.test.single.plist >/tmp/multi-ld.log 2>&1 & echo $! >/tmp/multi-ld.pid)
 sleep 2
 $X com.pearos.test.multi 3 3 >/dev/null 2>&1
 check "multiple instances: 3 connections, 3 processes" "$(count com.pearos.test.multi)" 3
@@ -23,5 +23,5 @@ $X com.pearos.test.single 3 3 >/dev/null 2>&1
 check "single instance: 3 connections, 1 process" "$(count com.pearos.test.single)" 1
 pkill -9 -f "svc-stub com.pearos.test"; sleep 1
 check "instances reaped: slots free" "$(grep -c 'instance of com.pearos.test.multi (pid.*exited' /tmp/multi-ld.log)" 6
-pkill -9 -f "/launchd( |$)"; rm -f /tmp/com.pearos.test.*.plist
+kill -9 $(cat /tmp/multi-ld.pid) 2>/dev/null; rm -f /tmp/multi-ld.pid /tmp/com.pearos.test.*.plist
 exit $fail

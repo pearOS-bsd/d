@@ -17,7 +17,6 @@ while [ $i -le "$N" ]; do
 P
 	list="$list $T/test.many.$i.plist"; i=$((i + 1))
 done
-pkill -x launchd 2>/dev/null; sleep 1
 ( cd /tmp; exec "$L" $list ) > "$T/launchd.log" 2>&1 &
 LP=$!; sleep 4
 "$LT" "test.many.svc.$N" > "$T/lookup.log" 2>&1; sleep 3
