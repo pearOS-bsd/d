@@ -82,8 +82,9 @@ extern struct passwd *getpwuid(unsigned int uid);
 extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long v);
 extern const void *xpc_dictionary_get_data(xpc_object_t d, const char *k, size_t *len);
 extern xpc_object_t xpc_dictionary_get_dictionary(xpc_object_t d, const char *k);
-extern int lstat(const char *path, void *st);
-extern int stat(const char *path, void *st);
+/* struct stat with 64 bit inodes (the layout st_mode_of / st_uid_of read): the plain symbol of libSystem is the old 32 bit inode layout */
+extern int lstat(const char *path, void *st) __asm("_lstat$INODE64");
+extern int stat(const char *path, void *st) __asm("_stat$INODE64");
 extern int symlink(const char *target, const char *path);
 extern int rename(const char *from, const char *to);
 extern int chmod(const char *path, unsigned short mode);
