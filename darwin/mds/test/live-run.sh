@@ -3,7 +3,7 @@
 # our fseventsd turns the records into Apple's FSEvents stream, mds (Apple's FSEvents client) updates the index, Apple's mdfind sees it.
 #   [REAL=1] sh live-run.sh OUTDIR   (REAL=1: no stand-in, the daemon reads the real /dev/fsevents of darwinator feat/fsevents-kernel and the operations are done by fsfeed on /dev/null: a Mach-O process, so that darwinator sees them; FreeBSD tools are not hooked) (OUTDIR: built mds, fseventsd, fsfeed, mdfind in $MDFIND)
 set -e
-H="$(cd "$(dirname "$0")" && pwd)"; O="${1:-$H/../out}"; FD="${FSD_OUT:?FSD_OUT=directory with the built fseventsd and fsfeed}"; F="${MDFIND:?MDFIND=Apple's mdfind (thin slice)}"
+H="$(cd "$(dirname "$0")" && pwd)"; O="${1:-$H/../out}"; FD="${FSD_OUT:?FSD_OUT=directory with the built fseventsd and fsfeed}"; F="${MDFIND:?MDFIND=the Apple mdfind (thin slice)}"
 SSH="${SSH:-ssh -p 2222 -i $HOME/fbsd-vm/id_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@localhost}"
 $SSH 'mkdir -p /root/mds/fsd /root/mds/jobs; pkill -x mds; pkill -x fseventsd; pkill -f "launchd /root/mds/jobs"; sleep 2; rm -f /root/mds/fsd/feed /root/mds/fsd/use-feed; mkfifo /root/mds/fsd/feed; [ -z "'$REAL'" ] && touch /root/mds/fsd/use-feed; sh /root/mds/q/tree.sh /root/mds/vol >/dev/null' || true
 for f in "$O/mds"; do $SSH "cat > /root/mds/$(basename $f)" < "$f"; done

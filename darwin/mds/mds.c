@@ -18,7 +18,7 @@ extern int getuid_(void) __asm("_getuid");
 extern int stat_(const char *, void *) __asm("_stat$INODE64");
 extern int getfsstat_(void *, int, int) __asm("_getfsstat$INODE64");
 extern void *malloc(unsigned long); extern void *calloc(unsigned long, unsigned long); extern void *realloc(void *, unsigned long); extern void free(void *);
-extern void *memcpy(void *, const void *, unsigned long); extern void *memset(void *, int, unsigned long);
+extern void *memcpy(void *, const void *, unsigned long); extern void *memset(void *, int, unsigned long); extern int memcmp(const void *, const void *, unsigned long);
 extern unsigned long strlen(const char *); extern int strcmp(const char *, const char *); extern int strncmp(const char *, const char *, unsigned long);
 extern char *strchr(const char *, int); extern char *strstr(const char *, const char *); extern char *strrchr(const char *, int); extern unsigned long strlcpy(char *, const char *, unsigned long);
 extern int snprintf(char *, unsigned long, const char *, ...);
