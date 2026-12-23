@@ -289,7 +289,7 @@ static void fs_cb(void *s, void *info, unsigned long n, void *paths, const u32 *
 		if (strstr(p, "/.Spotlight-V100") || strstr(p, "/.fseventsd")) continue;
 		{ int w = ix_refresh(p); fs_events_seen++; if (w >= 0) { char *d = strdup_(p); dispatch_async(scanq, ^{ ix_walk((u32)w, d, 0); free(d); }); } } }
 	dispatch_async(scanq, ^{ import_users(); });
-	ix_compact(); ixunlock(); lg("fsevents: %ld events, index now %ld entries", n, nix);
+	ix_compact(); ixunlock(); lg("fsevents: %ld events, index now %ld entries", n, nix - ndead);
 }
 static void fs_start(void) {
 	int i; void *arr, *strs[MAXVOL]; void *st;
