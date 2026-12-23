@@ -5,5 +5,5 @@ install-name:    '/System/Library/Frameworks/CoreServices.framework/Versions/A/C
 current-version: 1
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ _FSGetVolumeInfo, _FSPathMakeRef, _FSGetCatalogInfo ]
+    symbols:         [ _FSGetVolumeInfo, _FSPathMakeRef, _FSGetCatalogInfo, _UCCompareTextNoLocale ]
 ...

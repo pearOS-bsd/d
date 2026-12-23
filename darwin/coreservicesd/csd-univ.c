@@ -91,7 +91,7 @@ int main(int argc, char **argv)
 	if (kr || !(m[9] | m[10])) return (0);
 	H = (u64 *)(((u64)m[10] << 32) | m[9]);
 #ifndef CSD_LIB
-	if (argc > 3) {		/* scan: header-only requests for ids 17019 .. 17040: which ones answer, with what size */
+	if (argc > 3 && argv[3][0] != '/') {	/* scan: header-only requests for ids 17019 .. 17040: which ones answer, with what size */
 		u32 id;
 
 		for (id = 17019; id < 17041; id++) {
@@ -163,8 +163,12 @@ int main(int argc, char **argv)
 		for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[9] = 0xff9c; m[10] = 0x00000800; m[11] = 0;
 		/* 17033: make the entries of a path, then print the chains along it (hash, flags, id, name) */
 		{
-			static const char *path = "System/Library/CoreServices/Finder.app";
-			u32 n = 39, al = (n + 3) & ~3u, par, ref;
+			const char *path = "System/Library/CoreServices/Finder.app";
+#ifndef CSD_LIB
+			if (argc > 3) path = argv[3] + 1;	/* /a/path: the path to make entries of (below "/") */
+#endif
+			u32 n = 0; while (path[n]) n++; n++;
+			u32 al = (n + 3) & ~3u, par, ref;
 			u8 *vr = v ? addr_of(v) : 0, *cur = vr;
 			const char *p = path;
 

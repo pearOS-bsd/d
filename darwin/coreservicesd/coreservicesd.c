@@ -395,6 +395,11 @@ extern void CFDictionarySetValue(cfref d, cfref k, cfref v);
 extern long CFStringCompare(cfref a, cfref b, u64 opts);
 extern u8 CFStringGetCString(cfref s, char *buf, long size, u32 enc);
 extern void CFRelease(cfref r);
+extern cfref CFLocaleGetSystem(void);
+extern cfref CFLocaleGetIdentifier(cfref l);
+extern int u_strToLower(u16 *d, int cap, const u16 *s, int len, const char *locale, int *err);		/* libicucore */
+extern char *u_strToUTF8(char *d, int cap, int *len, const u16 *s, int slen, int *err);
+extern int UCCompareTextNoLocale(u32 options, const u16 *a, unsigned long na, const u16 *b, unsigned long nb, u8 *equivalent, int *order);	/* CarbonCore */
 extern u8 CFBooleanGetValue(cfref b);
 extern u64 CFGetTypeID(cfref r);
 extern u64 CFBooleanGetTypeID(void);
@@ -894,20 +899,53 @@ static void universe_sync(struct univ *U)
    directory (sorted by [0]), [4] flags (type in the low bits, 0x10000000 ASCII hash, 0x40000000 case-sensitive), [5] reference of the volume record, [6] reference of the first child
    (or of a node of the children tree), [7] file id.  The children of a directory are a chain sorted by [0]; Apple splits a chain of more than 16 entries into a tree by the top
    nibbles of the hash (_InsertEntryInChildrenTree), which is not done here (CarbonCore reads both). */
+/* UTF-8 to UTF-16 as _CalculateHashValue and _CompareNames convert names: an ill-formed sequence becomes "?" and ends the name, at most 255 units */
+static u32 utf8_units(const u8 *s, u32 len, u16 *d)
+{
+	u32 i = 0, n = 0;
+
+	while (i < len && n <= 0xfe) {
+		u32 c = s[i++], need, min, k;
+
+		if (c < 0x80) { d[n++] = (u16)c; continue; }
+		if (c >= 0xc2 && c <= 0xdf) { need = 1; min = 0x80; c &= 0x1f; }
+		else if (c >= 0xe0 && c <= 0xef) { need = 2; min = 0x800; c &= 0x0f; }
+		else if (c >= 0xf0 && c <= 0xf4) { need = 3; min = 0x10000; c &= 0x07; }
+		else { d[n++] = '?'; break; }
+		for (k = 0; k < need && i < len && (s[i] & 0xc0) == 0x80; k++) c = (c << 6) | (s[i++] & 0x3f);
+		if (k < need || c < min || (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff) { d[n++] = '?'; break; }
+		if (c < 0x10000) { d[n++] = (u16)c; continue; }
+		if (n >= 0xfe) { d[n++] = '?'; break; }
+		c -= 0x10000; d[n++] = (u16)(0xd800 + (c >> 10)); d[n++] = (u16)(0xdc00 + (c & 0x3ff));
+	}
+	return (n);
+}
+/* _CalculateHashValue: ASCII names are lower-cased by a table; a name with any other byte is lower-cased by ICU (u_strToLower, the identifier of the system locale) and hashed over as many bytes as the original has */
 static u32 name_hash(const u8 *s, u32 len, int cs, u32 *flagsout)
 {
-	u8 low[1536];
+	static u8 low[1536];
 	const u8 *p = s;
 	u32 h = len, i, fl = 0x10000000u;
-	int ascii = 1;
 
 	if (!cs) {
+		mzero(low, sizeof low);
 		if (len > sizeof low) len = sizeof low;
-		for (i = 0; i < len; i++) { u8 c = s[i]; if (c >= 0x80) { ascii = 0; break; } low[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c; }
-		if (ascii) p = low;
-		else { fl = 0; for (i = 0; i < len; i++) low[i] = (s[i] >= 'A' && s[i] <= 'Z') ? s[i] + 32 : s[i]; p = low; }	/* not ICU's lower-casing: names with non-ASCII bytes hash differently from Apple's */
-		len = (u32)h;
-		h = len;
+		for (i = 0; i < len; i++) { u8 c = s[i]; if (c >= 0x80 || !c) break; low[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+		if (i < len) {
+			static u16 w[256], lw[512];
+			char loc[0x9d];
+			cfref l = CFLocaleGetSystem(), id = l ? CFLocaleGetIdentifier(l) : 0;
+			int err = 0, n;
+
+			loc[0] = 0;
+			if (id && !CFStringGetCString(id, loc, sizeof loc, UTF8)) loc[0] = 0;
+			fl = 0;
+			n = u_strToLower(lw, 512, w, (int)utf8_units(s, len, w), loc, &err);
+			err = 0;
+			u_strToUTF8((char *)low, sizeof low, 0, lw, n, &err);
+		}
+		p = low;
+		len = h;
 	}
 	if (len < 0x61) {
 		u32 n4 = len & ~3u;
@@ -944,7 +982,14 @@ static int names_equal(const u8 *a, u32 la, const u8 *b, u32 lb, u32 flags)
 	u32 i;
 
 	if (flags & 0x40000000u) { if (la != lb) return (0); for (i = 0; i < la; i++) if (a[i] != b[i]) return (0); return (1); }
-	return (ci_equal(a, la, b, lb));		/* case-insensitive; UCCompareTextNoLocale also folds accents and compatibility forms: not for non-ASCII here */
+	if (flags & 0x10000000u) return (ci_equal(a, la, b, lb));	/* _CompareNames: ASCII entries with strncasecmp */
+	{							/* the others with UCCompareTextNoLocale, kUCCollateTypeHFSExtFormat, case-insensitive */
+		static u16 x[256], y[256];
+		u32 nx = utf8_units(a, la, x), ny = utf8_units(b, lb, y);
+		u8 same = 0;
+
+		return (UCCompareTextNoLocale(0x1000008, x, nx, y, ny, &same, 0) == 0 && same);
+	}
 }
 static int vol_case_sensitive(const u8 *vrec) { return ((*(const u32 *)(vrec + 0xe4) >> 11) & 1); }
 
@@ -1253,6 +1298,83 @@ session_uid(u32 port, u32 *uid)
 	return (0);
 }
 
+/* ---- mounts and unmounts (_FSNodeServer_MountsChangedCallback -> _FSNodeServer_SyncAllUniverses, _FSNode_VolumeUnmounted) -------------------------------------
+ * Apple's daemon is told by the kernel's notify keys and DiskArbitration; no one posts those keys on pearOS, so the kernel's file system event filter (EVFILT_FS, the
+ * same on both systems) is watched by a thread, which wakes the request loop with a message: the universes are only ever touched by that loop. */
+#define EVFILT_FS_ (-9)
+#define MOUNTS_MSG 0x4d6e7473u
+struct kev { u64 ident; short filter; u16 flags; u32 fflags; long data; void *udata; };
+extern int kqueue(void);
+extern int kevent(int kq, const struct kev *in, int nin, struct kev *out_, int nout, const void *timeout);
+extern int pthread_create(void *t, const void *attr, void *(*fn)(void *), void *arg);
+static u32 mounts_port;
+
+static void *mounts_watch(void *arg)
+{
+	struct kev ch = { 0, EVFILT_FS_, 0x1 | 0x20, 0xffffffffu, 0, 0 }, ev;	/* EV_ADD | EV_CLEAR, every VQ_ note (the mount bits differ between the systems) */
+	u32 m[6];
+	int kq = kqueue();
+
+	(void)arg;
+	if (kq < 0 || kevent(kq, &ch, 1, 0, 0, 0) < 0) { out("csd: no file system events\n"); return (0); }
+	for (;;) {
+		if (kevent(kq, 0, 0, &ev, 1, 0) < 1) continue;
+		if (logon) { out("csd: file system event "); hex(ev.fflags, 8); out("\n"); }
+		m[0] = 0x14; m[1] = sizeof m; m[2] = mounts_port; m[3] = 0; m[4] = 0; m[5] = MOUNTS_MSG;	/* MAKE_SEND */
+		mach_msg(m, 1, sizeof m, 0, 0, 0, 0);
+	}
+}
+/* the record leaves the volume list and the two look-up trees (device, volume reference number); its blocks stay allocated: a client may still hold references to them */
+static void volume_remove(struct univ *U, u8 *rec, u32 ref)
+{
+	u8 *r = fit_root(U);
+	u32 prev = *(u32 *)(rec + 8), next = *(u32 *)(rec + 0xc), dev = *(u32 *)(rec + 0x88), *s;
+
+	if (prev) *(u32 *)(univ_addr(U, prev) + 0xc) = next; else *(u32 *)(r + 0x48) = next;
+	if (next) *(u32 *)(univ_addr(U, next) + 8) = prev; else *(u32 *)(r + 0x4c) = prev;
+	if (dev && tree_find(U, (u32 *)(r + 0x24), dev) == ref && (s = tree_slot(U, (u32 *)(r + 0x24), dev)) != 0) *s = 0;
+	if (*(u32 *)(rec + 0x4c) && (s = tree_slot(U, (u32 *)r, *(u32 *)(rec + 0x4c))) != 0) *s = 0;
+}
+static void universe_drop_unmounted(struct univ *U)
+{
+	static u8 sf[SF_SIZE * 32];
+	int n = getfsstat(sf, (int)sizeof sf, MNT_NOWAIT), i;
+	u8 *rec = vol_first(U);
+
+	if (n < 1 || !fit_root(U)) return;
+	while (rec) {
+		u8 *next = vol_next(U, rec);
+		u32 ref = *(u32 *)(rec + 8) ? *(u32 *)(univ_addr(U, *(u32 *)(rec + 8)) + 0xc) : *(u32 *)(fit_root(U) + 0x48), at;
+		int here = 0;
+
+		for (i = 0; i < n && !here; i++) {
+			u8 *st = sf + (u64)i * SF_SIZE;
+
+			if (skip_fs(st) || *(u32 *)(st + 0x30) != *(u32 *)(rec + 0x88)) continue;
+			if (vol_by_mount(U, (const char *)st + 0x58, &at) == rec) here = 1;
+		}
+		if (!here) volume_remove(U, rec, ref);
+		rec = next;
+	}
+}
+static void universes_sync_all(void)
+{
+	int i;
+	u8 *rec;
+
+	if (!g_sys) return;
+	universe_drop_unmounted(g_sys);
+	universe_sync(g_sys);
+	for (i = 0; i < NUNIV; i++) {
+		struct univ *U = &univs[i];
+
+		if (!U->used || U == g_sys) continue;
+		universe_drop_unmounted(U);
+		for (rec = vol_first(g_sys); rec; rec = vol_next(g_sys, rec))
+			if (!vol_by_mount(U, vol_str(g_sys, *(u32 *)(rec + 0xb0)), 0)) volume_add(U, 0, g_sys, rec);
+	}
+}
+
 /* the request loop on a receive right (the service port, checked in with launchd by main, or made by csd-selftest) */
 int
 csd_serve(u32 port)
@@ -1264,12 +1386,16 @@ csd_serve(u32 port)
 	mach_port_insert_member(mach_task_self_, port, pset);
 	if (logon) out("csd: creating the system universe\n");
 	univ_for_uid(0);		/* the system universe (FileIDTreeServerInitCallbacks: the volumes are read once at the start) */
+	mach_port_allocate(mach_task_self_, 1, &mounts_port);
+	mach_port_insert_member(mach_task_self_, mounts_port, pset);
+	{ void *t; pthread_create(&t, 0, mounts_watch, 0); }
 	if (logon) out("csd: ready\n");
 	for (;;) {
 		u32 id, *trailer, uid, pid, local, size;
 
 		if (mach_msg(buf, RCV_OPT, 0, sizeof(buf), pset, 0, 0) != 0) continue;
 		id = buf[5]; size = buf[1]; local = buf[3];
+		if (local == mounts_port) { if (id == MOUNTS_MSG) universes_sync_all(); continue; }
 		trailer = buf + ((size + 3) & ~3u) / 4;
 		uid = trailer[6]; pid = trailer[10];		/* audit token: euid = val[1], pid = val[5] (trailer: type, size, seqno, sender x2, then the token) */
 		if (logon) { out("csd: id "); hex(id, 8); out(" size "); hex(size, 8); out(" uid "); hex(uid, 8); out(" pid "); hex(pid, 8); out("\n"); }
