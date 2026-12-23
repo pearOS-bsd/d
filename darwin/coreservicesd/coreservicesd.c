@@ -1323,10 +1323,40 @@ extern int kevent(int kq, const struct kev *in, int nin, struct kev *out_, int n
 extern int pthread_create(void *t, const void *attr, void *(*fn)(void *), void *arg);
 static u32 mounts_port;
 
+/* DiskArbitration, the other source of Apple's daemon (_FileIDTree_DiskArbIdleCallback ...): a disk that appears, goes or changes its description (a volume
+ * mounted, unmounted or renamed) wakes the request loop as a file system event does.  Without a diskarbitrationd the session is only silent. */
+extern cfref DASessionCreate(cfref allocator);
+extern void DASessionSetDispatchQueue(cfref session, void *queue);
+extern void DARegisterDiskAppearedCallback(cfref session, cfref match, void (*cb)(cfref, void *), void *ctx);
+extern void DARegisterDiskDisappearedCallback(cfref session, cfref match, void (*cb)(cfref, void *), void *ctx);
+extern void DARegisterDiskDescriptionChangedCallback(cfref session, cfref match, cfref watch, void (*cb)(cfref, cfref, void *), void *ctx);
+extern void *dispatch_queue_create(const char *label, void *attr);
+
+static void mounts_wake(void)
+{
+	u32 m[6];
+
+	m[0] = 0x14; m[1] = sizeof m; m[2] = mounts_port; m[3] = 0; m[4] = 0; m[5] = MOUNTS_MSG;	/* MAKE_SEND */
+	mach_msg(m, 1, sizeof m, 0, 0, 0, 0);
+}
+static void disk_seen(cfref disk, void *ctx) { (void)disk; (void)ctx; if (logon) out("csd: DiskArbitration disk\n"); mounts_wake(); }
+static void disk_changed(cfref disk, cfref keys, void *ctx) { (void)keys; disk_seen(disk, ctx); }
+static void *disks_watch(void *arg)
+{
+	cfref s = DASessionCreate(0);
+
+	(void)arg;
+	if (!s) { out("csd: no DiskArbitration session\n"); return (0); }
+	DARegisterDiskAppearedCallback(s, 0, disk_seen, 0);
+	DARegisterDiskDisappearedCallback(s, 0, disk_seen, 0);
+	DARegisterDiskDescriptionChangedCallback(s, 0, 0, disk_changed, 0);
+	DASessionSetDispatchQueue(s, dispatch_queue_create("com.apple.coreservicesd.diskarbitration", 0));
+	return (0);
+}
+
 static void *mounts_watch(void *arg)
 {
 	struct kev ch = { 0, EVFILT_FS_, 0x1 | 0x20, 0xffffffffu, 0, 0 }, ev;	/* EV_ADD | EV_CLEAR, every VQ_ note (the mount bits differ between the systems) */
-	u32 m[6];
 	int kq = kqueue();
 
 	(void)arg;
@@ -1334,8 +1364,7 @@ static void *mounts_watch(void *arg)
 	for (;;) {
 		if (kevent(kq, 0, 0, &ev, 1, 0) < 1) continue;
 		if (logon) { out("csd: file system event "); hex(ev.fflags, 8); out("\n"); }
-		m[0] = 0x14; m[1] = sizeof m; m[2] = mounts_port; m[3] = 0; m[4] = 0; m[5] = MOUNTS_MSG;	/* MAKE_SEND */
-		mach_msg(m, 1, sizeof m, 0, 0, 0, 0);
+		mounts_wake();
 	}
 }
 /* the record leaves the volume list and the two look-up trees (device, volume reference number); its blocks stay allocated: a client may still hold references to them */
@@ -1402,7 +1431,7 @@ csd_serve(u32 port)
 	univ_for_uid(0);		/* the system universe (FileIDTreeServerInitCallbacks: the volumes are read once at the start) */
 	mach_port_allocate(mach_task_self_, 1, &mounts_port);
 	mach_port_insert_member(mach_task_self_, mounts_port, pset);
-	{ void *t; pthread_create(&t, 0, mounts_watch, 0); }
+	{ void *t; pthread_create(&t, 0, mounts_watch, 0); pthread_create(&t, 0, disks_watch, 0); }
 	if (logon) out("csd: ready\n");
 	for (;;) {
 		u32 id, *trailer, uid, pid, local, size;
