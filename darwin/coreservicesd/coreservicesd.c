@@ -1497,6 +1497,18 @@ csd_serve(u32 port)
 			*((u8 *)rep + 0x24) = ok;
 			break;
 		}
+		case 13004: case 13005: case 13006: case 13007: case 13008: {	/* CSSeed: every routine of the server answers KERN_FAILURE ("CSSeed is not implemented in coreservicesd"); a request of the wrong size is refused first */
+			static const u32 want[] = { 0x18, 0x424, 0x420, 0x24, 0x2c };
+
+			reply_simple(rep, buf, 0x24, size == want[id - 13004] ? 5 : -304);
+			break;
+		}
+		case 10011:				/* CreateCacheableFromFrameworkSymbol(factory, name): no factory is served here; the answer is success with no handle, as when Apple's findOrCreateCacheable gives none */
+			if (size != 0x128) { reply_simple(rep, buf, 0x24, -304); break; }
+			reply_simple(rep, buf, 0x28, 0); break;
+		case 10012:				/* CacheableFlushCache(handle): -50, no such cacheable */
+			if (size != 0x28) { reply_simple(rep, buf, 0x24, -304); break; }
+			reply_simple(rep, buf, 0x28, 0); rep[9] = (u32)-50; break;
 		default:				/* no reply, as Apple's (the kernel sends the caller a send-once notification, id 71, when the right is destroyed) */
 			mach_msg_destroy(buf); continue;
 		}

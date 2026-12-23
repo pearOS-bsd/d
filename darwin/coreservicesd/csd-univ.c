@@ -174,6 +174,7 @@ int main(int argc, char **argv)
 			m[(0x34 + al) / 4] = 0;
 			kr = rpc(m, sess, 0x38 + al, 17033, 0x1513); out("17033 GetByRelativePath kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" id "); hex(m[9], 8); out(" ok "); hex(m[11] & 0xff, 2); out("\n");
 			(void)par;
+			out("  root chain head "); hex(vr ? *(u32 *)(vr + 0x18) : 0, 8); out(" cur "); out(cur ? "set" : "null"); out("\n");
 			while (cur && *p) {
 				u32 len = 0, c = 0;
 
