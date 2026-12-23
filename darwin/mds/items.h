@@ -65,7 +65,7 @@ static node *image_value(const ent_t *e, const char *a) {
 	if (!strcmp(a, "kMDItemBitsPerSample")) return n_int(im.bits); if (!strcmp(a, "kMDItemColorSpace")) return n_str(im.space); if (!strcmp(a, "kMDItemHasAlphaChannel")) return n_int(im.alpha);
 	if (!strcmp(a, "kMDItemOrientation")) return n_int(im.orient);
 	if (!strcmp(a, "kMDItemResolutionWidthDPI")) return im.dpix ? n_int(im.dpix) : NULL; if (!strcmp(a, "kMDItemResolutionHeightDPI")) return im.dpiy ? n_int(im.dpiy) : NULL;
-	if (!strcmp(a, "kMDItemProfileName")) return im.profile[0] ? n_str(strdup_(im.profile)) : NULL;
+	if (!strcmp(a, "kMDItemProfileName")) return im.profile[0] ? n_str(adup(im.profile)) : NULL;
 	return NULL;
 }
 
@@ -92,7 +92,7 @@ static node *audio_value(const ent_t *e, const char *a) {
 /* ---------- PDF: header version, page count, security ---------- */
 static node *pdf_value(const ent_t *e, const char *a) {
 	static u8 b[1 << 20]; long n = head_of(e->path, b, sizeof b - 1), i, pages = 0; char ver[8]; if (n < 8 || memcmp(b, "%PDF-", 5)) return NULL; b[n] = 0;
-	if (!strcmp(a, "kMDItemVersion")) { memcpy(ver, b + 5, 3); ver[3] = 0; return n_str(strdup_(ver)); }
+	if (!strcmp(a, "kMDItemVersion")) { memcpy(ver, b + 5, 3); ver[3] = 0; return n_str(adup(ver)); }
 	if (!strcmp(a, "kMDItemSecurityMethod")) return n_str(strstr((char *)b, "/Encrypt") ? "Password Encrypted" : "None");
 	if (!strcmp(a, "kMDItemNumberOfPages")) { for (i = 0; i + 6 < n; i++) if (!memcmp(b + i, "/Count ", 7)) { long v = 0, k = i + 7; while (b[k] >= '0' && b[k] <= '9') v = v * 10 + (b[k++] - '0'); if (v > pages) pages = v; }	/* the page tree root has the largest /Count */
 		if (!pages) for (i = 0; i + 6 < n; i++) if (!memcmp(b + i, "/Type/Page", 10) || !memcmp(b + i, "/Type /Page", 11)) { if (b[i + (b[i + 5] == ' ' ? 11 : 10)] != 's') pages++; }
@@ -113,10 +113,10 @@ static void *app_plist(const ent_t *e) {
 }
 static node *app_value(const ent_t *e, const char *a) {
 	void *pl = app_plist(e); char v[300]; node *r = NULL; if (!pl) return NULL;
-	if (!strcmp(a, "kMDItemCFBundleIdentifier")) { if (plist_str(pl, "CFBundleIdentifier", v, sizeof v)) r = n_str(strdup_(v)); }
-	else if (!strcmp(a, "kMDItemVersion")) { if (plist_str(pl, "CFBundleShortVersionString", v, sizeof v) || plist_str(pl, "CFBundleVersion", v, sizeof v)) r = n_str(strdup_(v)); }
-	else if (!strcmp(a, "kMDItemCopyright")) r = n_str(plist_str(pl, "NSHumanReadableCopyright", v, sizeof v) ? strdup_(v) : "");
-	else if (!strcmp(a, "kMDItemDescription")) r = n_str(plist_str(pl, "CFBundleGetInfoString", v, sizeof v) ? strdup_(v) : "");
+	if (!strcmp(a, "kMDItemCFBundleIdentifier")) { if (plist_str(pl, "CFBundleIdentifier", v, sizeof v)) r = n_str(adup(v)); }
+	else if (!strcmp(a, "kMDItemVersion")) { if (plist_str(pl, "CFBundleShortVersionString", v, sizeof v) || plist_str(pl, "CFBundleVersion", v, sizeof v)) r = n_str(adup(v)); }
+	else if (!strcmp(a, "kMDItemCopyright")) r = n_str(plist_str(pl, "NSHumanReadableCopyright", v, sizeof v) ? adup(v) : "");
+	else if (!strcmp(a, "kMDItemDescription")) r = n_str(plist_str(pl, "CFBundleGetInfoString", v, sizeof v) ? adup(v) : "");
 	else if (!strcmp(a, "kMDItemKeywords")) r = n_str("");
 		else if (!strcmp(a, "kMDItemExecutableArchitectures")) {
 		char x[300], f[2400]; static u8 h[512]; long n; u32 cnt, i, ncpu = 0; u32 cpu[8]; if (!plist_str(pl, "CFBundleExecutable", x, sizeof x)) goto done;
@@ -157,7 +157,7 @@ static ent_t *fsc_put(u32 tok, const char *path, const u8 *st) {
 }
 
 /* ---------- FetchItems / FetchAttributeNames ---------- */
-static ent_t *ix_find_ino(u32 dev, u64 ino) { u32 i; for (i = 0; i < nix; i++) if (ix[i].oid == ino && ix[i].dev == dev) return &ix[i]; return NULL; }
+static ent_t *ix_find_ino(u32 dev, u64 ino) { int i; for (i = hoid[hnum(ino)]; i; i = ix[i - 1].onext) if (ix[i - 1].path && ix[i - 1].oid == ino && ix[i - 1].dev == dev) return &ix[i - 1]; return NULL; }
 static const char *kind_class(const ent_t *e) { if (ent_isdir(e)) return ext_hidden(e) ? "app" : conforms(e, "com.apple.package") ? "file" : "dir"; if (conforms(e, "public.image")) return "image"; if (conforms(e, "public.audio")) return "audio"; if (conforms(e, "com.adobe.pdf")) return "pdf"; return "file"; }
 static node *names_for(const ent_t *e, int fsonly) {
 	node *r = n_arr(); const char *const *t = NULL; int i;

@@ -42,10 +42,29 @@ static char *strdup_(const char *s) { unsigned long n = strlen(s) + 1; char *p =
 static void out(const char *s) { write(2, s, strlen(s)); }
 static void lg(const char *fmt, u64 a, u64 b) { char t[300]; if (!logon) return; snprintf(t, sizeof t, fmt, a, b); out("mds: "); out(t); out("\n"); }
 
+/* ---------- request memory: the plist nodes and their strings live until the reply is sent (requests are served one after the other on one serial queue) ---------- */
+typedef struct blk { struct blk *next; unsigned long used, size; u8 data[]; } blk_t;
+static blk_t *ar_first, *ar_cur;
+static void *ar_alloc(unsigned long n) {
+	n = (n + 15) & ~15UL; if (!n) n = 16;
+	while (!ar_cur || ar_cur->used + n > ar_cur->size) {
+		if (ar_cur && ar_cur->next) { ar_cur = ar_cur->next; ar_cur->used = 0; continue; }
+		unsigned long sz = n > 65536 ? n : 65536; blk_t *b = malloc(sizeof *b + sz); b->next = NULL; b->used = 0; b->size = sz; if (ar_cur) ar_cur->next = b; else ar_first = b; ar_cur = b;
+	}
+	void *p = ar_cur->data + ar_cur->used; ar_cur->used += n; memset(p, 0, n); return p;
+}
+typedef struct { blk_t *b; unsigned long used; } armark_t;
+static armark_t ar_mark(void) { armark_t m = { ar_cur, ar_cur ? ar_cur->used : 0 }; return m; }
+static void ar_release(armark_t m) { if (m.b) { ar_cur = m.b; ar_cur->used = m.used; } else { ar_cur = ar_first; if (ar_cur) ar_cur->used = 0; } }
+static void ar_reset(void) { ar_cur = ar_first; if (ar_cur) ar_cur->used = 0; }
+static char *adup(const char *s) { unsigned long n = strlen(s) + 1; char *p = ar_alloc(n); memcpy(p, s, n); return p; }
+#define MD_ALLOC(n) ar_alloc(n)
+#define MD_REALLOC(old, oldn, newn) memcpy(ar_alloc(newn), (old) ? (const void *)(old) : (const void *)"", (oldn))
 #include "mdplist.h"
 
 /* ---------- volumes and the store configuration (/.Spotlight-V100/VolumeConfiguration.plist, as Apple's) ---------- */
 #define MAXVOL 16
+#define DATAVOL "/System/Volumes/Data"
 typedef struct { char mnt[1024]; char fs[16]; u32 dev; u8 vuuid[16], suuid[16]; char level[48]; int policy; } vol_t;
 static vol_t vols[MAXVOL]; static int nvols;
 static void uuid_new(u8 *u) { u32 i, r; for (i = 0; i < 4; i++) { r = arc4random(); memcpy(u + i * 4, &r, 4); } u[6] = (u[6] & 15) | 0x40; u[8] = (u[8] & 0x3f) | 0x80; }
@@ -83,12 +102,22 @@ static void add_volume(const char *mnt, const char *fs) {
 	v = &vols[nvols]; memset(v, 0, sizeof *v); strlcpy(v->mnt, mnt, sizeof v->mnt); strlcpy(v->fs, fs, sizeof v->fs); if (!stat_(mnt, st)) v->dev = *(u32 *)st;
 	config_load(v); nvols++;
 }
+static int datavol = -1, datashared;	/* the data volume store; shared = /System/Volumes/Data is the root mounted a second time (the image's nullfs), so its files are walked once, at / */
+static int under(const char *p, const char *d) { unsigned long l = strlen(d); return !strncmp(p, d, l) && (p[l] == '/' || p[l] == 0); }
+/* the stores of a running system, as the Mac has them: the root, the data volume, and the other disks; never the pseudo and memory file systems, the nullfs and union layers of the image, or what lives under /System/Volumes */
+static int store_mount(const char *mnt, const char *fs) {
+	static const char *const skip[] = { "devfs", "autofs", "fdescfs", "tmpfs", "procfs", "linprocfs", "linsysfs", "fusefs", "nullfs", "unionfs", "mqueuefs", NULL };
+	static const char *const where[] = { "/System", "/tmp", "/var", "/private", "/dev", "/compat", "/usr", "/boot", NULL }; int i;
+	for (i = 0; skip[i]; i++) if (!strcmp(fs, skip[i])) return 0; for (i = 0; where[i]; i++) if (under(mnt, where[i])) return 0; return 1;
+}
 static void scan_volumes(void) {
-	const char *env = getenv("MDS_VOLUMES");
+	const char *env = getenv("MDS_VOLUMES"); u8 a[144], b[144];
 	if (env) { char one[1024]; while (*env) { const char *c = strchr(env, ':'); unsigned long n = c ? (unsigned long)(c - env) : strlen(env); if (n >= sizeof one) n = sizeof one - 1; memcpy(one, env, n); one[n] = 0; add_volume(one, "test"); env += n + (c ? 1 : 0); } return; }
-	static u8 buf[2168 * 64]; int n = getfsstat_(buf, sizeof buf, 2), i;
-	for (i = 0; i < n; i++) { u8 *e = buf + (u64)i * 2168; const char *mnt = (const char *)(e + 88), *fs = (const char *)(e + 72);
-		if (!strcmp(fs, "devfs") || !strcmp(fs, "autofs") || !strcmp(fs, "fdescfs") || !strcmp(fs, "tmpfs") || !strcmp(fs, "procfs")) continue; add_volume(mnt, fs); }
+	static u8 buf[2168 * 128]; int n = getfsstat_(buf, sizeof buf, 2), i, data = -1;
+	add_volume("/", "root");
+	for (i = 0; i < n; i++) if (!strcmp((const char *)(buf + (u64)i * 2168 + 88), DATAVOL)) data = i;
+	if (data >= 0) { datavol = nvols; add_volume(DATAVOL, (const char *)(buf + (u64)data * 2168 + 72)); datashared = !stat_("/Library", a) && !stat_(DATAVOL "/Library", b) && *(u64 *)(a + 8) == *(u64 *)(b + 8); }
+	for (i = 0; i < n; i++) { u8 *e = buf + (u64)i * 2168; const char *mnt = (const char *)(e + 88), *fs = (const char *)(e + 72); if (strcmp(mnt, "/") && store_mount(mnt, fs)) add_volume(mnt, fs); }
 }
 static vol_t *vol_of(const char *path) {	/* the volume that holds an existing path: longest mount point prefix */
 	u8 st[144]; vol_t *best = NULL; int i; unsigned long bl = 0; if (!path[0] || path[0] != '/') return NULL;
@@ -100,9 +129,9 @@ static vol_t *vol_of(const char *path) {	/* the volume that holds an existing pa
 
 /* ---------- the answers ---------- */
 static const char *const firmlinks[] = { "/Applications", "/Library", "/System/Library/Assets", "/System/Library/AssetsV2", "/System/Library/Caches", "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library", "/System/Library/PreinstalledAssets", "/System/Library/PreinstalledAssetsV2", "/System/Library/Speech", "/Users", "/Volumes", "/cores", "/opt", "/pkg", "/private", "/usr/libexec/cups", "/usr/local", "/usr/share/snmp", NULL };	/* /usr/share/firmlinks of macOS 26.7.2, the order of the Mac's kMDSStoreFirmlinkMappings (sorted) */
-#define DATAVOL "/System/Volumes/Data"
+static int is_firmlinked(const char *p) { int i; for (i = 0; firmlinks[i]; i++) { unsigned long l = strlen(firmlinks[i]); if (!strncmp(p, firmlinks[i], l) && (p[l] == '/' || p[l] == 0)) return 1; } return 0; }
 static int is_datavol(const char *mnt) { return !strcmp(mnt, DATAVOL); }
-static node *firmlink_dict(const vol_t *v) { node *d = n_dict(); int i; if (!is_datavol(v->mnt)) return d; for (i = 0; firmlinks[i]; i++) { char t[300]; snprintf(t, sizeof t, DATAVOL "%s", firmlinks[i]); put(d, firmlinks[i], n_str(strdup_(t))); } return d; }
+static node *firmlink_dict(const vol_t *v) { node *d = n_dict(); int i; if (!is_datavol(v->mnt)) return d; for (i = 0; firmlinks[i]; i++) { char t[300]; snprintf(t, sizeof t, DATAVOL "%s", firmlinks[i]); put(d, firmlinks[i], n_str(adup(t))); } return d; }
 /* a path of the data volume as users see it: through the firmlink when there is one (/System/Volumes/Data/Users/a -> /Users/a), as fsgetpath answers on the Mac */
 static const char *user_path(const char *p) {
 	int i; if (strncmp(p, DATAVOL "/", 20 + 1)) return p;
@@ -138,7 +167,9 @@ static u8 *ool_copy(node *n, u32 *len) {	/* the blob must live in its own pages:
 	u32 bl; u8 *b = plist_bytes(n, &bl); u64 a = 0; vm_allocate(mach_task_self_, &a, bl, 1); memcpy((void *)a, b, bl); free(b); *len = bl; return (u8 *)a;
 }
 static node *dget(node *d, const char *k); static void ix_build(void);
-static void serve_msgs(u32 port) {	/* every message that is queued on the port now (called by the dispatch source of the port; no thread sits in mach_msg) */
+
+static void serve_msgs(u32 port);
+static void serve_msgs_(u32 port) {	/* every message that is queued on the port now (called by the dispatch source of the port; no thread sits in mach_msg) */
 	static u32 buf[4096]; u32 rep[32]; u32 *q = buf;
 	for (;;) {
 		u32 id; if (mach_msg(buf, 2 | 0x100 | 0x100000 | 0x03000000, 0, sizeof buf, port, 0, 0) != 0) return;
@@ -172,59 +203,90 @@ static void serve_msgs(u32 port) {	/* every message that is queued on the port n
 		{ int kr = mach_msg(rep, 1, rep[1], 0, 0, 0, 0); if (kr) { lg("reply failed 0x%lx", (u64)kr, 0); mach_msg_destroy(rep); } }
 	}
 }
+static void serve_msgs(u32 port) { serve_msgs_(port); ar_reset(); }
 /* openQuery: the client sent {message, streamConnection (an endpoint), params (md03 plist: kMDQueryString, kMDScopeArray, kMDAttributeArray, ...)}; the server connects to the endpoint and sends
  * {message = "queryResults", status, oidVector (xpc data: u64 oids), valueArray (md03 array: one array of attribute values per oid)} (Metadata.framework _MDQueryHandleConnection). */
 /* ---------- the file name index (the first slice of Spotlight's store: name and basic attributes of every file of the volumes; live updates come with fseventsd) ---------- */
-typedef struct { u64 oid; char *path; const char *name; u32 vol; u32 mode; u32 dev; i64 size; i64 mtime; i64 mtime_ns, btime, btime_ns, ctime; u32 uid, gid; i64 blocks; } ent_t;
-static ent_t *ix; static u32 nix, cix;
+typedef struct { u64 oid; char *path; const char *name; u32 vol; u32 mode; u32 dev; i64 size; i64 mtime; i64 mtime_ns, btime, btime_ns, ctime; u32 uid, gid; i64 blocks; int hnext, onext, uc, kc; } ent_t;	/* path NULL: a removed entry; hnext/onext: the hash chains (index + 1); uc/kc: the cached content type */
+static ent_t *ix; static u32 nix, cix, ndead;
+#define HSIZE (1u << 18)
+static int hpath[HSIZE], hoid[HSIZE];
+static u32 hstr(const char *p) { u32 h = 2166136261u; while (*p) h = (h ^ (u8)*p++) * 16777619u; return h & (HSIZE - 1); }
+static u32 hnum(u64 v) { return (u32)((v * 0x9e3779b97f4a7c15UL) >> 46) & (HSIZE - 1); }
+static void ix_link(u32 i) { u32 h = hstr(ix[i].path), o = hnum(ix[i].oid); ix[i].hnext = hpath[h]; hpath[h] = (int)i + 1; ix[i].onext = hoid[o]; hoid[o] = (int)i + 1; }
+static ent_t *ix_by_path(const char *p) { int i; for (i = hpath[hstr(p)]; i; i = ix[i - 1].hnext) if (ix[i - 1].path && !strcmp(ix[i - 1].path, p)) return &ix[i - 1]; return NULL; }
+static void ix_clear(void) { u32 i; for (i = 0; i < nix; i++) free(ix[i].path); nix = ndead = 0; memset(hpath, 0, sizeof hpath); memset(hoid, 0, sizeof hoid); }
+static void ix_kill(ent_t *e) { free(e->path); e->path = NULL; ndead++; }
+static void ix_compact(void) {	/* drop the removed entries once they are many: the chains are built again */
+	u32 i, o = 0; if (ndead < 1024 || ndead < nix / 4) return; for (i = 0; i < nix; i++) if (ix[i].path) ix[o++] = ix[i]; nix = o; ndead = 0; memset(hpath, 0, sizeof hpath); memset(hoid, 0, sizeof hoid); for (i = 0; i < nix; i++) ix_link(i);
+}
 static u32 store_token(int i) { return 0x6b000000u | (u32)(i + 1) << 21; }	/* the Mac's tokens: 0x6b000000 | index << 21 (0x6b200000 for /, 0x6b400000 for the data volume); the same token with bit 20 set (0x6b500000) names the file-system-only store of that volume (captured with FetchItems on macOS 26.7.2) */
 #define FS_TOKEN 0x100000u
 /* what the Mac's mds never puts into the index (measured with mdfind on macOS 26.7.2, docs/development/MDS.md 3.6): hidden entries (a name that starts with a dot), everything inside a package (an .app, .bundle ...: the package is one item), the temporary and log folders, the Preferences and Logs folders of a Library.  Such items are still answered by FetchItems, from the file-system-only store. */
 static int in_package(const char *p); static int pkg_dir(const char *p);
 static int never_index(const char *p) {
-	const char *nm = strrchr(p, '/'), *q; unsigned long l; if (in_package(p)) return 1; if (p[0] == '/' && !p[1]) return 0; nm = nm ? nm + 1 : p; if (nm[0] == '.') return 1;
+	const char *nm = strrchr(p, '/'), *q; unsigned long l; if (p[0] == '/' && !p[1]) return 0; nm = nm ? nm + 1 : p; if (nm[0] == '.') return 1;
 	if (!strncmp(p, "/System/Volumes/Data/", 21)) p += 20;
 	if (!strcmp(p, "/tmp") || !strcmp(p, "/private/tmp") || !strcmp(p, "/var/log") || !strcmp(p, "/private/var/log")) return 1;
 	if (!strcmp(nm, "Preferences") || !strcmp(nm, "Logs")) { l = (unsigned long)(nm - p); if (l >= 9 && !strncmp(p + l - 9, "/Library/", 9)) return 1; q = p + l - 1; (void)q; }
 	return 0;
 }
+static void ix_set(ent_t *e, const u8 *st) {
+	e->oid = *(u64 *)(st + 8); e->mode = *(u16 *)(st + 4); e->dev = *(u32 *)st; e->size = *(i64 *)(st + 96); e->mtime = *(i64 *)(st + 48); e->mtime_ns = *(i64 *)(st + 56); e->btime = *(i64 *)(st + 80); e->btime_ns = *(i64 *)(st + 88); e->ctime = *(i64 *)(st + 64); e->uid = *(u32 *)(st + 16); e->gid = *(u32 *)(st + 20); e->blocks = *(i64 *)(st + 104); e->uc = e->kc = 0;
+}
 static void ix_add(u32 vol, const char *path, const u8 *st) {
-	ent_t *e; u16 mode = *(u16 *)(st + 4); if (nix == cix) { cix = cix ? cix * 2 : 1024; ix = realloc(ix, cix * sizeof *ix); }
-	e = &ix[nix++]; e->oid = *(u64 *)(st + 8); e->path = malloc(strlen(path) + 1); strlcpy(e->path, path, strlen(path) + 1); e->name = strrchr(e->path, '/'); e->name = e->name ? e->name + 1 : e->path; if (!e->name[0]) e->name = e->path;
-	e->vol = vol; e->mode = mode; e->dev = *(u32 *)st; e->size = *(i64 *)(st + 96); e->mtime = *(i64 *)(st + 48); e->mtime_ns = *(i64 *)(st + 56); e->btime = *(i64 *)(st + 80); e->btime_ns = *(i64 *)(st + 88); e->ctime = *(i64 *)(st + 64); e->uid = *(u32 *)(st + 16); e->gid = *(u32 *)(st + 20); e->blocks = *(i64 *)(st + 104);
+	ent_t *e; if (datashared && is_firmlinked(path)) vol = (u32)datavol;
+	if ((e = ix_by_path(path))) { if (e->oid == *(u64 *)(st + 8)) { ix_set(e, st); e->vol = vol; return; } ix_kill(e); }
+	if (nix == cix) { cix = cix ? cix * 2 : 1024; ix = realloc(ix, cix * sizeof *ix); }
+	e = &ix[nix]; e->path = strdup_(path); e->name = strrchr(e->path, '/'); e->name = e->name ? e->name + 1 : e->path; if (!e->name[0]) e->name = e->path;
+	e->vol = vol; ix_set(e, st); ix_link(nix++);
 }
 extern void *opendir(const char *); extern void *readdir_(void *) __asm("_readdir$INODE64"); extern int closedir(void *); extern int lstat_(const char *, void *) __asm("_lstat$INODE64");
-static int other_volume(u32 vol, const char *p) { int i; for (i = 0; i < nvols; i++) if ((u32)i != vol && !strcmp(vols[i].mnt, p)) return 1; return 0; }
+static int other_volume(u32 vol, const char *p) { int i; for (i = 0; i < nvols; i++) if ((u32)i != vol && !strcmp(vols[i].mnt, p)) return 1; return !strcmp(p, "/dev") || !strcmp(p, "/proc") || !strcmp(p, "/System/Volumes"); }
+/* the walk runs beside the queries: the lock is taken for each entry, so a query answers with what is in the index so far (as the Mac's Spotlight does while it indexes) */
 static void ix_walk(u32 vol, const char *dir, int depth) {
 	void *d = opendir(dir); u8 *de; if (!d || depth > 40) { if (d) closedir(d); return; }
 	while ((de = readdir_(d))) {
-		const char *nm = (const char *)de + 21; char p[2048]; u8 st[144]; if (!strcmp(nm, ".") || !strcmp(nm, "..") || !strcmp(nm, ".Spotlight-V100") || !strcmp(nm, ".fseventsd")) continue;
-		snprintf(p, sizeof p, "%s%s%s", dir, !strcmp(dir, "/") ? "" : "/", nm); if (lstat_(p, st) || never_index(p)) continue; ix_add(vol, p, st);
-		if ((*(u16 *)(st + 4) & 0xf000) == 0x4000 && !pkg_dir(p) && !other_volume(vol, p)) ix_walk(vol, p, depth + 1);
+		const char *nm = (const char *)de + 21; char p[2048]; u8 st[144]; int isd; if (!strcmp(nm, ".") || !strcmp(nm, "..") || !strcmp(nm, ".Spotlight-V100") || !strcmp(nm, ".fseventsd")) continue;
+		snprintf(p, sizeof p, "%s%s%s", dir, !strcmp(dir, "/") ? "" : "/", nm); if (lstat_(p, st) || never_index(p)) continue; isd = (*(u16 *)(st + 4) & 0xf000) == 0x4000;
+		ixlock(); ix_add(vol, p, st); isd = isd && !pkg_dir(p) && !other_volume(vol, p); ixunlock();
+		if (isd) ix_walk(vol, p, depth + 1);
 	}
 	closedir(d);
 }
-static void ix_build(void) { int i; u8 st[144]; nix = 0; for (i = 0; i < nvols; i++) { if (!stat_(vols[i].mnt, st)) ix_add(i, vols[i].mnt, st); ix_walk(i, vols[i].mnt, 0); } lg("index: %ld entries", nix, 0); if (logon) { u32 i; for (i = 0; i < nix && i < 12; i++) { char t[1300]; snprintf(t, sizeof t, "mds:   %s size %ld mode %o oid %lx\n", ix[i].path, (u64)ix[i].size, ix[i].mode, ix[i].oid); out(t); } } }
+static void ix_scan(void) {	/* the initial scan and the scan after lost events or `mdutil -E`: one at a time, on the scan queue */
+	int i; u8 st[144]; ixlock(); ix_clear(); ixunlock();
+	for (i = 0; i < nvols; i++) { if (i == datavol && datashared) continue; if (!stat_(vols[i].mnt, st)) { ixlock(); ix_add(i, vols[i].mnt, st); ixunlock(); } ix_walk(i, vols[i].mnt, 0); }
+	lg("index: %ld entries", nix, 0); if (logon) { u32 k; for (k = 0; k < nix && k < 12; k++) { char t[1300]; ixlock(); if (ix[k].path) { snprintf(t, sizeof t, "mds:   %s size %ld mode %o oid %lx\n", ix[k].path, (u64)ix[k].size, ix[k].mode, ix[k].oid); out(t); } ixunlock(); } }
+}
+extern void dispatch_async(void *, void (^)(void)); extern void *dispatch_queue_create(const char *, void *);
+static void *scanq;
+static void ix_build(void) { dispatch_async(scanq, ^{ ix_scan(); }); }
 
 
 /* ---------- live updates: Apple's FSEvents client of CoreServices, served by our fseventsd (docs/development/FSEVENTSD.md) ---------- */
 typedef void *CFTypeRef_; extern void *CFArrayCreate(void *, const void **, long, const void *); extern void *CFStringCreateWithCString(void *, const char *, u32); extern const char kCFTypeArrayCallBacks;
 extern void *FSEventStreamCreate(void *, void (*)(void *, void *, unsigned long, void *, const u32 *, const u64 *), void *, void *, u64, double, u32);
-extern void FSEventStreamSetDispatchQueue(void *, void *); extern int FSEventStreamStart(void *); extern void *dispatch_queue_create(const char *, void *);
-static void ix_remove_tree(const char *p) { u32 i, o = 0; unsigned long l = strlen(p); for (i = 0; i < nix; i++) { if (!strncmp(ix[i].path, p, l) && (ix[i].path[l] == 0 || ix[i].path[l] == '/')) { free(ix[i].path); continue; } ix[o++] = ix[i]; } nix = o; }
-static int vol_prefix(const char *p) { int i, best = -1; unsigned long bl = 0; for (i = 0; i < nvols; i++) { unsigned long l = strlen(vols[i].mnt); if (!strncmp(p, vols[i].mnt, l) && (p[l] == 0 || p[l] == '/' || l == 1) && l >= bl) { best = i; bl = l; } } return best; }
-static void ix_refresh(const char *p) {	/* one path changed: forget it and what is below it, then look at the file system again */
-	int v = vol_prefix(p); u8 st[144]; if (v < 0) return; if (!strcmp(p, vols[v].mnt) && 0) return;
-	ix_remove_tree(p); if (!never_index(p) && !lstat_(p, st)) { ix_add(v, p, st); if ((*(u16 *)(st + 4) & 0xf000) == 0x4000) ix_walk(v, p, 0); }
+extern void FSEventStreamSetDispatchQueue(void *, void *); extern int FSEventStreamStart(void *);
+static void ix_remove_tree(const char *p) { u32 i; unsigned long l = strlen(p); for (i = 0; i < nix; i++) if (ix[i].path && !strncmp(ix[i].path, p, l) && (ix[i].path[l] == 0 || ix[i].path[l] == '/')) ix_kill(&ix[i]); }
+static int vol_prefix(const char *p) { int i, best = -1; unsigned long bl = 0; if (datashared && is_firmlinked(p)) return datavol; for (i = 0; i < nvols; i++) { unsigned long l = strlen(vols[i].mnt); if (!strncmp(p, vols[i].mnt, l) && (p[l] == 0 || p[l] == '/' || l == 1) && l >= bl) { best = i; bl = l; } } return best; }
+/* one path changed: look at the file system again.  A directory is only walked (and what was below it only searched for) when it is new, gone or replaced; returns the directory to walk */
+static int ix_refresh(const char *p) {
+	int v = vol_prefix(p); u8 st[144]; ent_t *e; int gone, isd, wasd; if (v < 0 || never_index(p) || in_package(p) || under(p, "/System/Volumes")) return -1;
+	gone = lstat_(p, st) != 0; e = ix_by_path(p); wasd = e && (e->mode & 0xf000) == 0x4000; isd = !gone && (*(u16 *)(st + 4) & 0xf000) == 0x4000;
+	if (gone) { if (e) { if (wasd) ix_remove_tree(p); else ix_kill(e); } return -1; }
+	if (e && e->oid == *(u64 *)(st + 8) && wasd == isd) { ix_set(e, st); return -1; }
+	if (wasd) ix_remove_tree(p); ix_add((u32)v, p, st); return isd && !pkg_dir(p) && !other_volume((u32)v, p) ? v : -1;
 }
 static u64 fs_events_seen;
 static void fs_cb(void *s, void *info, unsigned long n, void *paths, const u32 *flags, const u64 *ids) {
 	char **pp = paths; unsigned long i; (void)s; (void)info; (void)ids;
 	ixlock();
-	for (i = 0; i < n; i++) { const char *p = pp[i]; char t[1100]; unsigned long l = strlen(p); if (flags[i] & 1) { ix_build(); break; }	/* must scan subdirs -> the events were dropped: scan everything again */
+	for (i = 0; i < n; i++) { const char *p = pp[i]; char t[1100]; unsigned long l = strlen(p); if (flags[i] & 1) { ix_build(); continue; }	/* must scan subdirs -> the events were dropped: scan everything again */
 		if (l > 1 && p[l - 1] == '/') { memcpy(t, p, l - 1); t[l - 1] = 0; p = t; } if (!strncmp(p, "/System/Volumes/Data/", 21)) p += 20;
-		if (strstr(p, "/.Spotlight-V100") || strstr(p, "/.fseventsd")) continue; ix_refresh(p); fs_events_seen++; }
-	ixunlock(); lg("fsevents: %ld events, index now %ld entries", n, nix);
+		if (strstr(p, "/.Spotlight-V100") || strstr(p, "/.fseventsd")) continue;
+		{ int w = ix_refresh(p); fs_events_seen++; if (w >= 0) { char *d = strdup_(p); dispatch_async(scanq, ^{ ix_walk((u32)w, d, 0); free(d); }); } } }
+	ix_compact(); ixunlock(); lg("fsevents: %ld events, index now %ld entries", n, nix);
 }
 static void fs_start(void) {
 	int i; void *arr, *strs[MAXVOL]; void *st;
@@ -245,7 +307,11 @@ static int ext_lookup(const char *name, int *kind_idx) {	/* extension (case-inse
 	for (i = 0; i < UT_NEXT; i++) { const char *a = dot + 1, *b = ut_ext[i].ext; while (*a && ci_eq(*a, *b)) { a++; b++; } if (!*a && !*b) { if (kind_idx) *kind_idx = i; return ut_ext[i].uti; } }
 	return -1;
 }
-static int uti_index(const ent_t *e, int *kind_idx) {
+static int uti_compute(const ent_t *e, int *kind_idx);
+static int uti_index(const ent_t *e, int *kind_idx) {	/* cached: every attribute of every item of a query asks for it */
+	ent_t *w = (ent_t *)e; if (!w->uc) { int k; int u = uti_compute(e, &k); w->uc = u + 2; w->kc = k + 2; } if (kind_idx) *kind_idx = w->kc - 2; return w->uc - 2;
+}
+static int uti_compute(const ent_t *e, int *kind_idx) {
 	int u; if (kind_idx) *kind_idx = -1;
 	if ((e->mode & 0xf000) == 0xa000) return ut_find("public.symlink");
 	u = ext_lookup(e->name, kind_idx);
@@ -295,22 +361,22 @@ static node *extra_value(const ent_t *e, const char *a); static node *fs_value(c
 extern void *CFStringCreateMutableCopy(void *, long, const void *); extern void CFStringNormalize(void *, long); extern unsigned char CFStringGetCString(const void *, char *, long, u32); extern void CFRelease(const void *);
 static int name_ascii(const char *s) { for (; *s; s++) if ((unsigned char)*s >= 0x80) return 0; return 1; }
 static const char *nfd_name(const char *s) {
-	void *c, *m; char buf[2200]; if (name_ascii(s)) return s;
-	c = CFStringCreateWithCString(NULL, s, 0x08000100); if (!c) return s; m = CFStringCreateMutableCopy(NULL, 0, c); CFRelease(c); if (!m) return s;
-	CFStringNormalize(m, 0); if (!CFStringGetCString(m, buf, sizeof buf, 0x08000100)) { CFRelease(m); return s; } CFRelease(m); return strdup_(buf);
+	void *c, *m; char buf[2200]; if (name_ascii(s)) return adup(s);
+	c = CFStringCreateWithCString(NULL, s, 0x08000100); if (!c) return adup(s); m = CFStringCreateMutableCopy(NULL, 0, c); CFRelease(c); if (!m) return adup(s);
+	CFStringNormalize(m, 0); if (!CFStringGetCString(m, buf, sizeof buf, 0x08000100)) { CFRelease(m); return adup(s); } CFRelease(m); return adup(buf);
 }
 static node *attr_value(const ent_t *e, const char *attr) {	/* NULL = no such attribute for the item (stored as a null) */
 	static char db[1100]; int ki, u = uti_index(e, &ki), isdir = ent_isdir(e); const char *a = attr;
-	if (!strcmp(a, "kMDItemPath")) return n_str(user_path(e->path));
+	if (!strcmp(a, "kMDItemPath")) return n_str(adup(user_path(e->path)));
 	if (!strcmp(a, "kMDItemFSName")) return n_str(nfd_name(e->name));
-	if (!strcmp(a, "kMDItemDisplayName")) return n_str(nfd_name(strdup_(display_name(e, db, sizeof db))));
+	if (!strcmp(a, "kMDItemDisplayName")) return n_str(nfd_name(display_name(e, db, sizeof db)));
 	if (!strcmp(a, "_kMDItemDisplayNameWithExtensions")) return n_str(nfd_name(e->name));
 	if (!strcmp(a, "kMDItemAlternateNames")) { node *r; if (name_ascii(e->name) && !(isdir && ext_hidden(e))) return NULL; r = n_arr(); add(r, n_str(nfd_name(e->name))); return r; }
 	if (!strcmp(a, "kMDItemFSSize") || !strcmp(a, "kMDItemLogicalSize") || !strcmp(a, "kMDItemPhysicalSize")) {	/* folders have none (the Mac does not match them: test/expected-queries-apple.txt); a package has the sum of its contents */
 		i64 lo = e->size, ph = e->blocks * 512; if (isdir && !pkg_dir(e->path)) return NULL; if (isdir) { lo = ph = 0; tree_size(e->path, &lo, &ph, 0); }
 		return n_int(!strcmp(a, "kMDItemPhysicalSize") ? ph : lo); }
-	if (!strcmp(a, "kMDItemContentType")) { if (dyn_name(e, db, sizeof db)) return n_str(strdup_(db)); return n_str(ut_name[u]); }
-	if (!strcmp(a, "kMDItemContentTypeTree")) { if (dyn_name(e, db, sizeof db)) { node *r = n_arr(); add(r, n_str("public.item")); add(r, n_str(strdup_(db))); add(r, n_str("public.data")); return r; } int t[40], n = 0, i; node *r = n_arr(); ut_tree(u, t, &n, 40); for (i = 0; i < n; i++) add(r, n_str(ut_name[t[i]])); return r; }
+	if (!strcmp(a, "kMDItemContentType")) { if (dyn_name(e, db, sizeof db)) return n_str(adup(db)); return n_str(ut_name[u]); }
+	if (!strcmp(a, "kMDItemContentTypeTree")) { if (dyn_name(e, db, sizeof db)) { node *r = n_arr(); add(r, n_str("public.item")); add(r, n_str(adup(db))); add(r, n_str("public.data")); return r; } int t[40], n = 0, i; node *r = n_arr(); ut_tree(u, t, &n, 40); for (i = 0; i < n; i++) add(r, n_str(ut_name[t[i]])); return r; }
 	if (!strcmp(a, "kMDItemKind")) return n_str(kind_of(e));
 	if (!strcmp(a, "kMDItemFSContentChangeDate") || !strcmp(a, "kMDItemContentModificationDate")) return n_date(cfdate(e->mtime, e->mtime_ns));
 	if (!strcmp(a, "kMDItemFSCreationDate") || !strcmp(a, "kMDItemContentCreationDate") || !strcmp(a, "kMDItemDateAdded")) return n_date(cfdate(e->btime, e->btime_ns));
@@ -332,11 +398,14 @@ typedef struct { const char *p; int err; } pp_t;
 static void ws(pp_t *q) { while (*q->p == ' ' || *q->p == '\t') q->p++; }
 static int wild(const char *p, const char *s, int ci) {
 	if (!*p) return !*s; if (*p == '*') { while (*p == '*') p++; if (!*p) return 1; for (; *s; s++) if (wild(p, s, ci)) return 1; return wild(p, s, ci); }
-	if (!*s) return 0; if (*p == '?' ? 0 : (ci ? !ci_eq(*p, *s) : *p != *s)) return 0; return wild(p + 1, s + 1, ci);
+	if (!*s) return 0; { const char *lit = *p == '\\' && p[1] ? p + 1 : NULL; const char *c = lit ? lit : p; if ((lit || *p != '?') && (ci ? !ci_eq(*c, *s) : *c != *s)) return 0; return wild(c + 1, s + 1, ci); }
 }
+/* the w modifier: the pattern may start at any word of the value (after a separator, or at a capital after a small letter) */
+static int word_start(const char *s, const char *at) { u8 c = *at, b; if (at == s) return 1; b = at[-1]; if (b == ' ' || b == '_' || b == '-' || b == '.' || b == '(' || b == '[') return 1; return c >= 'A' && c <= 'Z' && b >= 'a' && b <= 'z'; }
+static int wild_words(const char *p, const char *s, int ci) { const char *at; for (at = s; *at; at++) if (word_start(s, at) && wild(p, at, ci)) return 1; return wild(p, s, ci); }
 static void fold(const char *in, char *out, unsigned long n) {	/* d modifier: Latin-1 letters lose their accents */
 	static const char base[] = "AAAAAAACEEEEIIIIDNOOOOO*OUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"; unsigned long q = 0;
-	while (*in && q + 2 < n) { u8 c = *in; if (c == 0xc3 && (u8)in[1] >= 0x80 && (u8)in[1] <= 0xbf) { out[q++] = base[(u8)in[1] - 0x80]; in += 2; } else out[q++] = *in++; } out[q] = 0;
+	while (*in && q + 2 < n) { u8 c = *in; if ((c == 0xcc && (u8)in[1] >= 0x80) || (c == 0xcd && (u8)in[1] >= 0x80 && (u8)in[1] <= 0xaf)) { in += 2; continue; } /* a combining mark of a decomposed name */ if (c == 0xc3 && (u8)in[1] >= 0x80 && (u8)in[1] <= 0xbf) { out[q++] = base[(u8)in[1] - 0x80]; in += 2; } else out[q++] = *in++; } out[q] = 0;
 }
 static pred_t *pp_or(pp_t *q);
 static pred_t *pp_term(pp_t *q) {
@@ -346,29 +415,32 @@ static pred_t *pp_term(pp_t *q) {
 	n = calloc(1, sizeof *n); n->op = 4; { int i = 0; while (*q->p && *q->p != ' ' && *q->p != '=' && *q->p != '!' && *q->p != '<' && *q->p != '>' && i < 63) n->attr[i++] = *q->p++; n->attr[i] = 0; }
 	ws(q); { int opc = 0; if (q->p[0] == '=' && q->p[1] == '=') { opc = '='; q->p += 2; } else if (q->p[0] == '=') { opc = '='; q->p++; } else if (q->p[0] == '!' && q->p[1] == '=') { opc = '!'; q->p += 2; } else if (q->p[0] == '<' && q->p[1] == '=') { opc = 'l'; q->p += 2; } else if (q->p[0] == '>' && q->p[1] == '=') { opc = 'g'; q->p += 2; } else if (q->p[0] == '<') { opc = '<'; q->p++; } else if (q->p[0] == '>') { opc = '>'; q->p++; } else q->err = 1; n->mod[7] = (char)opc; }
 	ws(q);
-	if (*q->p == '"' || *q->p == '\'') { char qc = *q->p++; int i = 0; while (*q->p && *q->p != qc && i < 1023) { if (*q->p == '\\' && q->p[1]) q->p++; n->val[i++] = *q->p++; } n->val[i] = 0; if (*q->p == qc) q->p++; else q->err = 1; { int m = 0; while ((*q->p == 'c' || *q->p == 'd' || *q->p == 'w' || *q->p == 't') && m < 6) n->mod[m++] = *q->p++; } }
+	if (*q->p == '"' || *q->p == '\'') { char qc = *q->p++; int i = 0; while (*q->p && *q->p != qc && i < 1023) { if (*q->p == '\\' && q->p[1] && i < 1022) n->val[i++] = *q->p++; n->val[i++] = *q->p++; } n->val[i] = 0; if (*q->p == qc) q->p++; else q->err = 1; { int m = 0; while ((*q->p == 'c' || *q->p == 'd' || *q->p == 'w' || *q->p == 't') && m < 6) n->mod[m++] = *q->p++; } }
 	else { int i = 0, neg = *q->p == '-'; i64 v = 0; if (neg) q->p++; while (*q->p >= '0' && *q->p <= '9') { v = v * 10 + (*q->p - '0'); q->p++; i++; } if (!i) q->err = 1; n->num = neg ? -v : v; n->isnum = 1; }
 	return n;
 }
 static pred_t *pp_and(pp_t *q) { pred_t *l = pp_term(q); for (;;) { ws(q); if (q->p[0] == '&' && q->p[1] == '&') { pred_t *n = calloc(1, sizeof *n); q->p += 2; n->op = 1; n->l = l; n->r = pp_term(q); l = n; } else return l; } }
 static pred_t *pp_or(pp_t *q) { pred_t *l = pp_and(q); for (;;) { ws(q); if (q->p[0] == '|' && q->p[1] == '|') { pred_t *n = calloc(1, sizeof *n); q->p += 2; n->op = 2; n->l = l; n->r = pp_and(q); l = n; } else return l; } }
-static int pred_eval(pred_t *p, const ent_t *e) {
+static int pred_eval(pred_t *p, const ent_t *e);
+static int pred_cmp(pred_t *p, const ent_t *e) {
 	if (p->op == 1) return pred_eval(p->l, e) && pred_eval(p->r, e); if (p->op == 2) return pred_eval(p->l, e) || pred_eval(p->r, e); if (p->op == 3) return !pred_eval(p->l, e);
 	{ node *v = attr_value(e, p->attr); int opc = p->mod[7], r, ci = strchr(p->mod, 'c') != NULL;
 	  if (!v) return opc == '!';
-	  if (v->type == N_ARR) { int k, any = 0; for (k = 0; k < v->nkid; k++) if (v->kid[k]->s && wild(p->val, v->kid[k]->s, ci)) any = 1; return opc == '!' ? !any : any; }	/* an attribute with several values matches when one does */
+	  if (v->type == N_ARR) { int k, any = 0; for (k = 0; k < v->nkid; k++) if (v->kid[k]->s && (strchr(p->mod, 'w') ? wild_words(p->val, v->kid[k]->s, ci) : wild(p->val, v->kid[k]->s, ci))) any = 1; return opc == '!' ? !any : any; }	/* an attribute with several values matches when one does */
 	  if (v->type == N_INT || v->type == N_BOOL) { i64 x = v->num, y = p->num; if (!p->isnum) { const char *c = p->val; int neg = *c == '-'; if (neg) c++; y = 0; while (*c >= '0' && *c <= '9') y = y * 10 + (*c++ - '0'); if (neg) y = -y; }	/* mdfind quotes numbers: kMDItemFSSize=="2" */ r = opc == '=' ? x == y : opc == '!' ? x != y : opc == '<' ? x < y : opc == '>' ? x > y : opc == 'l' ? x <= y : x >= y; return r; }
 	  if (p->isnum) return 0;
 	  { int m, only = 1; const char *c; char fa[1100], fb[1100]; const char *pat = p->val, *sv = v->s;
 	    for (c = p->val; *c; c++) if (*c != '*') only = 0;
 	    if (only) return opc == '!';	/* a pattern of wildcards only matches nothing (Apple's mds, test/expected-queries-apple.txt) */
 	    if (strchr(p->mod, 'd')) { fold(p->val, fa, sizeof fa); fold(v->s, fb, sizeof fb); pat = fa; sv = fb; }
-	    m = wild(pat, sv, ci); return opc == '!' ? !m : opc == '=' ? m : 0; } }
+	    m = strchr(p->mod, 'w') ? wild_words(pat, sv, ci) : wild(pat, sv, ci); return opc == '!' ? !m : opc == '=' ? m : 0; } }
 }
+static int pred_eval(pred_t *p, const ent_t *e) { armark_t am = ar_mark(); int r = pred_cmp(p, e); ar_release(am); return r; }
+static void pred_free(pred_t *p) { if (!p) return; pred_free(p->l); pred_free(p->r); free(p); }
 static int path_under(const char *p, const char *s, unsigned long l) { return !strncmp(p, s, l) && (p[l] == '/' || p[l] == 0 || l == 1 || s[l - 1] == '/'); }
 static int in_scope(const ent_t *e, node *scopes) {
 	int i; if (!scopes || !scopes->nkid) return 1;
-	for (i = 0; i < scopes->nkid; i++) { const char *s = scopes->kid[i]->s; unsigned long l; if (!s) continue; if (!strncmp(s, "kMDQueryScope", 13)) return 1;
+	for (i = 0; i < scopes->nkid; i++) { const char *s = scopes->kid[i]->s; unsigned long l; if (!s) continue; if (!strncmp(s, "kMDQueryScope", 13)) return 1; if (datavol >= 0 && !strcmp(s, DATAVOL)) { if ((int)e->vol == datavol) return 1; continue; }
 		/* the lab's path emulation reports the data volume as /System/Volumes/Data/...; the host path is without that prefix */
 		if (!strncmp(s, "/System/Volumes/Data/", 21)) s += 20; l = strlen(s); { const char *up = user_path(e->path); if (path_under(e->path, s, l) || path_under(up, s, l)) return 1; } }
 	return 0;
@@ -386,13 +458,13 @@ static void send_seqs(xpc_object_t c, const u64 *w, u32 nw, node **plists, u32 n
 static void open_query(xpc_object_t m) {
 	unsigned long pl = 0; const void *pd = xpc_dictionary_get_data(m, "params", &pl); node *params, *qs, *sc, *at; pred_t *pr; pp_t q; u32 used, i, nattr;
 	xpc_object_t ep = xpc_dictionary_get_value(m, "streamConnection"); xpc_object_t c; u64 *w; node **pls; u32 nw = 0, np = 0, v; u32 *cnt; u32 **sel;
-	if (!ep || !pd) return; params = plist_decode(pd, pl, &used); if (!params) return; ixlock();
+	if (!ep || !pd) return; params = plist_decode(pd, pl, &used); if (!params) return;
 	c = xpc_connection_create_from_endpoint(ep); if (!c) return; xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void)e; }); xpc_connection_resume(c); stream_conn = c;
 	qs = dget(params, "kMDQueryString"); sc = dget(params, "kMDScopeArray"); at = dget(params, "kMDAttributeArray"); nattr = at ? at->nkid : 0;
 	q.p = qs && qs->s ? qs->s : ""; q.err = 0; pr = pp_or(&q); ws(&q); if (*q.p) q.err = 1;
 	lg("query \"%ld\" (parse error %ld)", (u64)(qs ? 1 : 0), q.err); if (logon && qs && qs->s) { out("mds: kMDQueryString = "); out(qs->s); out("\n"); }
-	cnt = calloc(nvols + 1, sizeof *cnt); sel = calloc(nvols + 1, sizeof *sel);
-	for (i = 0; i < nix && !q.err; i++) if (vols[ix[i].vol].policy >= 2 && in_scope(&ix[i], sc) && pred_eval(pr, &ix[i])) { v = ix[i].vol; sel[v] = realloc(sel[v], (cnt[v] + 1) * sizeof **sel); sel[v][cnt[v]++] = i; }
+	ixlock(); cnt = calloc(nvols + 1, sizeof *cnt); sel = calloc(nvols + 1, sizeof *sel);
+	for (i = 0; i < nix && !q.err; i++) if (ix[i].path && vols[ix[i].vol].policy >= 2 && in_scope(&ix[i], sc) && pred_eval(pr, &ix[i])) { v = ix[i].vol; sel[v] = realloc(sel[v], (cnt[v] + 1) * sizeof **sel); sel[v][cnt[v]++] = i; }
 	w = malloc((nix + 3 * (nvols + 1)) * 8 + 64); pls = calloc(3 * (nvols + 1) + 2, sizeof *pls);
 	/* what Apple's mds sends (captured at _MDQueryCallback on the Mac): per store a sequence 0xadd with the oids of the hits (plist [null, [null x attributes] per oid]: the values are fetched afterwards), then 0xe01 for the store, 0xe01 of store 0 for the query */
 	for (v = 0; v < (u32)nvols; v++) if (cnt[v]) { u32 j, k; node *p = n_arr(); w[nw++] = (u64)store_token(v) << 32 | 0xaddUL << 16 | cnt[v]; add(p, n_null());
@@ -400,6 +472,7 @@ static void open_query(xpc_object_t m) {
 	for (v = 0; v < (u32)nvols; v++) if (cnt[v]) { node *p = n_arr(); w[nw++] = (u64)store_token(v) << 32 | 0xe01UL << 16; add(p, n_null()); pls[np++] = p; }
 	{ node *p = n_arr(); w[nw++] = 0xe01UL << 16; add(p, n_null()); pls[np++] = p; }
 	ixunlock(); send_seqs(c, w, nw, pls, np); lg("query done: %ld hits", 0, 0); { u64 tot = 0; for (v = 0; v < (u32)nvols; v++) tot += cnt[v]; lg("hits: %ld", tot, 0); }
+	for (v = 0; v < (u32)nvols; v++) free(sel[v]); free(sel); free(cnt); free(w); free(pls); pred_free(pr);
 }
 /* {message: requestAllStoresProperties, timeout}: reply {status, plistBytes (one dict per store, appended), storeTokens (u64 per store)}; the dicts are what the Mac's mds answers (device, snapshots, volfs, uuid) */
 static void stores_reply(xpc_object_t r) {
@@ -410,7 +483,7 @@ static void stores_reply(xpc_object_t r) {
 	xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", all, tot); xpc_dictionary_set_data(r, "storeTokens", tok, nvols * 8UL);
 }
 /* {message: FetchAttributes, fetchParams (md03: [attribute names], {options}), oids (sequences: store << 32 | 0xfec << 16 | n, oids)}: reply {status, plistBytes = [null, [values of oid 1], ...]} (the Mac's reply to mdls) */
-static ent_t *by_oid(u64 oid, u32 store) { u32 i; for (i = 0; i < nix; i++) if (ix[i].oid == oid && store_token(ix[i].vol) == store) return &ix[i]; for (i = 0; i < nix; i++) if (ix[i].oid == oid) return &ix[i]; return NULL; }
+static ent_t *by_oid(u64 oid, u32 store) { int i; ent_t *any = NULL; for (i = hoid[hnum(oid)]; i; i = ix[i - 1].onext) { ent_t *e = &ix[i - 1]; if (!e->path || e->oid != oid) continue; if (store_token(e->vol) == store) return e; any = e; } return any; }
 #include "items.h"
 static void fetch_reply(xpc_object_t m, xpc_object_t r) {
 	unsigned long n = 0, fl = 0; const u64 *o = xpc_dictionary_get_data(m, "oids", &n); const void *fp = xpc_dictionary_get_data(m, "fetchParams", &fl); node *attrs = fp ? plist_decode(fp, fl, NULL) : NULL, *rows = n_arr(); u32 l, k, i, nw = n / 8;
@@ -420,8 +493,9 @@ static void fetch_reply(xpc_object_t m, xpc_object_t r) {
 		i += 1 + cnt; }
 	ixunlock(); { u8 *b = plist_bytes(rows, &l); xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", b, l); free(b); }
 }
-static void xpc_peer(xpc_object_t peer) {
-	xpc_connection_set_event_handler(peer, ^(xpc_object_t m) {
+extern void xpc_connection_set_target_queue(xpc_object_t, void *);
+static void *reqq;
+static void xpc_message(xpc_object_t peer, xpc_object_t m) {
 		if (xpc_get_type(m) != &_xpc_type_dictionary) return;
 		const char *what = xpc_dictionary_get_string(m, "message"); if (logon) { char *dsc = xpc_copy_description(m); out("mds: xpc message \""); out(what ? what : "(none)"); out("\"\n"); if (dsc) { out(dsc); out("\n"); free(dsc); } }
 		if (what && !strcmp(what, "openQuery") && getenv("MDS_DUMP")) { unsigned long dl = 0; const void *dp = xpc_dictionary_get_data(m, "params", &dl); int fd = open(getenv("MDS_DUMP"), 0x601, 0600); if (fd >= 0 && dp) { write(fd, dp, dl); close(fd); } }	/* research aid: the query parameters as the client sent them */
@@ -433,7 +507,9 @@ static void xpc_peer(xpc_object_t peer) {
 		if (0) { if (getenv("MDS_DUMP")) { unsigned long dl = 0; const void *dp = xpc_dictionary_get_data(m, "fetchParams", &dl); int fd = open("/root/mds/items.bin", 0x601, 0600); if (fd >= 0 && dp) { write(fd, dp, dl); close(fd); } } }
 		if (what && !strcmp(what, "requestAllStoresProperties")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { stores_reply(r); xpc_connection_send_message(peer, r); xpc_release(r); } return; }
 		if (what && !strcmp(what, "GetClientPort")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (!r) return; xpc_dictionary_set_mach_send(r, "clientPort", svc); xpc_connection_send_message(peer, r); xpc_release(r); }
-	});
+}
+static void xpc_peer(xpc_object_t peer) {
+	xpc_connection_set_target_queue(peer, reqq); xpc_connection_set_event_handler(peer, ^(xpc_object_t m) { xpc_message(peer, m); ar_reset(); });
 	xpc_connection_resume(peer);
 }
 int main(int argc, char **argv) {
@@ -444,11 +520,10 @@ int main(int argc, char **argv) {
 	(void)p; (void)pset;
 	xpc_object_t l = xpc_connection_create_mach_service("com.apple.metadata.mds", NULL, 1);	/* XPC_CONNECTION_MACH_SERVICE_LISTENER */
 	xpc_connection_set_event_handler(l, ^(xpc_object_t peer) { if (xpc_get_type(peer) == &_xpc_type_connection) { if (logon) { u64 tv[2]; char t[80]; gettimeofday(tv, NULL); snprintf(t, sizeof t, "mds: peer connection at %lu.%06lu\n", tv[0] % 1000, tv[1] % 1000000); out(t); } xpc_peer(peer); } else if (logon) { char *d = xpc_copy_description(peer); out("mds: listener event: "); out(d ? d : "?"); out("\n"); } });
-	xpc_connection_resume(l);
-	scan_volumes(); ix_build(); if (!getenv("MDS_NO_FSEVENTS")) fs_start(); lg("serving com.apple.metadata.mds, %ld volumes", nvols, 0);
+	reqq = dispatch_queue_create("mds.requests", NULL); scanq = dispatch_queue_create("mds.scan", NULL); scan_volumes(); ix_build(); xpc_connection_resume(l); if (!getenv("MDS_NO_FSEVENTS")) fs_start(); lg("serving com.apple.metadata.mds, %ld volumes", nvols, 0);
 	{	/* the raw MIG ports are served by dispatch sources of the same libdispatch as the XPC listener: a thread blocked in mach_msg beside them lost the listener's wakeups about once in 20 connections (docs/development/MDS.md) */
-		void *rq = dispatch_queue_create("mds.raw", NULL); u32 ports[2] = { svc, legacy }; int k;
-		for (k = 0; k < 2; k++) { u32 pt = ports[k]; void *src; if (!pt) continue; src = dispatch_source_create(&_dispatch_source_type_mach_recv, pt, 0, rq); dispatch_source_set_event_handler(src, ^{ serve_msgs(pt); }); dispatch_resume(src); }
+		u32 ports[2] = { svc, legacy }; int k;
+		for (k = 0; k < 2; k++) { u32 pt = ports[k]; void *src; if (!pt) continue; src = dispatch_source_create(&_dispatch_source_type_mach_recv, pt, 0, reqq); dispatch_source_set_event_handler(src, ^{ serve_msgs(pt); }); dispatch_resume(src); }
 		dispatch_main();
 	}
 	return 0;
