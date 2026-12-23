@@ -137,7 +137,13 @@ static void serve_msgs(u32 port) {	/* every message that is queued on the port n
 		case 10031: case 10032: rep_port(rep, q); if (id == 10031 && buf[6] == 1) { u64 a; memcpy(&a, &buf[7], 8); if (a && buf[10]) vm_deallocate(mach_task_self_, a, buf[10]); } break;	/* the client's languages (plist bytes) are not used */
 		case 14000: rep_error(rep, q, 0); break;	/* mdsPingServer */
 		case 14009: { u32 n = buf[9]; char path[1100]; vol_t *v; if (n > 1024) { rep_error(rep, q, 22); break; } memcpy(path, &buf[10], n); path[n ? n - 1 : 0] = 0; v = vol_of(path);
-			if (!v) { rep_error(rep, q, 2); break; } { u32 l; u8 *o = ool_copy(store_attributes(v), &l); rep_ool(rep, q, o, l, 0, 1); } break; }
+			if (!v) { rep_error(rep, q, 2); break; }
+			{ u32 l; const char *pp = path; unsigned long pl = strlen(pp); u8 *o; node *r;
+			  if (!strncmp(pp, "/System/Volumes/Data/", 21) && strncmp(v->mnt, "/System/Volumes/Data", 20)) pp += 20, pl -= 20;	/* the lab's firmlink emulation */
+			  while (pl > 1 && pp[pl - 1] == '/') pl--;
+			  if (strlen(v->mnt) != pl || strncmp(v->mnt, pp, pl)) { r = n_dict(); put(r, "kMDConfigFailure", n_str("Store not marked as root")); }	/* what the Mac answers for a path inside a store (test/expected-apple.txt) */
+			  else r = store_attributes(v);
+			  o = ool_copy(r, &l); rep_ool(rep, q, o, l, 0, 1); } break; }
 		case 14010: {	/* mdsSetStoreAttributes(path, plist bytes): what mdutil -i on|off and -E send; the plist is a dict of kMDConfig* keys */
 			u64 a; u32 dsz = buf[10], n = buf[14]; char path[1100]; vol_t *v; node *d; u32 used;
 			memcpy(&a, &buf[7], 8); if (n > 1024 || !a) { rep_error(rep, q, 22); break; } memcpy(path, &buf[15], n); path[n ? n - 1 : 0] = 0; v = vol_of(path); d = dsz ? plist_decode((u8 *)a, dsz, &used) : NULL;
