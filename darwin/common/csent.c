@@ -111,3 +111,11 @@ csent_identifier(int pid, char *ident, unsigned int size)
 	free(read_signature(path, ident, size));
 	return ident[0] != 0;
 }
+
+/* the XML entitlements (malloc'd, NUL-terminated, 0 if none) and the signing identifier of the executable at `path` (secinitd, which gets the program's path from its connection) */
+char *
+csent_xml(const char *path, char *ident, unsigned int size)
+{
+	if (size) ident[0] = 0;
+	return read_signature(path, size ? ident : 0, size);
+}
