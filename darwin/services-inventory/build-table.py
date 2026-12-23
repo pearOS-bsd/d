@@ -93,7 +93,7 @@ def main():
         p = load_plist(f)
         if not p or 'CFBundleIdentifier' not in p: continue
         rel = '/' + os.path.relpath(f, f'{a.mac}/x')
-        owner = re.sub(r'/(Versions/[A-Z]/)?XPCServices/.*$', '', rel)
+        owner = re.sub(r'/(Versions/[A-Z]/)?XPCServices/.*$', '', rel).replace('.fwk', '.framework')   # .fwk: the test fixture (hygiene refuses framework folders)
         owner = re.sub(r'/Contents/XPCServices/.*$', '', owner)
         xs = p.get('XPCService') or {}
         bid = p['CFBundleIdentifier']
