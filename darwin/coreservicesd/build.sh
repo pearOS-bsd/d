@@ -7,3 +7,5 @@ $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-
 $LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/coreservicesd" "$O/coreservicesd.o" -L"$H" -lSystem
 $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/csd-probe.c" -o "$O/csd-probe.o"
 $LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-probe" "$O/csd-probe.o" -L"$H" -lSystem
+$CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/csd-univ.c" -o "$O/csd-univ.o"
+$LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-univ" "$O/csd-univ.o" -L"$H" -lSystem

@@ -1,0 +1,129 @@
+/* csd-univ SERVICE [UID]: a CarbonCore client of coreservicesd that connects the way CarbonCore does (check-in 10050, task identity token, 10054 with flags 7) and
+ * prints the universe it gets: the header, the root table and the allocation table (domains x segments), the session root entry, the FileIDTree root and every
+ * volume record with its strings.  Segments that are not mapped yet are asked for with 10052, like CarbonCore's callback.  Run it against Apple's coreservicesd and
+ * ours and diff the output.  Plain C, no Apple header. */
+typedef unsigned int u32;
+typedef unsigned long u64;
+typedef unsigned char u8;
+extern u32 bootstrap_port;
+extern int bootstrap_look_up(u32 bp, const char *name, u32 *port);
+extern int mach_msg(void *msg, int opt, u32 ssz, u32 rsz, u32 rname, u32 to, u32 notify);
+extern long write(int fd, const void *buf, unsigned long n);
+extern int mach_port_allocate(u32 task, u32 right, u32 *name);
+extern int task_create_identity_token(u32 task, u32 *token);
+extern u32 mach_task_self_;
+extern u32 geteuid(void);
+extern int mach_vm_region(u32 task, u64 *addr, u64 *size, int flavor, int *info, u32 *cnt, u32 *obj);
+static void out(const char *s) { unsigned long n = 0; while (s[n]) n++; write(1, s, n); }
+static void hex(u64 v, int digits) { char b[20]; int i; for (i = 0; i < digits; i++) b[i] = "0123456789abcdef"[(v >> (4 * (digits - 1 - i))) & 15]; b[digits] = 0; out(b); }
+static u32 rp, svc, sess, uid;
+static const u32 BS[4] = { 8, 0x40, 0x200, 0x1000 };
+static u64 *root; static u8 *info;
+
+static int rpc(u32 *m, u32 dest, u32 size, u32 id, u32 bits)
+{
+	m[0] = bits; m[1] = size; m[2] = dest; m[3] = rp; m[4] = 0; m[5] = id;
+	return (mach_msg(m, 1 | 2 | 0x40, size, 1024 * 4, rp, 5000, 0));
+}
+
+static u8 *addr_of(u32 ref)
+{
+	u32 d = (ref >> 29) & 3, s = (ref >> 23) & 0x3f;
+	static u32 m[1024];
+	int i;
+	if (!root[d * 64 + s]) {
+		for (i = 0; i < 1024; i++) m[i] = 0;
+		m[8] = uid; m[9] = ref & ~0x7fffffu;
+		rpc(m, sess, 0x28, 10052, 0x1513);
+		out("  map "); hex(ref & ~0x7fffffu, 8); out(" -> "); hex(m[9] & 0xff, 2); out(" ret "); hex(m[8], 8); out(" table now "); hex(root[d * 64 + s], 16); out(" size "); hex(m[1], 8); out("\n");
+	}
+	if (!root[d * 64 + s]) return (0);
+	return ((u8 *)root[d * 64 + s] + (u64)BS[d] * (ref & 0x7fffff));
+}
+
+static void dump(const char *what, u8 *p, u32 n)
+{
+	u32 i, j;
+	out(what); out(" "); hex((u64)p & 0xfff, 3); out(":\n");
+	for (i = 0; i < n; i += 16) {
+		int z = 1;
+		for (j = 0; j < 16 && i + j < n; j++) if (p[i + j]) z = 0;
+		if (z) continue;
+		out("  "); hex(i, 4); out(":");
+		for (j = 0; j < 16 && i + j < n; j++) { out(" "); hex(p[i + j], 2); }
+		out("\n");
+	}
+}
+
+/* addresses of a universe differ per run: print refs and the contents, with pointers into the universe not printed */
+int main(int argc, char **argv)
+{
+	static u32 m[1024];
+	u32 token = 0, i, d, s, vref;
+	u64 *H;
+	u8 *rent, *fr;
+	int kr;
+
+	uid = geteuid();
+	if (argc > 2) { uid = 0; for (i = 0; argv[2][i]; i++) uid = uid * 10 + (argv[2][i] - '0'); }
+	kr = bootstrap_look_up(bootstrap_port, argc > 1 ? argv[1] : "com.apple.CoreServices.coreservicesd", &svc);
+	if (kr) { out("look-up failed\n"); return (1); }
+	mach_port_allocate(mach_task_self_, 1, &rp);
+	for (i = 0; i < 1024; i++) m[i] = 0;
+	kr = rpc(m, svc, 0x18, 10050, 0x1513);
+	out("checkin kr "); hex((u32)kr, 8); out("\n");
+	if (kr || !(m[0] & 0x80000000)) return (1);
+	sess = m[7];
+	kr = task_create_identity_token(mach_task_self_, &token);
+	out("token kr "); hex((u32)kr, 8); out("\n");
+	for (i = 0; i < 1024; i++) m[i] = 0;
+	m[6] = 1; m[7] = token; m[9] = 0x00130000; m[11] = 1; m[12] = uid; m[13] = 7;
+	kr = rpc(m, sess, 0x38, 10054, 0x80001513);
+	out("10054 kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" ret "); hex(m[8], 8); out(" addr "); out(m[9] || m[10] ? "set" : "0"); out(" flag "); hex(m[11] & 0xff, 2); out("\n");
+	if (kr || !(m[9] | m[10])) return (0);
+	H = (u64 *)(((u64)m[10] << 32) | m[9]);
+	out("H: "); for (i = 0; i < 9; i++) { out(" "); hex(H[i], 16); } out("\n");
+	root = (u64 *)H[0];
+	out("H+0x10 ref(info) "); hex(*(u32 *)((u8 *)H + 0x10), 8); out(" +0x14 "); hex(*(u32 *)((u8 *)H + 0x14), 8); out(" +0x28 "); hex(*(u32 *)((u8 *)H + 0x28), 8); out(" +0x2c "); hex(*(u32 *)((u8 *)H + 0x2c), 8);
+	out(" +0x38 "); hex(H[7], 8); out(" +0x40 "); hex(*(u32 *)((u8 *)H + 0x40), 8); out("\n");
+	{
+		u64 a = 0x100000000UL, sz; int bi[16]; u32 cnt, on;
+		out("regions above 4G (client side):\n");
+		for (;;) {
+			cnt = 9;
+			if (mach_vm_region(mach_task_self_, &a, &sz, 9, bi, &cnt, &on) != 0 || a >= 0x7ff000000000UL) break;
+			if (a >= 0x200000000UL && a < 0x300000000UL) { out("  "); hex(a, 12); out(" size "); hex(sz, 8); out(" prot "); hex(bi[0], 1); out("\n"); if (sz <= 0x100000) dump(" region", (u8 *)a, sz > 0x2000 ? 0x2000 : (u32)sz); }
+			a += sz;
+		}
+	}
+	info = addr_of(*(u32 *)((u8 *)H + 0x10));
+	if (!info) out("info table not mapped (darwinator: 2 MB memory entry)\n");
+	out("mapped segments (domain/segment: entries free / hint):\n");
+	for (d = 0; d < 4 && info; d++) for (s = 0; s < 64; s++) {
+		u32 *e = (u32 *)(info + d * 0x400 + s * 0x10);
+		if (root[d * 64 + s] || e[0] || e[1]) { out("  "); hex(d, 1); out("/"); hex(s, 2); out(" mapped "); hex(root[d * 64 + s] ? 1 : 0, 1); out(" free "); hex(e[0], 8); out(" hint "); hex(e[1], 8); out("\n"); }
+	}
+	rent = (u8 *)H[3];
+	dump("session root entry", rent, 0x14);
+	vref = *(u32 *)(rent + 4);
+	out("FileIDTree root ref "); hex(vref, 8); out("\n");
+	fr = addr_of(vref);
+	if (!fr) { out("no root entry\n"); return (0); }
+	dump("FileIDTree root entry (0x5c)", fr, 0x5c);
+	{
+		u32 v = *(u32 *)(fr + 0x48), n = 0;
+		while (v && n < 16) {
+			u8 *r = addr_of(v);
+			u32 k;
+			out("volume ref "); hex(v, 8); out("\n");
+			if (!r) break;
+			dump("volume record (0x15c)", r, 0x15c);
+			for (k = 0; k < 0x15c; k += 4) {	/* string refs: print what they point to */
+				u32 x = *(u32 *)(r + k);
+				if ((k == 0x64 || k == 0x68 || k == 0xb0 || k == 0xb4) && x) { u8 *sp = addr_of(x); out("  string at +"); hex(k, 3); out(": "); if (sp) out((char *)sp); out("\n"); }
+			}
+			v = *(u32 *)(r + 0xc); n++;
+		}
+	}
+	return (0);
+}
