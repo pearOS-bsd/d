@@ -18,7 +18,7 @@ static struct { unsigned long reserved, size; } desc = { 0, sizeof(struct blk) }
 static char *(*descr)(void *);
 static void (*free_)(void *);
 static void (*seth)(void *, void *), (*resume)(void *), (*sendm)(void *, void *);
-static void *(*mkreply)(void *);
+static void *(*mkreply)(void *), *(*remote)(void *);
 static struct blk peerblk, listblk;
 static int verbose;
 
@@ -37,7 +37,7 @@ on_peer(void *b, void *obj)
 	}
 	r = mkreply(obj);		/* NULL for a message that wants no reply, and for the error objects */
 	if (r != 0)
-		sendm(obj, r);
+		sendm(remote(obj), r);		/* to the connection the message came from (it was sent to the message object before: libxpc trapped on the first reply) */
 }
 
 static void
@@ -61,8 +61,9 @@ main(int argc, char **argv)
 	seth = dlsym(ANY, "xpc_connection_set_event_handler");
 	resume = dlsym(ANY, "xpc_connection_resume");
 	mkreply = dlsym(ANY, "xpc_dictionary_create_reply");
+	remote = dlsym(ANY, "xpc_dictionary_get_remote_connection");
 	sendm = dlsym(ANY, "xpc_connection_send_message");
-	if (argc < 2 || !create || !isa || !seth || !resume || !sendm || !mkreply) {
+	if (argc < 2 || !create || !isa || !seth || !resume || !sendm || !mkreply || !remote) {
 		write(2, "usage: xpcstub NAME [-v]\n", 25);
 		return (99);
 	}

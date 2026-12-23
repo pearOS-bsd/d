@@ -1,0 +1,23 @@
+name: services-inventory
+on:
+  push:
+    paths: ['darwin/services-inventory/**', '.github/workflows/services-inventory.yml']
+  pull_request:
+    paths: ['darwin/services-inventory/**', '.github/workflows/services-inventory.yml']
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generator on the synthetic fixture
+        run: sh darwin/services-inventory/test/run.sh
+      - name: The committed table is well formed
+        run: |
+          python3 - <<'PY'
+          import csv
+          rows = list(csv.DictReader(open('darwin/services-inventory/services.tsv'), delimiter='\t'))
+          assert len(rows) > 1000, len(rows)
+          assert {r['class'] for r in rows} == {'core', 'common', 'feature', 'cloud', 'hardware'}
+          assert {r['pearos_state'] for r in rows} <= {'ours-real', 'ours-app', 'ours-branch', 'apple-oss-built', 'apple-cache-disk', 'stand-in', 'freebsd-native', 'absent'}
+          print(len(rows), 'rows')
+          PY

@@ -1,0 +1,803 @@
+== 
+_kMDItemDisplayNameWithExtensions      = "items"
+kMDItemContentType                     = "public.folder"
+kMDItemContentTypeTree                 = (
+    "public.folder",
+    "public.directory",
+    "public.item"
+)
+kMDItemDisplayName                     = "items"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "items"
+kMDItemFSNodeCount                     = 4
+kMDItemFSSize                          = (null)
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Folder"
+== /apps
+_kMDItemDisplayNameWithExtensions      = "apps"
+kMDItemContentType                     = "public.folder"
+kMDItemContentTypeTree                 = (
+    "public.folder",
+    "public.directory",
+    "public.item"
+)
+kMDItemDisplayName                     = "apps"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "apps"
+kMDItemFSNodeCount                     = 1
+kMDItemFSSize                          = (null)
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Folder"
+== /apps/Demo.app
+_kMDItemDisplayNameWithExtensions      = "Demo.app"
+kMDItemAlternateNames                  = (
+    "Demo.app"
+)
+kMDItemCFBundleIdentifier              = "xyz.pearos.demo"
+kMDItemContentType                     = "com.apple.application-bundle"
+kMDItemContentTypeTree                 = (
+    "com.apple.application-bundle",
+    "com.apple.application",
+    "public.executable",
+    "com.apple.localizable-name-bundle",
+    "com.apple.bundle",
+    "public.directory",
+    "public.item",
+    "com.apple.package"
+)
+kMDItemCopyright                       = "Copyright 2026 Demo"
+kMDItemDescription                     = ""
+kMDItemDisplayName                     = "Demo"
+kMDItemExecutableArchitectures         = (
+    arm64,
+    "x86_64"
+)
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 1
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "Demo.app"
+kMDItemFSNodeCount                     = 1
+kMDItemFSSize                          = 8789
+kMDItemFSTypeCode                      = ""
+kMDItemKeywords                        = ""
+kMDItemKind                            = "Application"
+kMDItemLogicalSize                     = 8789
+kMDItemVersion                         = "2.5"
+== /apps/Demo.app/Contents
+kMDItemFSCreatorCode       = ""
+kMDItemFSFinderFlags       = 0
+kMDItemFSHasCustomIcon     = 0
+kMDItemFSInvisible         = 0
+kMDItemFSIsExtensionHidden = 0
+kMDItemFSIsStationery      = 0
+kMDItemFSLabel             = 0
+kMDItemFSName              = "Contents"
+kMDItemFSNodeCount         = 2
+kMDItemFSSize              = 2
+kMDItemFSTypeCode          = ""
+== /apps/Demo.app/Contents/Info.plist
+kMDItemFSCreatorCode       = ""
+kMDItemFSFinderFlags       = 0
+kMDItemFSHasCustomIcon     = 0
+kMDItemFSInvisible         = 0
+kMDItemFSIsExtensionHidden = 0
+kMDItemFSIsStationery      = 0
+kMDItemFSLabel             = 0
+kMDItemFSName              = "Info.plist"
+kMDItemFSNodeCount         = 565
+kMDItemFSSize              = 565
+kMDItemFSTypeCode          = ""
+== /apps/Demo.app/Contents/MacOS
+kMDItemFSCreatorCode       = ""
+kMDItemFSFinderFlags       = 0
+kMDItemFSHasCustomIcon     = 0
+kMDItemFSInvisible         = 0
+kMDItemFSIsExtensionHidden = 0
+kMDItemFSIsStationery      = 0
+kMDItemFSLabel             = 0
+kMDItemFSName              = "MacOS"
+kMDItemFSNodeCount         = 1
+kMDItemFSSize              = 1
+kMDItemFSTypeCode          = ""
+== /apps/Demo.app/Contents/MacOS/Demo
+kMDItemFSCreatorCode       = ""
+kMDItemFSFinderFlags       = 0
+kMDItemFSHasCustomIcon     = 0
+kMDItemFSInvisible         = 0
+kMDItemFSIsExtensionHidden = 0
+kMDItemFSIsStationery      = 0
+kMDItemFSLabel             = 0
+kMDItemFSName              = "Demo"
+kMDItemFSNodeCount         = 8224
+kMDItemFSSize              = 8224
+kMDItemFSTypeCode          = ""
+== /media
+_kMDItemDisplayNameWithExtensions      = "media"
+kMDItemContentType                     = "public.folder"
+kMDItemContentTypeTree                 = (
+    "public.folder",
+    "public.directory",
+    "public.item"
+)
+kMDItemDisplayName                     = "media"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "media"
+kMDItemFSNodeCount                     = 9
+kMDItemFSSize                          = (null)
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Folder"
+== /media/a.gif
+_kMDItemDisplayNameWithExtensions      = "a.gif"
+kMDItemBitsPerSample                   = 24
+kMDItemColorSpace                      = "RGB"
+kMDItemContentType                     = "com.compuserve.gif"
+kMDItemContentTypeTree                 = (
+    "com.compuserve.gif",
+    "public.image",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "a.gif"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "a.gif"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 35
+kMDItemFSTypeCode                      = ""
+kMDItemHasAlphaChannel                 = 0
+kMDItemKind                            = "GIF image"
+kMDItemLogicalSize                     = 35
+kMDItemOrientation                     = 0
+kMDItemPixelCount                      = 20
+kMDItemPixelHeight                     = 4
+kMDItemPixelWidth                      = 5
+kMDItemProfileName                     = "sRGB IEC61966-2.1"
+== /media/ga.png
+_kMDItemDisplayNameWithExtensions      = "ga.png"
+kMDItemBitsPerSample                   = 16
+kMDItemColorSpace                      = "Gray"
+kMDItemContentType                     = "public.png"
+kMDItemContentTypeTree                 = (
+    "public.png",
+    "public.image",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "ga.png"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "ga.png"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 190
+kMDItemFSTypeCode                      = ""
+kMDItemHasAlphaChannel                 = 1
+kMDItemKind                            = "PNG image"
+kMDItemLogicalSize                     = 190
+kMDItemOrientation                     = 0
+kMDItemPixelCount                      = 64
+kMDItemPixelHeight                     = 8
+kMDItemPixelWidth                      = 8
+== /media/gray.png
+_kMDItemDisplayNameWithExtensions      = "gray.png"
+kMDItemBitsPerSample                   = 8
+kMDItemColorSpace                      = "Gray"
+kMDItemContentType                     = "public.png"
+kMDItemContentTypeTree                 = (
+    "public.png",
+    "public.image",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "gray.png"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "gray.png"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 134
+kMDItemFSTypeCode                      = ""
+kMDItemHasAlphaChannel                 = 0
+kMDItemKind                            = "PNG image"
+kMDItemLogicalSize                     = 134
+kMDItemOrientation                     = 0
+kMDItemPixelCount                      = 64
+kMDItemPixelHeight                     = 8
+kMDItemPixelWidth                      = 8
+== /media/m.pdf
+kMDItemContentType                     = "com.adobe.pdf"
+kMDItemContentTypeTree                 = (
+    "com.adobe.pdf",
+    "public.data",
+    "public.item",
+    "public.composite-content",
+    "public.content"
+)
+kMDItemDisplayName                     = "m.pdf"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "m.pdf"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 200
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "PDF document"
+kMDItemLogicalSize                     = 200
+kMDItemNumberOfPages                   = 1
+kMDItemSecurityMethod                  = "None"
+kMDItemVersion                         = "1.4"
+== /media/phys.png
+_kMDItemDisplayNameWithExtensions      = "phys.png"
+kMDItemBitsPerSample                   = 24
+kMDItemColorSpace                      = "RGB"
+kMDItemContentType                     = "public.png"
+kMDItemContentTypeTree                 = (
+    "public.png",
+    "public.image",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "phys.png"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "phys.png"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 396
+kMDItemFSTypeCode                      = ""
+kMDItemHasAlphaChannel                 = 0
+kMDItemKind                            = "PNG image"
+kMDItemLogicalSize                     = 396
+kMDItemOrientation                     = 0
+kMDItemPixelCount                      = 200
+kMDItemPixelHeight                     = 10
+kMDItemPixelWidth                      = 20
+kMDItemResolutionHeightDPI             = 144
+kMDItemResolutionWidthDPI              = 144
+== /media/rgb.png
+_kMDItemDisplayNameWithExtensions      = "rgb.png"
+kMDItemBitsPerSample                   = 24
+kMDItemColorSpace                      = "RGB"
+kMDItemContentType                     = "public.png"
+kMDItemContentTypeTree                 = (
+    "public.png",
+    "public.image",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "rgb.png"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "rgb.png"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 375
+kMDItemFSTypeCode                      = ""
+kMDItemHasAlphaChannel                 = 0
+kMDItemKind                            = "PNG image"
+kMDItemLogicalSize                     = 375
+kMDItemOrientation                     = 0
+kMDItemPixelCount                      = 200
+kMDItemPixelHeight                     = 10
+kMDItemPixelWidth                      = 20
+== /media/rgba.png
+_kMDItemDisplayNameWithExtensions      = "rgba.png"
+kMDItemBitsPerSample                   = 32
+kMDItemColorSpace                      = "RGB"
+kMDItemContentType                     = "public.png"
+kMDItemContentTypeTree                 = (
+    "public.png",
+    "public.image",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "rgba.png"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "rgba.png"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 412
+kMDItemFSTypeCode                      = ""
+kMDItemHasAlphaChannel                 = 1
+kMDItemKind                            = "PNG image"
+kMDItemLogicalSize                     = 412
+kMDItemOrientation                     = 0
+kMDItemPixelCount                      = 256
+kMDItemPixelHeight                     = 16
+kMDItemPixelWidth                      = 16
+== /media/t.aiff
+_kMDItemDisplayNameWithExtensions      = "t.aiff"
+kMDItemAudioBitRate                    = 768000
+kMDItemAudioChannelCount               = 2
+kMDItemAudioSampleRate                 = 24000
+kMDItemBitsPerSample                   = 16
+kMDItemContentType                     = "public.aiff-audio"
+kMDItemContentTypeTree                 = (
+    "public.aiff-audio",
+    "public.aifc-audio",
+    "public.audio",
+    "public.audiovisual-content",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "t.aiff"
+kMDItemDurationSeconds                 = 0.5
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "t.aiff"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 48054
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "AIFF audio"
+kMDItemLogicalSize                     = 48054
+kMDItemMediaTypes                      = (
+    Sound
+)
+kMDItemTotalBitRate                    = 768000
+== /media/t.wav
+_kMDItemDisplayNameWithExtensions      = "t.wav"
+kMDItemAudioBitRate                    = 64000
+kMDItemAudioChannelCount               = 1
+kMDItemAudioSampleRate                 = 8000
+kMDItemBitsPerSample                   = 8
+kMDItemContentType                     = "com.microsoft.waveform-audio"
+kMDItemContentTypeTree                 = (
+    "com.microsoft.waveform-audio",
+    "public.audio",
+    "public.audiovisual-content",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "t.wav"
+kMDItemDurationSeconds                 = 0.5
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "t.wav"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 4044
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Waveform audio"
+kMDItemLogicalSize                     = 4044
+kMDItemMediaTypes                      = (
+    Sound
+)
+kMDItemTotalBitRate                    = 64000
+== /odd
+_kMDItemDisplayNameWithExtensions      = "odd"
+kMDItemContentType                     = "public.folder"
+kMDItemContentTypeTree                 = (
+    "public.folder",
+    "public.directory",
+    "public.item"
+)
+kMDItemDisplayName                     = "odd"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "odd"
+kMDItemFSNodeCount                     = 3
+kMDItemFSSize                          = (null)
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Folder"
+== /odd/empty
+_kMDItemDisplayNameWithExtensions      = "empty"
+kMDItemContentType                     = "public.folder"
+kMDItemContentTypeTree                 = (
+    "public.folder",
+    "public.directory",
+    "public.item"
+)
+kMDItemDisplayName                     = "empty"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "empty"
+kMDItemFSNodeCount                     = 0
+kMDItemFSSize                          = (null)
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Folder"
+== /odd/link1
+_kMDItemDisplayNameWithExtensions      = "hello"
+kMDItemContentType                     = "public.data"
+kMDItemContentTypeTree                 = (
+    "public.data",
+    "public.item"
+)
+kMDItemDisplayName                     = "hello"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "hello"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 3
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Document"
+kMDItemLogicalSize                     = 3
+== /odd/ü.ñññ
+_kMDItemDisplayNameWithExtensions      = "ü.ñññ"
+kMDItemAlternateNames                  = (
+    "u\U0308.n\U0303n\U0303n\U0303"
+)
+kMDItemContentType                     = "dyn.ah62d4rv4ge86hqsd0hb5c"
+kMDItemContentTypeTree                 = (
+    "public.item",
+    "dyn.ah62d4rv4ge86hqsd0hb5c",
+    "public.data"
+)
+kMDItemDisplayName                     = "ü.ñññ"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "ü.ñññ"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 2
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Document"
+kMDItemLogicalSize                     = 2
+== /plain
+_kMDItemDisplayNameWithExtensions      = "plain"
+kMDItemContentType                     = "public.folder"
+kMDItemContentTypeTree                 = (
+    "public.folder",
+    "public.directory",
+    "public.item"
+)
+kMDItemDisplayName                     = "plain"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "plain"
+kMDItemFSNodeCount                     = 12
+kMDItemFSSize                          = (null)
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Folder"
+== /plain/.hidden
+kMDItemFSCreatorCode       = ""
+kMDItemFSFinderFlags       = 0
+kMDItemFSHasCustomIcon     = 0
+kMDItemFSInvisible         = 1
+kMDItemFSIsExtensionHidden = 0
+kMDItemFSIsStationery      = 0
+kMDItemFSLabel             = 0
+kMDItemFSName              = ".hidden"
+kMDItemFSNodeCount         = 2
+kMDItemFSSize              = 2
+kMDItemFSTypeCode          = ""
+== /plain/data.json
+_kMDItemDisplayNameWithExtensions      = "data.json"
+kMDItemContentType                     = "public.json"
+kMDItemContentTypeTree                 = (
+    "public.json",
+    "public.text",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "data.json"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "data.json"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 3
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Plain Text Document"
+kMDItemLogicalSize                     = 3
+== /plain/dot.tar.gz
+_kMDItemDisplayNameWithExtensions      = "dot.tar.gz"
+kMDItemContentType                     = "org.gnu.gnu-zip-archive"
+kMDItemContentTypeTree                 = (
+    "org.gnu.gnu-zip-archive",
+    "public.data",
+    "public.item",
+    "public.archive"
+)
+kMDItemDisplayName                     = "dot.tar.gz"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "dot.tar.gz"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 2
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "gzip compressed archive"
+kMDItemLogicalSize                     = 2
+== /plain/file.
+_kMDItemDisplayNameWithExtensions      = "file."
+kMDItemContentType                     = "public.data"
+kMDItemContentTypeTree                 = (
+    "public.data",
+    "public.item"
+)
+kMDItemDisplayName                     = "file."
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "file."
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 2
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Document"
+kMDItemLogicalSize                     = 2
+== /plain/folder.zzz
+_kMDItemDisplayNameWithExtensions      = "folder.zzz"
+kMDItemContentType                     = "public.folder"
+kMDItemContentTypeTree                 = (
+    "public.folder",
+    "public.directory",
+    "public.item"
+)
+kMDItemDisplayName                     = "folder.zzz"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "folder.zzz"
+kMDItemFSNodeCount                     = 0
+kMDItemFSSize                          = (null)
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Folder"
+== /plain/hello
+_kMDItemDisplayNameWithExtensions      = "hello"
+kMDItemContentType                     = "public.data"
+kMDItemContentTypeTree                 = (
+    "public.data",
+    "public.item"
+)
+kMDItemDisplayName                     = "hello"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "hello"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 3
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Document"
+kMDItemLogicalSize                     = 3
+== /plain/note.txt
+_kMDItemDisplayNameWithExtensions      = "note.txt"
+kMDItemContentType                     = "public.plain-text"
+kMDItemContentTypeTree                 = (
+    "public.plain-text",
+    "public.text",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "note.txt"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "note.txt"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 16
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Plain Text Document"
+kMDItemLogicalSize                     = 16
+== /plain/run.sh
+_kMDItemDisplayNameWithExtensions      = "run.sh"
+kMDItemContentType                     = "public.shell-script"
+kMDItemContentTypeTree                 = (
+    "public.shell-script",
+    "public.script",
+    "public.source-code",
+    "public.plain-text",
+    "public.text",
+    "public.data",
+    "public.item",
+    "public.content"
+)
+kMDItemDisplayName                     = "run.sh"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "run.sh"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 18
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Plain Text Document"
+kMDItemLogicalSize                     = 18
+== /plain/sp ace.xyzw
+_kMDItemDisplayNameWithExtensions      = "sp ace.xyzw"
+kMDItemContentType                     = "dyn.ah62d4rv4ge81u8p4s6"
+kMDItemContentTypeTree                 = (
+    "public.item",
+    "dyn.ah62d4rv4ge81u8p4s6",
+    "public.data"
+)
+kMDItemDisplayName                     = "sp ace.xyzw"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "sp ace.xyzw"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 2
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Document"
+kMDItemLogicalSize                     = 2
+== /plain/sub
+_kMDItemDisplayNameWithExtensions      = "sub"
+kMDItemContentType                     = "public.folder"
+kMDItemContentTypeTree                 = (
+    "public.folder",
+    "public.directory",
+    "public.item"
+)
+kMDItemDisplayName                     = "sub"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "sub"
+kMDItemFSNodeCount                     = 0
+kMDItemFSSize                          = (null)
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Folder"
+== /plain/x.zzz
+_kMDItemDisplayNameWithExtensions      = "x.zzz"
+kMDItemContentType                     = "dyn.ah62d4rv4ge81y8x4"
+kMDItemContentTypeTree                 = (
+    "public.item",
+    "dyn.ah62d4rv4ge81y8x4",
+    "public.data"
+)
+kMDItemDisplayName                     = "x.zzz"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "x.zzz"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 2
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Document"
+kMDItemLogicalSize                     = 2
+== /plain/Y.QQQ
+_kMDItemDisplayNameWithExtensions      = "Y.QQQ"
+kMDItemContentType                     = "dyn.ah62d4rv4ge81c6pv"
+kMDItemContentTypeTree                 = (
+    "public.item",
+    "dyn.ah62d4rv4ge81c6pv",
+    "public.data"
+)
+kMDItemDisplayName                     = "Y.QQQ"
+kMDItemFSCreatorCode                   = ""
+kMDItemFSFinderFlags                   = 0
+kMDItemFSHasCustomIcon                 = (null)
+kMDItemFSInvisible                     = 0
+kMDItemFSIsExtensionHidden             = 0
+kMDItemFSIsStationery                  = (null)
+kMDItemFSLabel                         = 0
+kMDItemFSName                          = "Y.QQQ"
+kMDItemFSNodeCount                     = (null)
+kMDItemFSSize                          = 2
+kMDItemFSTypeCode                      = ""
+kMDItemKind                            = "Document"
+kMDItemLogicalSize                     = 2

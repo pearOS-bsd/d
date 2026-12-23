@@ -18,6 +18,7 @@ extern int mach_port_type(u32 task, u32 name, u32 *ptype);
 extern int task_set_special_port(u32 task, int which, u32 port);
 extern long write(int fd, const void *buf, unsigned long n);
 extern int getpid(void);
+extern unsigned int getuid(void);
 extern int kill(int pid, int sig);
 extern int posix_spawn(int *pid, const char *path, const void *fa, const void *attr, char *const argv[], char *const envp[]);
 extern int mach_port_move_member(u32 task, u32 member, u32 after);
@@ -36,6 +37,7 @@ extern int unlink(const char *path);
 extern int close(int fd);
 extern int access(const char *path, int mode);
 extern int mach_port_destroy(u32 task, u32 name);
+extern int sysctlbyname(const char *name, void *oldp, unsigned long *oldlenp, void *newp, unsigned long newlen);
 
 #define	MACH_SEND_MSG	1
 #define	MACH_RCV_MSG	2
@@ -294,16 +296,22 @@ reply(const struct hdr *q, int with_error, int code)
 /* the answer with a port: {"port": <right>}.  disp: 20 makes a send right from the receive right that this task holds, 19 copies a send right that it holds, 16 moves the receive right to
  * the requester (the check-in of a service; the type word of a receive right in the XPC data is 0x15000, of a send right 0xd000) */
 static void
-reply_port(const struct hdr *q, u32 svc, u32 disp)
+reply_port_key(const struct hdr *q, const char *key, u32 svc, u32 disp)
 {
 	if (q->remote == 0)
 		return;
 	xbegin(q, 1);
 	xw[xn++] = svc; xw[xn++] = 0; xw[xn++] = (disp << 16) | 0;	/* the descriptor: the right, type 0 = port */
 	xdict();
-	xport("port", disp == 16 ? 0x15000 : 0xd000);
+	xport(key, disp == 16 ? 0x15000 : 0xd000);
 	vouch(q);
 	xsend();
+}
+
+static void
+reply_port(const struct hdr *q, u32 svc, u32 disp)
+{
+	reply_port_key(q, "port", svc, disp);
 }
 
 /* the services: the ones that this task serves (the dirhelper) and the ones that a program checked in (this task keeps a send right for the look-ups) */
@@ -320,8 +328,123 @@ domain_of(u32 pid)
 	return ("System");
 }
 
-struct svc { int used, own, pre, claimed, job, hidden; char name[96]; u32 port; };	/* job: index in ljobs + 1 (0: none); hidden: HideUntilCheckIn (not found by a look-up before the check-in) */		/* pre: made at the start (the MachServices of a plist without HideUntilCheckIn: look-ups work before the check-in) */
+struct svc { int used, own, pre, claimed, job, hidden, dom; char name[96]; u32 port; };	/* job: index in ljobs + 1 (0: none); hidden: HideUntilCheckIn (not found by a look-up before the check-in) */		/* pre: made at the start (the MachServices of a plist without HideUntilCheckIn: look-ups work before the check-in) */
 static struct svc svcs[256];
+
+/*
+ * The bootstrap domains of this launchd (what a Mac's launchd calls system, user/<uid>, gui/<uid> = login/<asid> and pid/<pid>): a name lives in one domain and is found from that
+ * domain and from the ones below it (pid -> gui -> user -> system), so a daemon of the system is seen by everybody and an agent of a user only by that user's processes.  The
+ * domain has its own port (user and gui; a task whose bootstrap port is that port is in the domain: launchctl bsexec / asuser, bootstrap_look_up_per_user), and a request that comes on
+ * the system port is put in the domain of its sender (the audit session of the sender: darwinator has one per user, 100000 + uid, so user/<uid> and its gui/<uid>).  Evidence:
+ * docs development/LAUNCHD-DOMAINS.md (observed on the Mac: launchctl print system|user/501|gui/501|pid/N, managername Background | Aqua | System, manageruid, managerpid 1,
+ * bootstrap_look_up_per_user).  The root launchd of the image is the system domain; any other launchd (started by anybody) has a domain tree of its own, see darwinator.
+ */
+#define	ND	96
+#define	DK_SYSTEM	0
+#define	DK_USER		1
+#define	DK_GUI		2
+#define	DK_PID		3
+struct dom { int used, kind, id, parent; u32 port; };	/* id: the uid, or the pid; parent: index of the domain that is searched after this one (-1: none); port: 0 for a pid domain */
+static struct dom doms[ND];
+static u32 pset;						/* the port set that the domain ports are in */
+
+static int
+dom_find(int kind, int id)
+{
+	int i;
+
+	for (i = 0; i < ND; i++)
+		if (doms[i].used && doms[i].kind == kind && doms[i].id == id)
+			return (i);
+	return (-1);
+}
+
+static int
+dom_by_port(u32 p)
+{
+	int i;
+
+	for (i = 0; i < ND; i++)
+		if (doms[i].used && doms[i].port == p && p != 0)
+			return (i);
+	return (-1);
+}
+
+/* a domain that exists: made with its port when it is a user or gui domain.  -1 when the table is full. */
+static int
+dom_get(int kind, int id, int parent)
+{
+	int i = dom_find(kind, id), k;
+	u32 p = 0;
+
+	if (i >= 0)
+		return (i);
+	for (i = 0; i < ND && doms[i].used; i++) ;
+	if (i == ND) {	/* a pid domain whose process is gone is free */
+		for (k = 1; k < ND; k++)
+			if (doms[k].used && doms[k].kind == DK_PID && kill(doms[k].id, 0) != 0) {
+				int q;
+
+				for (q = 0; q < 256; q++) if (svcs[q].used && svcs[q].dom == k) svcs[q].used = 0;
+				doms[k].used = 0;
+				if (i == ND) i = k;
+			}
+		if (i == ND) return (-1);
+	}
+	if (kind == DK_USER || kind == DK_GUI) {
+		if (mach_port_allocate(mach_task_self_, 1, &p) != 0 || mach_port_insert_right(mach_task_self_, p, p, 20) != 0 || mach_port_move_member(mach_task_self_, p, pset) != 0)
+			return (-1);
+	}
+	doms[i].used = 1; doms[i].kind = kind; doms[i].id = id; doms[i].parent = parent; doms[i].port = p;
+	return (i);
+}
+
+/* the domain a name is looked up in for a request: a pid domain of the sender (what it registered in its own domain), then the domain of its port or its user's session */
+static int
+dom_of_sender(u32 local, u32 uid, u32 pid)
+{
+	int d = dom_by_port(local), pd;
+
+	if (d < 0) d = 0;
+	if (d == 0 && uid != 0) {			/* a request of a user on the system port (a process that was started from the root launchd): the user's own domains first */
+		int u = dom_get(DK_USER, (int)uid, 0), g = dom_find(DK_GUI, (int)uid);
+
+		d = g >= 0 ? g : (u >= 0 ? u : 0);
+	}
+	pd = dom_find(DK_PID, (int)pid);
+	if (pd >= 0 && doms[pd].parent == d) return (pd);
+	return (d);
+}
+
+/* the service of a name as seen from a domain: this one, then its parents */
+static struct svc *
+svc_find_in(int d, const char *n)
+{
+	int i, guard = 0;
+
+	while (d >= 0 && guard++ < 8) {
+		for (i = 0; i < 256; i++)
+			if (svcs[i].used && svcs[i].dom == d && same(n, svcs[i].name)) return (&svcs[i]);
+		d = doms[d].parent;
+	}
+	return (0);
+}
+
+static int ldom;						/* the domain that the plists on the command line are loaded into (-s, -u UID, -g UID) */
+static const char *statedir = "/var/run/pearos-jobs";	/* the pid files of the jobs (-D): one directory for each launchd, or the jobs of two of them with the same label would take each other's file */
+
+/* statedir/<label>.pid */
+static void
+pid_path(char *buf, int max, const char *label)
+{
+	int q, n = 0;
+
+	for (q = 0; statedir[q] && n < max - 8; q++) buf[n++] = statedir[q];
+	buf[n++] = '/';
+	for (q = 0; label[q] && n < max - 6; q++) buf[n++] = label[q];
+	for (q = 0; ".pid"[q]; q++) buf[n++] = ".pid"[q];
+	buf[n] = 0;
+}
 
 /*
  * Jobs from launchd property lists (the format of /System/Library/LaunchDaemons and LaunchAgents on the Mac): an argument that ends in ".plist" is a job.
@@ -421,9 +544,8 @@ user_uid(const char *name, int *gidp)					/* the uid (and the primary gid) of a 
 	return (-1);
 }
 
-static struct { u32 pid, port; char name[96]; } preg[64];	/* names registered by processes in their own domain (bootstrap_register2 with flags 1): the send rights stay here */
-static struct svc *svc_add(const char *n, u32 port, int own);
-static struct svc *svc_find(const char *n);
+static struct svc *svc_add(const char *n, u32 port, int own, int dom);
+static struct svc *svc_find(const char *n, int dom);
 
 /* the XPCService dictionary of the bundle's Info.plist (JoinExistingSession, RunLoopType ...) as the job plist carries it: booleans and strings; the XPC service asks launchd for it (0x2ce) */
 static void
@@ -471,7 +593,7 @@ job_load(const char *path)
 	} else if ((i = pl_value_of(plbuf, "Program")) >= 0 && pl_string(plbuf, i, j->args[0], sizeof(j->args[0])) >= 0)
 		j->nargs = 1;
 	if ((i = pl_value_of(plbuf, "UserName")) >= 0) pl_string(plbuf, i, j->user, sizeof(j->user));
-	j->gid = 0; j->uid = j->user[0] ? user_uid(j->user, &j->gid) : 0;
+	j->gid = 0; j->uid = j->user[0] ? user_uid(j->user, &j->gid) : (int)getuid();	/* a job without UserName runs as the user of this launchd (root for the system's) */
 	if ((i = pl_value_of(plbuf, "RunAtLoad")) >= 0) { int t = pl_find(plbuf, i, "<"); j->runatload = t >= 0 && plbuf[t] == 't'; }
 	if ((i = pl_value_of(plbuf, "KeepAlive")) >= 0) {	/* true; or a dictionary: SuccessfulExit false = again only after an exit that failed (2), true = only after one that succeeded (3); other conditions: always (1) */
 		int t = pl_find(plbuf, i, "<");
@@ -532,8 +654,8 @@ job_load(const char *path)
 						v++;
 					}
 				}
-				if ((ps = svc_find(name)) != 0) { ps->job = nljobs; ps->hidden = hide; continue; }	/* a name made at the start (the fixed list): it now belongs to the job */
-				if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0 && (ps = svc_add(name, pp, 0)) != 0) { ps->pre = 1; ps->job = nljobs; ps->hidden = hide; }
+				if ((ps = svc_find(name, ldom)) != 0) { ps->job = nljobs; ps->hidden = hide; continue; }	/* a name made at the start (the fixed list): it now belongs to the job */
+				if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0 && (ps = svc_add(name, pp, 0, ldom)) != 0) { ps->pre = 1; ps->job = nljobs; ps->hidden = hide; }
 				continue;
 			}
 			i++;
@@ -578,15 +700,10 @@ job_start(int idx, char **envp)
 		return;
 	}
 
-	static char pidfile[200];
-	{	/* /var/run/pearos-jobs/<label>.pid: the pid of the job's process, for runningboardd (the identity of a job: RBSOSServiceProcessIdentity with its label) */
-		int q, n = 0;
-
-		mkdir("/var/run/pearos-jobs", 0755);
-		for (q = 0; "/var/run/pearos-jobs/"[q]; q++) pidfile[n++] = "/var/run/pearos-jobs/"[q];
-		for (q = 0; j->label[q] && n < 190; q++) pidfile[n++] = j->label[q];
-		for (q = 0; ".pid"[q]; q++) pidfile[n++] = ".pid"[q];
-		pidfile[n] = 0;
+	static char pidfile[256];
+	{	/* statedir/<label>.pid (/var/run/pearos-jobs): the pid of the job's process, for runningboardd (the identity of a job: RBSOSServiceProcessIdentity with its label) */
+		mkdir(statedir, 0755);
+		pid_path(pidfile, (int)sizeof(pidfile), j->label);
 	}
 	static char gidstr[16];
 	if (j->user[0] && j->uid != 0) {	/* the job of a user: chroot(8) -u -g / runs it with that user's ids in the foreground and execs it (the same pid: launchd stays its parent and sees it end;
@@ -696,12 +813,9 @@ reap(char **envp)
 				out("launchd: the job "); out(ljobs[i].label); out(" exited, status "); outx((u32)st); out("\n");
 				if (st != 0) job_fail_ports(i);		/* an exit that failed before the check-in: nobody will answer the requests that wait */
 				{	/* its pid file goes (runningboardd must not give the label to a later process with the same pid) */
-					char pf[200]; int q, n = 0;
+					char pf[256];
 
-					for (q = 0; "/var/run/pearos-jobs/"[q]; q++) pf[n++] = "/var/run/pearos-jobs/"[q];
-					for (q = 0; ljobs[i].label[q] && n < 190; q++) pf[n++] = ljobs[i].label[q];
-					for (q = 0; ".pid"[q]; q++) pf[n++] = ".pid"[q];
-					pf[n] = 0; unlink(pf);
+					pid_path(pf, (int)sizeof(pf), ljobs[i].label); unlink(pf);
 				}
 				{	/* KeepAlive: again, but not sooner than ThrottleInterval after the last start (the Mac: "respawning too quickly ... throttling") */
 					int ok = (st & 0x7f) == 0 && ((st >> 8) & 0xff) == 0, again = ljobs[i].keepalive == 1 || (ljobs[i].keepalive == 2 && !ok) || (ljobs[i].keepalive == 3 && ok);
@@ -715,24 +829,27 @@ reap(char **envp)
 }
 
 static struct svc *
-svc_find(const char *n)
+svc_find(const char *n, int dom)		/* in exactly this domain */
 {
 	int i;
 
 	for (i = 0; i < 256; i++)
-		if (svcs[i].used && same(n, svcs[i].name)) return (&svcs[i]);
+		if (svcs[i].used && svcs[i].dom == dom && same(n, svcs[i].name)) return (&svcs[i]);
 	return (0);
 }
 
 static struct svc *
-svc_add(const char *n, u32 port, int own)
+svc_add(const char *n, u32 port, int own, int dom)
 {
 	int i, k;
 
 	for (i = 0; i < 256; i++)
 		if (!svcs[i].used) {
+			char *z = (char *)&svcs[i]; unsigned long q;
+
+			for (q = 0; q < sizeof(svcs[i]); q++) z[q] = 0;		/* a slot of a service that went with its domain must be clean */
 			for (k = 0; k < 95 && n[k]; k++) svcs[i].name[k] = n[k];
-			svcs[i].name[k] = 0; svcs[i].used = 1; svcs[i].port = port; svcs[i].own = own;
+			svcs[i].name[k] = 0; svcs[i].used = 1; svcs[i].port = port; svcs[i].own = own; svcs[i].dom = dom;
 			return (&svcs[i]);
 		}
 	return (0);
@@ -890,7 +1007,23 @@ main(int argc, char **argv, char **envp)
 		out("launchd: no bootstrap port, error "); outx((u32)kr); out("\n");
 		return (1);
 	}
-	svc_add("com.apple.bsd.dirhelper", dir_port, 1);
+	pset = set;
+	{	/* is this the launchd of the system?  darwinator says which task owns the system's bootstrap port (the first launchd of uid 0); another launchd serves a private tree of domains and keeps its
+		 * own state, so that it never touches the files of the system's one (the pid files of the jobs) */
+		int sp = 0; unsigned long l = sizeof(sp);
+
+		if (sysctlbyname("kern.darwinator.bootstrap_system_pid", &sp, &l, 0, 0) == 0 && sp != 0 && sp != getpid()) {
+			static char sd[48]; int n = 0, q; u32 v = (u32)getpid(), dv = 1;
+
+			for (q = 0; "/tmp/launchd."[q]; q++) sd[n++] = "/tmp/launchd."[q];
+			while (v / dv >= 10) dv *= 10;
+			for (; dv; dv /= 10) sd[n++] = (char)('0' + (v / dv) % 10);
+			sd[n] = 0; statedir = sd;
+			out("launchd: a private bootstrap domain tree (the system's launchd is pid "); outx((u32)sp); out(")\n");
+		}
+	}
+	doms[0].used = 1; doms[0].kind = DK_SYSTEM; doms[0].id = 0; doms[0].parent = -1; doms[0].port = port;	/* the root domain: the port that this task serves as the bootstrap port of its tree */
+	svc_add("com.apple.bsd.dirhelper", dir_port, 1, 0);
 	{							/* the MachServices that the plist of the window server has without HideUntilCheckIn: they exist (and can be looked up) before the window server checks in */
 		static const char *pre[] = { "com.apple.iohideventsystem", "com.apple.windowserver", "com.apple.PowerManagement.control", "com.apple.lsd.mapdb", "com.apple.lsd.modifydb", "com.apple.coreservices.launchservicesd", 0 };
 		int pi;
@@ -899,7 +1032,7 @@ main(int argc, char **argv, char **envp)
 			u32 pp = 0;
 
 			if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0) {
-				struct svc *ps = svc_add(pre[pi], pp, 0);
+				struct svc *ps = svc_add(pre[pi], pp, 0, 0);
 
 				if (ps) ps->pre = 1;
 			}
@@ -920,6 +1053,26 @@ main(int argc, char **argv, char **envp)
 		for (i = 0; i < n && progs[i]; i++) {
 			int pid = 0, na = 0, k;
 			char buf[256], *av[8];
+
+			/* options (an argument that starts with a dash): -s the plists that follow are loaded into the system domain (the default), -u UID into user/UID, -g UID into gui/UID;
+			 * -D DIR the directory of the pid files of the jobs (default /var/run/pearos-jobs: two launchds must not share it) */
+			if (progs[i][0] == '-' && progs[i][1] && !progs[i][2]) {
+				int v = 0;
+
+				if (progs[i][1] == 's') { ldom = 0; continue; }
+				if ((progs[i][1] == 'u' || progs[i][1] == 'g' || progs[i][1] == 'D') && i + 1 < n && progs[i + 1]) {
+					const char *a = progs[++i];
+
+					if (progs[i - 1][1] == 'D') { statedir = a; continue; }
+					for (k = 0; a[k] >= '0' && a[k] <= '9'; k++) v = v * 10 + (a[k] - '0');
+					k = dom_get(DK_USER, v, 0);
+					if (progs[i - 1][1] == 'g' && k >= 0) k = dom_get(DK_GUI, v, k);
+					if (k < 0) { out("launchd: no room for a domain\n"); return (1); }
+					ldom = k;
+					out("launchd: loading into the domain "); out(progs[i - 1][1] == 'g' ? "gui/" : "user/"); out(a); out("\n");
+					continue;
+				}
+			}
 
 			for (k = 0; progs[i][k] && k < 255; k++) buf[k] = progs[i][k];
 			buf[k] = 0;
@@ -954,6 +1107,7 @@ main(int argc, char **argv, char **envp)
 	}
 	for (;;) {
 		const u32 *tr;
+		int cd;						/* the domain of the request */
 
 		kr = mach_msg(&rq.h, MACH_RCV_MSG | MACH_RCV_LARGE | 0x100 /* MACH_RCV_TIMEOUT */ | (3u << 24), 0, sizeof(rq), set, 1000, 0);
 		reap(envp);
@@ -1019,11 +1173,23 @@ main(int argc, char **argv, char **envp)
 			continue;
 		}
 		if (debug_dump) xpc_dump(&rq.h, xpc_start(&rq.h));
+		cd = dom_of_sender(rq.h.local, tr[6], tr[10]);
 		if ((rq.h.id & 0xfff) == 0x12d) {		/* vproc_swap_*: a property of the job or of the manager (VPROC_GSK_*) */
 			const u32 *g = xpc_find(&rq.h, xpc_start(&rq.h), "outgsk");
+			int bd = dom_by_port(rq.h.local);	/* the domain that the answer is about: the one whose port the question came on (the system port: the system, whoever asks) */
+
+			if (bd < 0) bd = 0;
 
 			if (g && (*g >> 12) == 4 && g[1] == 6 && g[2] == 0 /* VPROC_GSK_MGR_NAME */) {
-				xbegin(&rq.h, 0); xdict(); xstr("out", domain_of(trailer_of(&rq.h)[10])); vouch(&rq.h); xsend();
+				/* the name of the manager: on the port of a user or gui domain the session type of the domain (a Mac says Background for the user domain of an ssh login, Aqua for the one of the
+				 * login window); on the system port what it always said: the domain of the job that this launchd started, System for the rest */
+				xbegin(&rq.h, 0); xdict();
+				xstr("out", doms[bd].kind == DK_GUI ? "Aqua" : doms[bd].kind == DK_USER ? "Background" : domain_of(trailer_of(&rq.h)[10]));
+				vouch(&rq.h); xsend();
+			} else if (g && (*g >> 12) == 4 && g[1] == 3 && g[2] == 0 /* VPROC_GSK_MGR_UID: launchctl manageruid (501 in a user domain, 0 in the system one) */) {
+				xbegin(&rq.h, 0); xdict(); xi64("out", doms[bd].kind == DK_USER || doms[bd].kind == DK_GUI ? doms[bd].id : 0); vouch(&rq.h); xsend();
+			} else if (g && (*g >> 12) == 4 && g[1] == 4 && g[2] == 0 /* VPROC_GSK_MGR_PID: launchctl managerpid (1: every domain is the process 1 of its tree) */) {
+				xbegin(&rq.h, 0); xdict(); xi64("out", 1); vouch(&rq.h); xsend();
 			} else
 				reply(&rq.h, 1, 45);	/* not supported */
 			continue;
@@ -1061,6 +1227,41 @@ main(int argc, char **argv, char **envp)
 			xbegin(&rq.h, 0); xdict(); xemptydict("attrs"); xsend();
 			continue;
 		}
+		if ((rq.h.id & 0xfff) == 0xd3) {		/* bootstrap_get_root: the port of the root domain of this launchd */
+			reply_port_key(&rq.h, "rootport", doms[0].port, 20);
+			continue;
+		}
+		if ((rq.h.id & 0xfff) == 0xd1) {		/* bootstrap_look_up_per_user with no name (Apple's libxpc: {type 1, handle 0, uid}): the port of the domain user/<uid>; the same rules as with a name */
+			const u32 *ud_ = xpc_find(&rq.h, xpc_start(&rq.h), "uid");
+			int ud;
+
+			if (ud_ == 0 || (*ud_ >> 12) != 4) { reply(&rq.h, 1, 22); continue; }
+			if (tr_uid(&rq.h) != 0 && tr_uid(&rq.h) != ud_[1]) { out("launchd:   per-user look-up of uid "); outx(ud_[1]); out(" refused\n"); reply(&rq.h, 1, 144); continue; }
+			ud = dom_get(DK_USER, (int)ud_[1], 0);
+			if (ud < 0) { reply(&rq.h, 1, 3); continue; }
+			out("launchd:   the domain port of user/"); outx(ud_[1]); out("\n");
+			reply_port(&rq.h, doms[ud].port, 20);
+			continue;
+		}
+		if ((rq.h.id & 0xfff) == 0xcf) {		/* bootstrap_look_up_per_user (type 2, handle = the uid, with a name): the name looked up from user/<uid>; for another user than the
+							 * sender's own only root may ask (the Mac answers a user that asks for uid 0 with the error 144) */
+			const u32 *ty = xpc_find(&rq.h, xpc_start(&rq.h), "type"), *hd = xpc_find(&rq.h, xpc_start(&rq.h), "handle"), *nm = xpc_find(&rq.h, xpc_start(&rq.h), "name");
+
+			if (ty && (*ty >> 12) == 4 && ty[1] == 2 && hd && (*hd >> 12) == 4) {
+				u32 uid = hd[1];
+				int ud;
+
+				if (tr_uid(&rq.h) != 0 && tr_uid(&rq.h) != uid) { out("launchd:   per-user look-up of uid "); outx(uid); out(" refused\n"); reply(&rq.h, 1, 144); continue; }
+				ud = dom_get(DK_USER, (int)uid, 0);
+				if (ud < 0) { reply(&rq.h, 1, 3); continue; }
+				if (nm == 0 || (*nm >> 12) != 9) {
+					out("launchd:   the domain port of user/"); outx(uid); out("\n");
+					reply_port(&rq.h, doms[ud].port, 20);
+					continue;
+				}
+				cd = ud;			/* a name: found from the user's domain by the ordinary look-up below */
+			}
+		}
 		{
 			const u32 *v = xpc_find(&rq.h, xpc_start(&rq.h), "name");
 
@@ -1068,7 +1269,7 @@ main(int argc, char **argv, char **envp)
 				out("launchd:   name "); out((const char *)(v + 2)); out("\n");
 				{
 					u32 rt = rq.h.id & 0xfff;
-					struct svc *sv = svc_find((const char *)(v + 2));
+					struct svc *sv = svc_find_in(cd, (const char *)(v + 2));
 
 					if (rt == 0xce || rt == 0x325) {	/* the check-in of an instance of a service with multiple instances: the receive right of the instance's own port */
 						u32 rpid = trailer_of(&rq.h)[10];
@@ -1139,7 +1340,7 @@ main(int argc, char **argv, char **envp)
 							u32 p = 0;
 
 							if (mach_port_allocate(mach_task_self_, 1, &p) == 0 && mach_port_insert_right(mach_task_self_, p, p, 20) == 0)
-								sv = svc_add((const char *)(v + 2), p, 0);
+								sv = svc_add((const char *)(v + 2), p, 0, cd);
 							if (sv) { reply_port(&rq.h, sv->port, 16); continue; }
 						}
 						reply(&rq.h, 1, 1);		/* known already, or not allowed: BOOTSTRAP_NOT_PRIVILEGED-like */
@@ -1170,33 +1371,26 @@ main(int argc, char **argv, char **envp)
 						}
 						if (sv != 0 && !ljobs[sv->job - 1].started) sv = 0;	/* the program could not be spawned: not found (the waiting requests were dropped), no port that nobody reads */
 					}
-					if (rt == 0xcc) {		/* register (bootstrap_register2): a name for a send right that the process gives; HIServices registers its accessibility server port as
-								 * com.apple.axserver in the domain of the process (flags 1) and drops its own send right, so the right must stay here: without it the port has no sender,
-								 * the no-more-senders notification comes back at once and the run loop of the app re-arms it for ever (the real Dock spun at 100% CPU) */
+					if (rt == 0xcc) {		/* register (bootstrap_register2): a name for a send right that the process gives.  It lives in the pid domain of the process (pid/<pid>: what HIServices registers as
+								 * com.apple.axserver in "the domain of the process", flags 1, found by that process's look-ups only) and the send right stays here: HIServices drops its own, and without the right
+								 * the port has no sender, the no-more-senders notification comes back at once and the run loop of the app re-arms it for ever (the real Dock spun at 100% CPU) */
 						const u32 *w = (const u32 *)&rq.h;
-						u32 pid = trailer_of(&rq.h)[10], port = (rq.h.bits & 0x80000000u) && w[6] >= 1 ? w[7] : 0, i, slot = 64;
+						u32 pid = trailer_of(&rq.h)[10], port = (rq.h.bits & 0x80000000u) && w[6] >= 1 ? w[7] : 0;
+						int pd = port != 0 ? dom_get(DK_PID, (int)pid, doms[cd].kind == DK_PID ? doms[cd].parent : cd) : -1;
 
-						if (port != 0) {
-							for (i = 0; i < 64; i++) {
-								if (preg[i].port != 0 && preg[i].pid == pid && same(preg[i].name, (const char *)(v + 2))) { slot = i; break; }
-								if (preg[i].port == 0 && slot == 64) slot = i;
-							}
-							if (slot < 64) {
-																preg[slot].pid = pid; preg[slot].port = port; { const char *nm = (const char *)(v + 2); int k; for (k = 0; k < 95 && nm[k]; k++) preg[slot].name[k] = nm[k]; preg[slot].name[k] = 0; }
-								out("launchd:   registered for pid "); outx(pid); out("\n");
+						if (pd >= 0) {
+							struct svc *rs = svc_find((const char *)(v + 2), pd);
+
+							if (rs == 0) rs = svc_add((const char *)(v + 2), port, 0, pd);
+							if (rs != 0) {
+								rs->port = port;
+								out("launchd:   registered for pid "); outx(pid); out(" in pid/"); outx(pid); out("\n");
 								reply(&rq.h, 0, 0);
 								continue;
 							}
 						}
 						reply(&rq.h, 1, 3);
 						continue;
-					}
-					if ((rt >= 0x320 || rt == 0xcf) && !sv) {	/* a name that a process registered in its own domain: found by its look-ups */
-						u32 pid = trailer_of(&rq.h)[10], i;
-
-						for (i = 0; i < 64; i++)
-							if (preg[i].port != 0 && preg[i].pid == pid && same(preg[i].name, (const char *)(v + 2))) break;
-						if (i < 64) { reply_port(&rq.h, preg[i].port, 19); continue; }
 					}
 					if ((rt >= 0x320 || rt == 0xcf) && sv) {	/* look-up */
 						reply_port(&rq.h, sv->port, sv->own ? 20 : 19);
@@ -1207,6 +1401,6 @@ main(int argc, char **argv, char **envp)
 			}
 		}
 		out("launchd: no handler for "); outx(rq.h.id); out(", error answer\n");
-		reply(&rq.h, (rq.h.id & 0xfff) >= 0x320, 3);
+		reply(&rq.h, (rq.h.id & 0xfff) >= 0x320 || (rq.h.id & 0xfff) == 0xcf, (rq.h.id & 0xfff) == 0xcf ? 1102 : 3);	/* a look-up of a name that does not exist is BOOTSTRAP_UNKNOWN_SERVICE (1102): Apple's libxpc hands the "error" of the answer to bootstrap_look_up unchanged (measured with 2, 3, 78, 113, 1102), a success with no port before */
 	}
 }

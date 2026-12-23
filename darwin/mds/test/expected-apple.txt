@@ -1,0 +1,78 @@
+dict 3
+  kMDConfigCurrentSearchLevel = string "kMDConfigSearchLevelReadWrite"
+  kMDConfigSearchLevel = string "kMDConfigSearchLevelReadWrite"
+  kMDStoreProperties = dict 13
+    kMDSDiskStoreIsLowLatency = bool true
+    kMDSDiskStorePolicy = int 3
+    kMDSDiskStoreSpindleNumber = int 1
+    kMDSStoreDevice = int 16777228
+    kMDSStoreFirmlinkMappings = dict 0
+    kMDSStoreHasPersistentUUID = bool true
+    kMDSStoreIsBackup = bool false
+    kMDSStoreMetaScopes = array 3
+      [0] string "kMDQueryScopeComputer"
+      [1] string "kMDQueryScopeAllIndexed"
+      [2] string "kMDQueryScopeComputerIndexed"
+    kMDSStorePathScopes = array 1
+      [0] string "/"
+    kMDSStoreSupportsTCC = bool true
+    kMDSStoreSupportsVolFS = bool true
+    kMDSStoreUUID = uuid
+    kMDSVolumeUUID = uuid
+array 3
+  [0] string "/"
+  [1] string "/System/Volumes/Data"
+  [2] string "/System/Volumes/Preboot"
+---
+dict 3
+  kMDConfigCurrentSearchLevel = string "kMDConfigSearchLevelReadWrite"
+  kMDConfigSearchLevel = string "kMDConfigSearchLevelReadWrite"
+  kMDStoreProperties = dict 13
+    kMDSDiskStoreIsLowLatency = bool true
+    kMDSDiskStorePolicy = int 3
+    kMDSDiskStoreSpindleNumber = int 1
+    kMDSStoreDevice = int 16777222
+    kMDSStoreFirmlinkMappings = dict 18
+      /Applications = string "/System/Volumes/Data/Applications"
+      /Library = string "/System/Volumes/Data/Library"
+      /System/Library/Assets = string "/System/Volumes/Data/System/Library/Assets"
+      /System/Library/AssetsV2 = string "/System/Volumes/Data/System/Library/AssetsV2"
+      /System/Library/Caches = string "/System/Volumes/Data/System/Library/Caches"
+      /System/Library/CoreServices/CoreTypes.bundle/Contents/Library = string "/System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library"
+      /System/Library/PreinstalledAssets = string "/System/Volumes/Data/System/Library/PreinstalledAssets"
+      /System/Library/PreinstalledAssetsV2 = string "/System/Volumes/Data/System/Library/PreinstalledAssetsV2"
+      /System/Library/Speech = string "/System/Volumes/Data/System/Library/Speech"
+      /Users = string "/System/Volumes/Data/Users"
+      /Volumes = string "/System/Volumes/Data/Volumes"
+      /cores = string "/System/Volumes/Data/cores"
+      /opt = string "/System/Volumes/Data/opt"
+      /pkg = string "/System/Volumes/Data/pkg"
+      /private = string "/System/Volumes/Data/private"
+      /usr/libexec/cups = string "/System/Volumes/Data/usr/libexec/cups"
+      /usr/local = string "/System/Volumes/Data/usr/local"
+      /usr/share/snmp = string "/System/Volumes/Data/usr/share/snmp"
+    kMDSStoreHasPersistentUUID = bool true
+    kMDSStoreIsBackup = bool false
+    kMDSStoreMetaScopes = array 3
+      [0] string "kMDQueryScopeComputer"
+      [1] string "kMDQueryScopeAllIndexed"
+      [2] string "kMDQueryScopeComputerIndexed"
+    kMDSStorePathScopes = array 1
+      [0] string "/System/Volumes/Data"
+    kMDSStoreSupportsTCC = bool true
+    kMDSStoreSupportsVolFS = bool true
+    kMDSStoreUUID = uuid
+    kMDSVolumeUUID = uuid
+---
+NULL
+rc=1
+/:
+	Indexing enabled. 
+Error: invalid path `/nonexistent'.
+rc=0
+/:
+	Indexing enabled. 
+/System/Volumes/Data:
+	Indexing enabled. 
+/System/Volumes/Preboot:
+	Indexing enabled. 

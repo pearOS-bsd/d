@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The system instance of secinitd (github.com/pearOS-bsd/d, darwin/secinitd): the file operations of the Mac's /System/Library/LaunchDaemons/com.apple.secinitd.plist (service
+     com.apple.secinitd.fileoperations, root, started at the first look-up).  The Mac's root instance also serves com.apple.secinitd for root callers; pearOS has one bootstrap
+     namespace, and the per-user job already owns that name, so this instance serves only the file operations.  The right checks go to authd (com.apple.authd, Security repository,
+     job com.apple.authd): without it every request answers "Authorization failure." (docs development/SECINITD.md, AUTHD.md). -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.secinitd.fileoperations</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/secinitd</string>
+		<string>fileoperations</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.secinitd.fileoperations</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

@@ -1,0 +1,33 @@
+name: mds
+on:
+  push:
+    paths: ['darwin/mds/**', '.github/workflows/mds.yml']
+  pull_request:
+    paths: ['darwin/mds/**', '.github/workflows/mds.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the Mach-O daemon
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/mds/build.sh out
+          file out/mds
+          strings out/mds | grep -q 'com.apple.metadata.mds'
+      - name: The job plist is valid and has the Mac's service names
+        run: python3 -c "import plistlib; d=plistlib.load(open('darwin/mds/launchd/com.apple.metadata.mds.plist','rb')); assert d['Label']=='com.apple.metadata.mds' and set(d['MachServices'])>={'com.apple.metadata.mds','com.apple.metadata.mds.legacy','com.apple.metadata.mds.xpcs','com.apple.metadata.mds.cachedelete'}"
+  client:
+    # Apple's real Metadata.framework on the runner: our md03 plist encoder must give the same bytes as Apple's encoder, and Apple's decoder must read ours back
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Encoder against Apple's (byte for byte)
+        run: |
+          cc -fblocks -Wno-everything -o plist_test darwin/mds/test/plist_test.c -framework CoreFoundation -lobjc
+          ./plist_test | tee out.txt
+          ! grep -q DIFF out.txt
+      - name: The configuration client builds
+        run: cc -o mdcfg darwin/mds/test/mdcfg.c -framework CoreFoundation

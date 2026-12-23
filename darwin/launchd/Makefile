@@ -6,7 +6,7 @@ launchd: launchd.o libSystem.tbd
 launchd.o: launchd.c
 	$(CC) --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c launchd.c -o $@
 clean:
-	rm -f launchd launchd.o
+	rm -f launchd launchd.o lookuptest bsexec domjob *.o
 lookuptest: lookuptest.o libSystem.tbd
 	$(LD) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o $@ lookuptest.o -L. -lSystem
 lookuptest.o: lookuptest.c
@@ -14,3 +14,12 @@ lookuptest.o: lookuptest.c
 xpcmulti: test/xpcmulti.c test/libSystem.tbd
 	$(CC) --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c test/xpcmulti.c -o test/xpcmulti.o
 	$(LD) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o $@ test/xpcmulti.o -Ltest -lSystem
+bsexec: bsexec.o libSystem.tbd
+	$(LD) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o $@ bsexec.o -L. -lSystem
+bsexec.o: bsexec.c
+	$(CC) --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c bsexec.c -o $@
+domjob: domjob.o libSystem.tbd
+	$(LD) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o $@ domjob.o -L. -lSystem
+domjob.o: domjob.c
+	$(CC) --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c domjob.c -o $@
+all: launchd lookuptest bsexec domjob

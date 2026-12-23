@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.pearos.t.mdslive</string><key>RunAtLoad</key><true/>
+<key>MachServices</key><dict><key>com.apple.metadata.mds</key><true/><key>com.apple.metadata.mds.legacy</key><true/><key>com.apple.FSEvents</key><true/></dict>
+<key>ProgramArguments</key><array><string>/root/mds/live.sh</string></array>
+<key>StandardErrorPath</key><string>/root/mds/m.log</string>
+</dict></plist>

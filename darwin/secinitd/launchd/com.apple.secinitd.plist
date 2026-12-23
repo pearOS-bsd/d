@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- secinitd (github.com/pearOS-bsd/d, darwin/secinitd): the job of the Mac's /System/Library/LaunchAgents/com.apple.secinitd.plist (service com.apple.secinitd, run as the user,
+     started at the first look-up) with our program.  @USER@ = the console user.  The Mac also has a root instance (LaunchDaemon, com.apple.secinitd + com.apple.secinitd.fileoperations)
+     for programs that run as root and for the file operations of sandboxed programs: not done yet (docs development/SECINITD.md). -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.secinitd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/secinitd</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.secinitd</key>
+		<true/>
+	</dict>
+	<key>UserName</key>
+	<string>@USER@</string>
+</dict>
+</plist>
