@@ -1262,6 +1262,20 @@ static void new_connection(u32 *buf, u32 *rep, u32 pid, u32 euid)
 	rep[9] = (u32)addr; rep[10] = (u32)(addr >> 32); rep[11] = ok;
 }
 
+/* reply of the CacheableGetData / CacheableControl routines when the handle names no cacheable (cacheableFromSession fails): a complex message with n empty
+ * out-of-line buffers, their zero counts and the status -50 */
+static void reply_no_data(u32 *r, u32 *q, u32 n)
+{
+	u32 size = 0x1c + 16 * n + 8 + 4 * n + 4, i, *w;
+
+	for (i = 0; i < 32; i++) r[i] = 0;
+	r[0] = 0x80000012; r[1] = size; r[2] = q[2]; r[5] = q[5] + 100; r[6] = n;
+	w = r + 7;
+	for (i = 0; i < n; i++, w += 4) w[2] = 0x01000100;	/* address 0, {deallocate 0, virtual copy, out-of-line}, size 0 */
+	w[1] = 1;						/* NDR */
+	w[2 + n] = (u32)-50;					/* after the n counts */
+}
+
 static u32 *
 reply_simple(u32 *r, u32 *q, u32 size, int kr)	/* header + NDR + return code, the rest zero */
 {
@@ -1631,10 +1645,26 @@ csd_serve(u32 port)
 		}
 		case 10011:				/* CreateCacheableFromFrameworkSymbol(factory, name): no factory is served here; the answer is success with no handle, as when Apple's findOrCreateCacheable gives none */
 			if (size != 0x128) { reply_simple(rep, buf, 0x24, -304); break; }
+			if (logon) { out("csd: cacheable factory "); hex(buf[9], 8); out(" name "); out((const char *)(buf + 10)); out("\n"); }
 			reply_simple(rep, buf, 0x28, 0); break;
 		case 10012:				/* CacheableFlushCache(handle): -50, no such cacheable */
 			if (size != 0x28) { reply_simple(rep, buf, 0x24, -304); break; }
 			reply_simple(rep, buf, 0x28, 0); rep[9] = (u32)-50; break;
+		case 10013: case 10015:		/* CacheableGetData(handle, ...), ...WithDomains */
+			if (size != 0x2c) { reply_simple(rep, buf, 0x24, -304); break; }
+			reply_no_data(rep, buf, id == 10013 ? 1 : 3); break;
+		case 10014:				/* CacheableGetDataWithStringKey(handle, key[256]) */
+			if (size != 0x128) { reply_simple(rep, buf, 0x24, -304); break; }
+			reply_no_data(rep, buf, 1); break;
+		case 10016: case 10017: case 10018: {	/* CacheableControl, ...WithStringKey, ...WithDomains: the out-of-line arguments of the request are released */
+			u32 want = id == 10016 ? 0x44 : id == 10017 ? 0x140 : 0x6c, descs = id == 10018 ? 3 : 1;
+
+			if (!(buf[0] & 0x80000000u) || buf[6] != descs || size != want) { reply_simple(rep, buf, 0x24, -304); mach_msg(rep, 1, rep[1], 0, 0, 0, 0); mach_msg_destroy(buf); continue; }
+			reply_no_data(rep, buf, id == 10018 ? 3 : 1);
+			mach_msg(rep, 1, rep[1], 0, 0, 0, 0);
+			buf[2] = 0;				/* the reply right is used */
+			mach_msg_destroy(buf); continue;
+		}
 		default:				/* no reply, as Apple's (the kernel sends the caller a send-once notification, id 71, when the right is destroyed) */
 			mach_msg_destroy(buf); continue;
 		}
