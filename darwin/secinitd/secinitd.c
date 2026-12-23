@@ -30,6 +30,7 @@ typedef struct { unsigned int val[8]; } audit_token_t;
 extern void xpc_connection_set_event_handler(xpc_object_t c, void (^h)(xpc_object_t));
 extern xpc_object_t xpc_connection_create_mach_service(const char *name, dq q, unsigned long flags);
 extern void xpc_connection_resume(xpc_object_t c);
+extern void xpc_connection_cancel(xpc_object_t c);
 extern void xpc_connection_send_message(xpc_object_t c, xpc_object_t m);
 extern int xpc_connection_get_pid(xpc_object_t c);
 extern unsigned int xpc_connection_get_euid(xpc_object_t c);
@@ -78,6 +79,21 @@ extern int sandbox_check_by_audit_token(audit_token_t t, const char *op, int typ
 extern char *sandbox_extension_issue_file_to_process(const char *ext_class, const char *path, unsigned int flags, audit_token_t token);
 struct passwd { char *pw_name, *pw_passwd; unsigned int pw_uid, pw_gid; long pw_change; char *pw_class, *pw_gecos, *pw_dir, *pw_shell; long pw_expire; };
 extern struct passwd *getpwuid(unsigned int uid);
+extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long v);
+extern const void *xpc_dictionary_get_data(xpc_object_t d, const char *k, size_t *len);
+extern xpc_object_t xpc_dictionary_get_dictionary(xpc_object_t d, const char *k);
+extern int lstat(const char *path, void *st);
+extern int stat(const char *path, void *st);
+extern int symlink(const char *target, const char *path);
+extern int rename(const char *from, const char *to);
+extern int chmod(const char *path, unsigned short mode);
+extern int chown(const char *path, unsigned int uid, unsigned int gid);
+extern int unlink(const char *path);
+/* Security.framework (Apple's, from the cache): the authorization of the file operations; weak, so a system without authd answers "Authorization failure." as Apple's does when authd refuses */
+struct auth_item { const char *name; size_t valueLength; void *value; unsigned int flags; };
+struct auth_rights { unsigned int count; struct auth_item *items; };
+extern void *dlopen(const char *path, int mode);
+extern void *dlsym(void *h, const char *name);
 
 #include "../common/mcm.h"
 #include "../common/csent.h"
@@ -394,6 +410,159 @@ register_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, unsigned int
 	prog_free(&p);
 }
 
+
+/* ---- com.apple.secinitd.fileoperations: the file operations that a sandboxed program may ask a privileged helper for (symlink in /usr/local/bin, replace a file, set attributes) ----
+ * Request: SECINITD_MESSAGE_TYPE_KEY 1 (symlink), 2 (replace file), 3 (set attributes); FILEOP_REQUEST_AUTHORIZATION (32 bytes, an AuthorizationExternalForm), FILEOP_REQUEST_SOURCE,
+ * FILEOP_REQUEST_TARGET, FILEOP_REQUEST_ATTRIBUTES (a dictionary: NSFileOwnerAccountID, NSFileGroupOwnerAccountID, NSFilePosixPermissions).  The caller needs the entitlement
+ * com.apple.developer.security.privileged-file-operations and the Authorization right com.apple.app-sandbox.{create-symlink,replace-file,set-attributes} (AuthorizationCopyRights,
+ * answered by authd).  Reply: FILEOP_REPLY_OSSTATUS and, as a failure, type 0x11 + code + reason (Apple's FILEOP_REPLY_ERROR, an archived NSError, is not made). */
+#define S_IFMT_ 0170000
+#define S_IFREG_ 0100000
+static unsigned int st_mode_of(const unsigned char *st) { return (unsigned int)st[4] | (unsigned int)st[5] << 8; }
+static unsigned int st_uid_of(const unsigned char *st) { return (unsigned int)st[16] | (unsigned int)st[17] << 8 | (unsigned int)st[18] << 16 | (unsigned int)st[19] << 24; }
+static unsigned int st_gid_of(const unsigned char *st) { return (unsigned int)st[20] | (unsigned int)st[21] << 8 | (unsigned int)st[22] << 16 | (unsigned int)st[23] << 24; }
+
+/* an absolute path of at most 1024 bytes with no "." or ".." component */
+static int
+fileop_path_ok(const char *p)
+{
+	const char *c;
+
+	if (p == 0 || slen(p) > 1024 || p[0] != '/') return (0);
+	for (c = p; *c; ) {
+		const char *e = c;
+
+		while (*e == '/') e++;
+		c = e;
+		while (*c && *c != '/') c++;
+		if (c - e == 1 && e[0] == '.') return (0);
+		if (c - e == 2 && e[0] == '.' && e[1] == '.') return (0);
+	}
+	return (1);
+}
+
+static int has_prefix(const char *s, const char *pre) { while (*pre) if (*s++ != *pre++) return (0); return (1); }
+
+static void
+fileop_fail(xpc_object_t r, long osstatus, unsigned long code, const char *why)
+{
+	xpc_dictionary_set_int64(r, "FILEOP_REPLY_OSSTATUS", osstatus);
+	xpc_dictionary_set_uint64(r, "SECINITD_MESSAGE_TYPE_KEY", 0x11);
+	xpc_dictionary_set_uint64(r, "SECINITD_REPLY_FAILURE_CODE", code);
+	xpc_dictionary_set_string(r, "SECINITD_REPLY_MESSAGE_FAILURE_REASON", why);
+	out("secinitd: file operation failed: "); out(why); out("\n");
+}
+
+static int
+fileop_authorize(xpc_object_t m, const char *right, xpc_object_t r)
+{
+	size_t n = 0;
+	const void *form = xpc_dictionary_get_data(m, "FILEOP_REQUEST_AUTHORIZATION", &n);
+	void *auth = 0;
+	struct auth_item item = { right, 0, 0, 0 };
+	struct auth_rights rights = { 1, &item };
+	int rc;
+
+	void *sec = dlopen("/System/Library/Frameworks/Security.framework/Versions/A/Security", 1 /* RTLD_LAZY */);
+	int (*AuthorizationCreateFromExternalForm)(const void *, void **) = sec ? dlsym(sec, "AuthorizationCreateFromExternalForm") : 0;
+	int (*AuthorizationCopyRights)(void *, struct auth_rights *, void *, unsigned int, void *) = sec ? dlsym(sec, "AuthorizationCopyRights") : 0;
+	int (*AuthorizationFree)(void *, unsigned int) = sec ? dlsym(sec, "AuthorizationFree") : 0;
+
+	if (form == 0 || n != 32 || AuthorizationCreateFromExternalForm == 0 || AuthorizationCopyRights == 0 || AuthorizationFree == 0) { fileop_fail(r, -60002, 0, "Missing or invalid authorization."); return (0); }
+	if ((rc = AuthorizationCreateFromExternalForm(form, &auth)) != 0) { fileop_fail(r, rc, 0, "Missing or invalid authorization."); return (0); }
+	rc = AuthorizationCopyRights(auth, &rights, 0, 2 /* kAuthorizationFlagExtendRights */, 0);
+	AuthorizationFree(auth, 0);
+	if (rc != 0) { fileop_fail(r, rc, 0, "Authorization failure."); return (0); }
+	return (1);
+}
+
+static void
+fileop_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r)
+{
+	unsigned long type = xpc_dictionary_get_uint64(m, "SECINITD_MESSAGE_TYPE_KEY");
+	const char *src = xpc_dictionary_get_string(m, "FILEOP_REQUEST_SOURCE"), *tgt = xpc_dictionary_get_string(m, "FILEOP_REQUEST_TARGET");
+	unsigned char st[144];
+	audit_token_t tok;
+	unsigned int nr = 0x40000000 | 1;		/* SANDBOX_CHECK_NO_REPORT | path filter */
+
+	xpc_dictionary_set_int64(r, "FILEOP_REPLY_OSSTATUS", 22);
+	xpc_connection_get_audit_token(peer, &tok);
+	if (type == 3) {
+		xpc_object_t a;
+		const char *k;
+
+		if (!fileop_authorize(m, "com.apple.app-sandbox.set-attributes", r)) return;
+		if (!fileop_path_ok(tgt)) { fileop_fail(r, 22, 3, "Invalid target"); return; }
+		if (lstat(tgt, st) != 0 || (st_mode_of(st) & S_IFMT_) != S_IFREG_) { fileop_fail(r, 22, 2, "The target does not exist"); return; }
+		if (sandbox_check_by_audit_token(tok, "file-write-data", (int)nr, tgt) != 0) { fileop_fail(r, 0, 3, "Sandbox: caller cannot write target"); return; }
+		if ((a = xpc_dictionary_get_dictionary(m, "FILEOP_REQUEST_ATTRIBUTES")) == 0) { fileop_fail(r, 22, 4, "Missing attributes"); return; }
+		xpc_dictionary_set_int64(r, "FILEOP_REPLY_OSSTATUS", 0);
+		{
+			xpc_object_t v;
+			unsigned int uid = st_uid_of(st), gid = st_gid_of(st);
+			int chown_it = 0;
+
+			if ((v = xpc_dictionary_get_value(a, "NSFilePosixPermissions")) != 0) chmod(tgt, (unsigned short)xpc_dictionary_get_uint64(a, "NSFilePosixPermissions"));
+			if (xpc_dictionary_get_value(a, "NSFileOwnerAccountID") != 0) { uid = (unsigned int)xpc_dictionary_get_uint64(a, "NSFileOwnerAccountID"); chown_it = 1; }
+			if (xpc_dictionary_get_value(a, "NSFileGroupOwnerAccountID") != 0) { gid = (unsigned int)xpc_dictionary_get_uint64(a, "NSFileGroupOwnerAccountID"); chown_it = 1; }
+			if (chown_it) chown(tgt, uid, gid);
+			(void)k;
+		}
+		xpc_dictionary_set_uint64(r, "SECINITD_MESSAGE_TYPE_KEY", 0);
+		xpc_dictionary_set_uint64(r, "SECINITD_REPLY_FAILURE_CODE", 0);
+	} else if (type == 2) {
+		unsigned char tst[144];
+		int have;
+
+		if (!fileop_authorize(m, "com.apple.app-sandbox.replace-file", r)) return;
+		if (!fileop_path_ok(src) || lstat(src, st) != 0 || (st_mode_of(st) & S_IFMT_) != S_IFREG_) { fileop_fail(r, 22, 2, "Invalid source"); return; }
+		if (!fileop_path_ok(tgt)) { fileop_fail(r, 22, 3, "Invalid target"); return; }
+		if (sandbox_check_by_audit_token(tok, "file-read-data", (int)nr, src) != 0) { fileop_fail(r, 0, 2, "Sandbox: caller cannot read source"); return; }
+		have = lstat(tgt, tst) == 0;
+		if (have && (st_mode_of(tst) & S_IFMT_) != S_IFREG_) { fileop_fail(r, 22, 2, "Invalid target"); return; }
+		if (have) { if (sandbox_check_by_audit_token(tok, "file-write-data", (int)nr, tgt) != 0) { fileop_fail(r, 0, 3, "Sandbox: caller cannot write target"); return; } }
+		else {
+			int fd = open(tgt, 0x0A01, 0600);		/* O_WRONLY|O_CREAT|O_EXCL: the target is made to see that it can be */
+
+			if (fd < 0) { fileop_fail(r, 22, 3, "Failed to create target"); return; }
+			close(fd);
+			if (sandbox_check_by_audit_token(tok, "file-write-create", (int)nr, tgt) != 0) { unlink(tgt); fileop_fail(r, 0, 3, "Sandbox: caller cannot create target"); return; }
+		}
+		xpc_dictionary_set_int64(r, "FILEOP_REPLY_OSSTATUS", 0);
+		if (rename(src, tgt) != 0) { fileop_fail(r, *__error(), 3, "Could not replace the target"); return; }
+		if (have) { chown(tgt, st_uid_of(tst), st_gid_of(tst)); chmod(tgt, (unsigned short)(st_mode_of(tst) & 07777)); }
+		xpc_dictionary_set_uint64(r, "SECINITD_MESSAGE_TYPE_KEY", 0);
+		xpc_dictionary_set_uint64(r, "SECINITD_REPLY_FAILURE_CODE", 0);
+	} else if (type == 1) {
+		char path[1024], *app;
+		int pid = xpc_connection_get_pid(peer);
+
+		if (!fileop_authorize(m, "com.apple.app-sandbox.create-symlink", r)) return;
+		if (proc_pidpath(pid, path, sizeof(path)) <= 0) { fileop_fail(r, 22, 1, "Could not determine caller bundle."); return; }
+		if ((app = (char *)find(path, ".app/")) != 0) app[4] = 0;		/* the bundle of the caller: up to ".app" */
+		if (!fileop_path_ok(src) || (!has_prefix(src, "/usr/local/bin") && !has_prefix(src, "/usr/local/share/man"))) { fileop_fail(r, 22, 2, "Invalid symlink source"); return; }
+		if (!fileop_path_ok(tgt) || lstat(tgt, st) != 0 || (st_mode_of(st) & S_IFMT_) != S_IFREG_ || !has_prefix(tgt, path)) { fileop_fail(r, 22, 3, "Invalid symlink target"); return; }
+		xpc_dictionary_set_int64(r, "FILEOP_REPLY_OSSTATUS", 0);
+		if (symlink(tgt, src) != 0) { fileop_fail(r, *__error(), 3, "Could not create the symbolic link"); return; }
+		xpc_dictionary_set_uint64(r, "SECINITD_MESSAGE_TYPE_KEY", 0);
+		xpc_dictionary_set_uint64(r, "SECINITD_REPLY_FAILURE_CODE", 0);
+	} else {
+		out("secinitd: fileoperations: unhandled message type\n");
+	}
+}
+
+static void
+fileop_handle(xpc_object_t peer, xpc_object_t m)
+{
+	xpc_object_t r;
+
+	if (xpc_get_type(m) != (void *)&_xpc_type_dictionary) return;
+	if ((r = xpc_dictionary_create_reply(m)) == 0) return;
+	fileop_request(peer, m, r);
+	xpc_connection_send_message(peer, r);
+	xpc_release(r);
+}
+
 static void
 handle(xpc_object_t peer, xpc_object_t m, unsigned int myuid)
 {
@@ -430,12 +599,27 @@ main(int argc, char **argv)
 		prog_free(&p);
 		return (0);
 	}
+	int fileops = 0;
+
+	if (argc >= 2 && streq(argv[1], "fileoperations")) { fileops = 1; name = "com.apple.secinitd.fileoperations"; }	/* the system instance (root) */
 	if (argc >= 2 && find(argv[1], "name=") == argv[1]) name = argv[1] + 5;
+	if (argc >= 3 && find(argv[2], "name=") == argv[2]) name = argv[2] + 5;
 	q = dispatch_queue_create("com.apple.secinitd", 0);
 	svc = xpc_connection_create_mach_service(name, q, 1 /* XPC_CONNECTION_MACH_SERVICE_LISTENER */);
 	xpc_connection_set_event_handler(svc, ^(xpc_object_t peer) {
 		if (xpc_get_type(peer) != (void *)&_xpc_type_connection) return;	/* an error of the listener: only connections are taken */
-		xpc_connection_set_event_handler(peer, ^(xpc_object_t m) { handle(peer, m, myuid); });
+		if (fileops) {
+			struct prog pr;
+			int ok;
+
+			prog_get(&pr, xpc_connection_get_pid(peer), 0);
+			ok = ent_true(&pr, "com.apple.developer.security.privileged-file-operations");
+			prog_free(&pr);
+			if (!ok) { out("secinitd: fileoperations: caller without com.apple.developer.security.privileged-file-operations\n"); xpc_connection_cancel(peer); return; }
+			xpc_connection_set_event_handler(peer, ^(xpc_object_t m) { fileop_handle(peer, m); });
+		} else {
+			xpc_connection_set_event_handler(peer, ^(xpc_object_t m) { handle(peer, m, myuid); });
+		}
 		xpc_connection_resume(peer);
 	});
 	xpc_connection_resume(svc);
