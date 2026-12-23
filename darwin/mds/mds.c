@@ -29,7 +29,9 @@ typedef void *xpc_object_t; typedef void (^xpc_handler_t)(xpc_object_t);
 extern xpc_object_t xpc_connection_create_mach_service(const char *, void *, u64); extern void xpc_connection_set_event_handler(xpc_object_t, xpc_handler_t); extern void xpc_connection_resume(xpc_object_t);
 extern void *xpc_get_type(xpc_object_t); extern const char *xpc_dictionary_get_string(xpc_object_t, const char *); extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, u32); extern void xpc_connection_send_message(xpc_object_t, xpc_object_t); extern void xpc_release(xpc_object_t);
-extern char _xpc_type_connection, _xpc_type_dictionary;
+extern xpc_object_t xpc_connection_create_from_endpoint(xpc_object_t); extern xpc_object_t xpc_dictionary_get_value(xpc_object_t, const char *); extern xpc_object_t xpc_dictionary_create(const char *const *, const xpc_object_t *, unsigned long);
+extern void xpc_dictionary_set_string(xpc_object_t, const char *, const char *); extern void xpc_dictionary_set_int64(xpc_object_t, const char *, i64); extern void xpc_dictionary_set_data(xpc_object_t, const char *, const void *, unsigned long);
+extern char *xpc_copy_description(xpc_object_t); extern const void *xpc_dictionary_get_data(xpc_object_t, const char *, unsigned long *); extern char _xpc_type_connection, _xpc_type_dictionary;
 extern int mach_port_insert_right(u32, u32, u32, u32);
 static int logon;
 static void out(const char *s) { write(2, s, strlen(s)); }
@@ -133,10 +135,23 @@ static void serve(void) {
 		{ int kr = mach_msg(rep, 1, rep[1], 0, 0, 0, 0); if (kr) { lg("reply failed 0x%lx", (u64)kr, 0); mach_msg_destroy(rep); } }
 	}
 }
+/* openQuery: the client sent {message, streamConnection (an endpoint), params (md03 plist: kMDQueryString, kMDScopeArray, kMDAttributeArray, ...)}; the server connects to the endpoint and sends
+ * {message = "queryResults", status, oidVector (xpc data: u64 oids), valueArray (md03 array: one array of attribute values per oid)} (Metadata.framework _MDQueryHandleConnection). */
+static void open_query(xpc_object_t m) {
+	xpc_object_t ep = xpc_dictionary_get_value(m, "streamConnection"); if (!ep) return;
+	xpc_object_t c = xpc_connection_create_from_endpoint(ep); if (!c) return;
+	xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void)e; }); xpc_connection_resume(c);
+	xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0); node *vals = n_arr(), *row = n_arr(); u64 oid = 1; u32 bl;
+	add(row, n_str(getenv("MDS_TESTPATH") ? getenv("MDS_TESTPATH") : "/nonexistent")); add(vals, row); u8 *b = plist_bytes(vals, &bl);
+	xpc_dictionary_set_string(d, "message", "queryResults"); xpc_dictionary_set_int64(d, "status", 0); xpc_dictionary_set_data(d, "oidVector", &oid, 8); xpc_dictionary_set_data(d, "valueArray", b, bl);
+	xpc_connection_send_message(c, d); lg("queryResults sent (%ld bytes of values)", bl, 0);
+}
 static void xpc_peer(xpc_object_t peer) {
 	xpc_connection_set_event_handler(peer, ^(xpc_object_t m) {
 		if (xpc_get_type(m) != &_xpc_type_dictionary) return;
-		const char *what = xpc_dictionary_get_string(m, "message"); lg("xpc message %ld", (u64)(what ? 1 : 0), 0);
+		const char *what = xpc_dictionary_get_string(m, "message"); if (logon) { char *dsc = xpc_copy_description(m); out("mds: xpc message \""); out(what ? what : "(none)"); out("\"\n"); if (dsc) { out(dsc); out("\n"); free(dsc); } }
+		if (what && !strcmp(what, "openQuery") && getenv("MDS_DUMP")) { unsigned long dl = 0; const void *dp = xpc_dictionary_get_data(m, "params", &dl); int fd = open(getenv("MDS_DUMP"), 0x601, 0600); if (fd >= 0 && dp) { write(fd, dp, dl); close(fd); } }	/* research aid: the query parameters as the client sent them */
+		if (what && !strcmp(what, "openQuery")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { xpc_connection_send_message(peer, r); xpc_release(r); } open_query(m); return; }
 		if (what && !strcmp(what, "GetClientPort")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (!r) return; xpc_dictionary_set_mach_send(r, "clientPort", svc); xpc_connection_send_message(peer, r); xpc_release(r); }
 	});
 	xpc_connection_resume(peer);
