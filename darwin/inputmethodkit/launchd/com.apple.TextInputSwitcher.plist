@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- com.apple.TextInputSwitcher (github.com/pearOS-bsd/d, darwin/inputmethodkit): the Mac's job (/System/Library/LaunchAgents/com.apple.TextInputSwitcher.plist: same label, Mach services
+     com.apple.inputswitcher.startup / .running / .stop, program) as a job of the stack's launchd.  The Mac starts it when the first text input source other than the plain keyboard is used
+     (measured on macOS 26.7.2: it starts in the same second as imklaunchagent and the Character Palette when Edit > Emoji & Symbols is chosen).  The program is Apple's, from the Mac's files (macdeps).
+     @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.TextInputSwitcher</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.inputswitcher.startup</key>
+		<true/>
+		<key>com.apple.inputswitcher.running</key>
+		<dict>
+			<key>ResetAtClose</key>
+			<true/>
+			<key>HideUntilCheckIn</key>
+			<true/>
+		</dict>
+		<key>com.apple.inputswitcher.stop</key>
+		<true/>
+	</dict>
+	<key>EnablePressuredExit</key>
+	<true/>
+	<key>Program</key>
+	<string>/System/Library/CoreServices/TextInputSwitcher.app/Contents/MacOS/TextInputSwitcher</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key><string>/Users/@USER@</string>
+		<key>USER</key><string>@USER@</string>
+		<key>LOGNAME</key><string>@USER@</string>
+		<key>WS_SOCKET</key><string>/var/run/WindowServer.sock</string>
+	</dict>
+</dict>
+</plist>
