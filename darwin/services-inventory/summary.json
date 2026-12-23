@@ -1,0 +1,72 @@
+{
+ "by_class": {
+  "cloud": 333,
+  "common": 282,
+  "core": 139,
+  "feature": 424,
+  "hardware": 140
+ },
+ "by_kind": {
+  "agent": 464,
+  "daemon": 420,
+  "xpc": 434
+ },
+ "by_state": {
+  "absent": 1194,
+  "apple-cache-disk": 14,
+  "apple-oss-built": 1,
+  "freebsd-native": 26,
+  "ours-app": 18,
+  "ours-branch": 6,
+  "ours-real": 50,
+  "stand-in": 9
+ },
+ "by_tier": {
+  "0": 95,
+  "1": 113,
+  "2": 63,
+  "3": 219,
+  "4": 377,
+  "5": 299,
+  "6": 138,
+  "7": 14
+ },
+ "class_by_state": {
+  "cloud": {
+   "absent": 331,
+   "stand-in": 2
+  },
+  "common": {
+   "absent": 241,
+   "apple-cache-disk": 14,
+   "freebsd-native": 7,
+   "ours-app": 12,
+   "ours-branch": 2,
+   "ours-real": 6
+  },
+  "core": {
+   "absent": 78,
+   "apple-oss-built": 1,
+   "freebsd-native": 6,
+   "ours-app": 3,
+   "ours-branch": 2,
+   "ours-real": 44,
+   "stand-in": 5
+  },
+  "feature": {
+   "absent": 407,
+   "freebsd-native": 13,
+   "ours-app": 1,
+   "ours-branch": 2,
+   "stand-in": 1
+  },
+  "hardware": {
+   "absent": 137,
+   "ours-app": 2,
+   "stand-in": 1
+  }
+ },
+ "distinct_labels": 1299,
+ "distinct_mach_names": 2451,
+ "total": 1318
+}
