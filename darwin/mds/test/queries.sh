@@ -3,7 +3,8 @@
 R="$1"; F="${2:-mdfind}"
 # QRETRY=n repeats a run that answers nothing (default 0).  The lab's darwinator loses about 1 client connection in 20 whatever the server is (docs/development/MDS.md, "the flake"): a test run
 # on the lab needs QRETRY=3 until the workqueue emulation of darwinator is fixed; the Mac needs none.
-run() { n=0; while :; do if o=$(timeout ${QTIMEOUT:-15} "$F" "$@" 2>&1) && [ -n "$o" ]; then printf '%s\n' "$o"; return; fi; n=$((n+1)); [ $n -gt ${QRETRY:-0} ] && break; done; printf '%s\n' "$o"; }
+TO=; command -v timeout >/dev/null && TO="timeout ${QTIMEOUT:-15}"
+run() { n=0; while :; do if o=$($TO "$F" "$@" 2>&1) && [ -n "$o" ]; then printf '%s\n' "$o"; return; fi; n=$((n+1)); [ $n -gt ${QRETRY:-0} ] && break; done; printf '%s\n' "$o"; }
 q() { printf '== %s\n' "$1"; shift; run "$@" | sed "s|^$R||; s|^/System/Volumes/Data$R||" | sort; }
 q 'name == hello' -onlyin "$R" 'kMDItemFSName == "hello"'
 q 'name == *.txt' -onlyin "$R" 'kMDItemFSName == "*.txt"'

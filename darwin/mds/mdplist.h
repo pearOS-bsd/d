@@ -7,14 +7,16 @@
  * a string is then a record type 7 (value = bytes used in its last slot, 1..8, 0 when empty; bytes padded to a slot); scalars are inline records: bool (type 1, value 0/1), null (type 0, value 1),
  * and a run of equal numbers is ONE record (int64 type 0x84, double 0x85, date 0x86, uuid 0x0e; value = count).  After the body a table (type 0x88, value 0) of one
  * entry per marker: tag = kind << 24 | slot index of its marker, value = element count (array 0x0a, dict 0x0d: keys and values) or the same last-slot byte count (ascii string 0x0c, UTF-16 0x1c, data 0x0b). */
-enum { N_STR = 1, N_INT, N_BOOL, N_UUID, N_ARR, N_DICT, N_NULL, N_DATA };
-typedef struct node { int type; i64 num; const char *s; u32 dlen; u8 uuid[16]; struct node **kid; int nkid, ckid; } node;
+enum { N_STR = 1, N_INT, N_BOOL, N_UUID, N_ARR, N_DICT, N_NULL, N_DATA, N_DATE, N_DBL };
+typedef struct node { int type; double dbl; i64 num; const char *s; u32 dlen; u8 uuid[16]; struct node **kid; int nkid, ckid; } node;
 static node *nn(int type) { node *n = calloc(1, sizeof *n); n->type = type; return n; }
 static node *n_str(const char *s) { node *n = nn(N_STR); n->s = s; return n; }
 static node *n_int(i64 v) { node *n = nn(N_INT); n->num = v; return n; }
 static node *n_bool(int v) { node *n = nn(N_BOOL); n->num = v; return n; }
 static node *n_uuid(const u8 *u) { node *n = nn(N_UUID); memcpy(n->uuid, u, 16); return n; }
 static node *n_data(const void *p, u32 len) { node *n = nn(N_DATA); n->s = p; n->dlen = len; return n; }
+static node *n_date(double cf) { node *n = nn(N_DATE); n->dbl = cf; return n; }
+static node *n_dbl(double v) { node *n = nn(N_DBL); n->dbl = v; return n; }
 static node *n_null(void) { return nn(N_NULL); }
 static node *n_arr(void) { return nn(N_ARR); }
 static node *n_dict(void) { return nn(N_DICT); }
@@ -27,7 +29,7 @@ static u32 mark(enc_t *e, u32 kind, u32 val) { u32 sl = e->len / 8; u32 *m = slo
 static int has_nonascii(const char *s) { for (; *s; s++) if ((u8)*s >= 0x80) return 1; return 0; }
 static void enc_node(enc_t *e, node *n) {
 	u32 i, *r;
-	if (n->type != N_INT && n->type != N_UUID && n->type != N_NULL) e->lastrun = 0;
+	if (n->type != N_INT && n->type != N_UUID && n->type != N_NULL && n->type != N_DATE && n->type != N_DBL) e->lastrun = 0;
 	switch (n->type) {
 	case N_ARR: case N_DICT: mark(e, n->type == N_ARR ? 0x0a : 0x0d, n->nkid); for (i = 0; i < (u32)n->nkid; i++) enc_node(e, n->kid[i]); break;
 	case N_STR: {
@@ -41,12 +43,12 @@ static void enc_node(enc_t *e, node *n) {
 	case N_DATA: { u32 len = n->dlen, ns = (len + 7) / 8, lastb = len ? ((len - 1) & 7) + 1 : 0; mark(e, 0x0b, lastb); r = slot(e, 1 + ns); r[0] = 0x07000000 | (1 + ns); r[1] = lastb; memcpy(r + 2, n->s, len); break; }
 	case N_NULL: if (e->lastrun == 0x100) { ((u32 *)(e->b + e->runoff))[1]++; break; } e->runoff = e->len; r = slot(e, 1); r[0] = 0x00000001; r[1] = 1; e->lastrun = 0x100; break;	/* adjacent nulls are one record: value = count */
 	case N_BOOL: r = slot(e, 1); r[0] = 0x01000001; r[1] = n->num ? 1 : 0; break;
-	case N_INT: case N_UUID: {
-		u32 type = n->type == N_INT ? 0x84 : 0x0e, per = n->type == N_INT ? 1 : 2; u32 *hd;
+	case N_INT: case N_UUID: case N_DATE: case N_DBL: {
+		u32 type = n->type == N_INT ? 0x84 : n->type == N_DATE ? 0x86 : n->type == N_DBL ? 0x85 : 0x0e, per = n->type == N_UUID ? 2 : 1; u32 *hd;
 		if (e->lastrun == (int)type) { hd = (u32 *)(e->b + e->runoff); hd[1]++; hd[0] = type << 24 | (1 + hd[1] * per); r = slot(e, per); }
 		else { e->runoff = e->len; hd = slot(e, 1 + per); hd[0] = type << 24 | (1 + per); hd[1] = 1; r = hd + 2; e->lastrun = type; }
 		/* slot() may have moved the buffer: recompute is not needed, r points into the new block of the same call */
-		if (n->type == N_INT) memcpy(r, &n->num, 8); else memcpy(r, n->uuid, 16); break; }
+		if (n->type == N_INT) memcpy(r, &n->num, 8); else if (n->type == N_DATE || n->type == N_DBL) memcpy(r, &n->dbl, 8); else memcpy(r, n->uuid, 16); break; }
 	}
 }
 /* encode one plist: returns a malloc'd md03 blob */
@@ -85,6 +87,7 @@ static node *plist_decode(const u8 *in, u32 len, u32 *used) {
 		if (type == 1) dec_emit(&d, n_bool(val), 0);
 		else if (type == 0) for (k = 0; k < val; k++) dec_emit(&d, n_null(), 0);
 		else if (type == 0x84) for (k = 0; k < val; k++) { i64 x; memcpy(&x, &w[(pos + 1 + k) * 2], 8); dec_emit(&d, n_int(x), 0); }
+		else if (type == 0x85 || type == 0x86) for (k = 0; k < val; k++) { double x; memcpy(&x, &w[(pos + 1 + k) * 2], 8); dec_emit(&d, type == 0x86 ? n_date(x) : n_dbl(x), 0); }
 		else if (type == 0x0e) for (k = 0; k < val; k++) dec_emit(&d, n_uuid((const u8 *)&w[(pos + 1 + k * 2) * 2]), 0);
 		pos += ns;
 	}

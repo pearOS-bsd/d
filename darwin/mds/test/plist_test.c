@@ -39,6 +39,7 @@ int main(void) {
 	{ const char *L[] = { "aaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }; node *a = n_arr(); add(a, n_str(L[0])); add(a, n_str(L[1])); add(a, n_str(L[2])); add(a, n_str(L[3])); cmp("array[strings of 15 16 17 41 bytes]", cfa(4, cfs(L[0]), cfs(L[1]), cfs(L[2]), cfs(L[3])), a); }
 	{ u8 by[20] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 }; node *a = n_arr(); add(a, n_data(by, 3)); add(a, n_data(by, 8)); add(a, n_data(by, 20)); cmp("array[data 3, 8, 20 bytes]", cfa(3, CFDataCreate(0, by, 3), CFDataCreate(0, by, 8), CFDataCreate(0, by, 20)), a); }
 	{ node *a = n_arr(), *b = n_arr(); add(a, n_null()); add(b, n_str("v")); add(b, n_int(7)); add(a, b); cmp("[null,[v,7]] (a row)", cfa(2, kCFNull, cfa(2, cfs("v"), cfi(7))), a); }
+	{ node *a = n_arr(); add(a, n_date(1000.5)); add(a, n_date(7.25)); add(a, n_dbl(1.5)); cmp("[date,date,double]", cfa(3, CFDateCreate(0, 1000.5), CFDateCreate(0, 7.25), ({ double dv = 1.5; CFNumberCreate(0, kCFNumberDoubleType, &dv); })), a); }
 	{ node *a = n_arr(); add(a, n_null()); add(a, n_null()); cmp("[null,null]", cfa(2, kCFNull, kCFNull), a); }
 	{ node *a = n_arr(); add(a, n_str("")); cmp("array[empty string]", cfa(1, cfs("")), a); }
 	{ node *a = n_arr(); add(a, n_str("\xc3\xa9")); cmp("array[e acute]", cfa(1, cfs("\xc3\xa9")), a); }
