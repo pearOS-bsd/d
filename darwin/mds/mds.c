@@ -280,12 +280,21 @@ static int dyn_name(const ent_t *e, char *out, unsigned long cap) {
 	memcpy(out, "dyn.", 4); for (i = 0; i < nb / 5; i++) { int v = 0; for (k = 0; k < 5; k++) v = v * 2 + (bits[i * 5 + k] == '1'); out[4 + i] = sym[v]; } out[4 + nb / 5] = 0; return 1;
 }
 static node *extra_value(const ent_t *e, const char *a); static node *fs_value(const ent_t *e, const char *a);
+/* the Mac reports file names decomposed (NFD: "u" + U+0308) in kMDItemFSName / DisplayName, whatever the file system returns (measured: a file created as NFC "ue.nnn" is NFD in mdls) */
+extern void *CFStringCreateMutableCopy(void *, long, const void *); extern void CFStringNormalize(void *, long); extern unsigned char CFStringGetCString(const void *, char *, long, u32); extern void CFRelease(const void *);
+static int name_ascii(const char *s) { for (; *s; s++) if ((unsigned char)*s >= 0x80) return 0; return 1; }
+static const char *nfd_name(const char *s) {
+	void *c, *m; char buf[2200]; if (name_ascii(s)) return s;
+	c = CFStringCreateWithCString(NULL, s, 0x08000100); if (!c) return s; m = CFStringCreateMutableCopy(NULL, 0, c); CFRelease(c); if (!m) return s;
+	CFStringNormalize(m, 0); if (!CFStringGetCString(m, buf, sizeof buf, 0x08000100)) { CFRelease(m); return s; } CFRelease(m); return strdup_(buf);
+}
 static node *attr_value(const ent_t *e, const char *attr) {	/* NULL = no such attribute for the item (stored as a null) */
 	static char db[1100]; int ki, u = uti_index(e, &ki), isdir = ent_isdir(e); const char *a = attr;
 	if (!strcmp(a, "kMDItemPath")) return n_str(e->path);
-	if (!strcmp(a, "kMDItemFSName")) return n_str(e->name);
-	if (!strcmp(a, "kMDItemDisplayName")) return n_str(strdup_(display_name(e, db, sizeof db)));
-	if (!strcmp(a, "_kMDItemDisplayNameWithExtensions")) return n_str(e->name);
+	if (!strcmp(a, "kMDItemFSName")) return n_str(nfd_name(e->name));
+	if (!strcmp(a, "kMDItemDisplayName")) return n_str(nfd_name(strdup_(display_name(e, db, sizeof db))));
+	if (!strcmp(a, "_kMDItemDisplayNameWithExtensions")) return n_str(nfd_name(e->name));
+	if (!strcmp(a, "kMDItemAlternateNames")) { node *r; if (name_ascii(e->name) && !(isdir && ext_hidden(e))) return NULL; r = n_arr(); add(r, n_str(nfd_name(e->name))); return r; }
 	if (!strcmp(a, "kMDItemFSSize") || !strcmp(a, "kMDItemLogicalSize") || !strcmp(a, "kMDItemPhysicalSize")) {	/* folders have none (the Mac does not match them: test/expected-queries-apple.txt); a package has the sum of its contents */
 		i64 lo = e->size, ph = e->blocks * 512; if (isdir && !pkg_dir(e->path)) return NULL; if (isdir) { lo = ph = 0; tree_size(e->path, &lo, &ph, 0); }
 		return n_int(!strcmp(a, "kMDItemPhysicalSize") ? ph : lo); }

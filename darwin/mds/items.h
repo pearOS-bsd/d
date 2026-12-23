@@ -118,13 +118,12 @@ static node *app_value(const ent_t *e, const char *a) {
 	else if (!strcmp(a, "kMDItemCopyright")) r = n_str(plist_str(pl, "NSHumanReadableCopyright", v, sizeof v) ? strdup_(v) : "");
 	else if (!strcmp(a, "kMDItemDescription")) r = n_str(plist_str(pl, "CFBundleGetInfoString", v, sizeof v) ? strdup_(v) : "");
 	else if (!strcmp(a, "kMDItemKeywords")) r = n_str("");
-	else if (!strcmp(a, "kMDItemAlternateNames")) { r = n_arr(); add(r, n_str(e->name)); }
-	else if (!strcmp(a, "kMDItemExecutableArchitectures")) {
+		else if (!strcmp(a, "kMDItemExecutableArchitectures")) {
 		char x[300], f[2400]; static u8 h[512]; long n; u32 cnt, i, ncpu = 0; u32 cpu[8]; if (!plist_str(pl, "CFBundleExecutable", x, sizeof x)) goto done;
 		snprintf(f, sizeof f, "%s/Contents/MacOS/%s", e->path, x); n = head_of(f, h, sizeof h); if (n < 32) goto done;
 		if (be32(h) == 0xcafebabe) { cnt = be32(h + 4); for (i = 0; i < cnt && i < 8 && 8 + i * 20 + 8 <= (u32)n; i++) cpu[ncpu++] = be32(h + 8 + i * 20); }
 		else if (le32(h) == 0xfeedfacf || le32(h) == 0xfeedface) cpu[ncpu++] = le32(h + 4);
-		if (ncpu) { r = n_arr(); for (i = 0; i < ncpu; i++) add(r, n_str(cpu[i] == 0x01000007 ? "x86_64" : cpu[i] == 0x0100000c ? "arm64" : cpu[i] == 7 ? "i386" : cpu[i] == 12 ? "arm" : "unknown")); }
+		if (ncpu) { r = n_arr(); for (i = 0; i < ncpu; i++) if (cpu[i] == 0x0100000c) add(r, n_str("arm64")); for (i = 0; i < ncpu; i++) if (cpu[i] != 0x0100000c) add(r, n_str(cpu[i] == 0x01000007 ? "x86_64" : cpu[i] == 0x0100000c ? "arm64" : cpu[i] == 7 ? "i386" : cpu[i] == 12 ? "arm" : "unknown")); }
 	}
 done:	CFRelease(pl); return r;
 }
@@ -163,7 +162,8 @@ static const char *kind_class(const ent_t *e) { if (ent_isdir(e)) return ext_hid
 static node *names_for(const ent_t *e, int fsonly) {
 	node *r = n_arr(); const char *const *t = NULL; int i;
 	if (!fsonly) { const char *c = kind_class(e); t = !strcmp(c, "dir") ? NM_DIR : !strcmp(c, "image") ? NM_IMAGE : !strcmp(c, "audio") ? NM_AUDIO : !strcmp(c, "pdf") ? NM_PDF : !strcmp(c, "app") ? NM_APP : NM_FILE;
-		for (i = 0; t[i]; i++) { node *v = attr_value(e, t[i]); if (v) add(r, n_str(t[i])); } }
+		for (i = 0; t[i]; i++) { node *v = attr_value(e, t[i]); if (v) add(r, n_str(t[i])); }
+		{ int has = 0; for (i = 0; t[i]; i++) if (!strcmp(t[i], "kMDItemAlternateNames")) has = 1; if (!has && attr_value(e, "kMDItemAlternateNames")) add(r, n_str("kMDItemAlternateNames")); } }
 	for (i = 0; i < 15; i++) add(r, n_str(NM_FS[i])); return r;
 }
 /* {message: FetchItems, fetchParams (md03 [path]), timeout}: reply {status, oids}; one sequence per path: store << 32 | 0xadd << 16 | 1, then the file id (the inode) */
