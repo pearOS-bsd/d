@@ -1,0 +1,18 @@
+Warning: Permanently added '[localhost]:2222' (ED25519) to the list of known hosts.
+== fresh.txt
+== fresh.txt
+/root/mds/vol/a/fresh.txt
+== moved.txt
+== fresh.txt
+== moved.txt
+/root/mds/vol/b/moved.txt
+== inner.txt
+/root/mds/vol/a/newdir/inner.txt
+== moved.txt
+== count of folder newdir
+1
+Warning: Permanently added '[localhost]:2222' (ED25519) to the list of known hosts.
+mds: fsevents: 1 events, index now 16 entries
+mds: fsevents: 2 events, index now 16 entries
+mds: fsevents: 2 events, index now 18 entries
+mds: fsevents: 1 events, index now 17 entries

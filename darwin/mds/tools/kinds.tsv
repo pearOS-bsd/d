@@ -1,0 +1,667 @@
+3fr	Hasselblad 3FR raw image
+3g2	3GPP2 movie
+3gp	3GPP movie
+3gp2	3GPP2 movie
+3gpp	3GPP movie
+7z	7-Zip Archive
+aa	Audible Format 4
+aac	AAC audio
+aae	Apple Adjustments and Edits Sidecar
+aaf	Advanced Authoring Format
+aar	Apple Archive
+aax	Audible Enhanced
+abc	Alembic 3D Scene
+abcdg	Contacts Group Data
+abcdp	Contacts Card Data
+ac3	AC-3 audio
+accessoryinfo	Document
+action	Action
+ada	Plain Text Document
+adb	Plain Text Document
+adminhelper	Document
+ads	Plain Text Document
+adts	AAC audio
+aea	Apple Encrypted Archive
+afploc	AFP internet location
+ahap	Plain Text Document
+ai	Adobe Illustrator document
+aif	AIFF audio
+aifc	AIFF-C audio
+aiff	AIFF audio
+amr	Adaptive Multi-rate audio
+anydesk	Document
+anydeskid	Document
+aplibrary	Aperture Library
+app	Application
+appdownload	App Store Download
+appex	Application and System Extension
+appledocumentscanarchive	file archive
+applescript	Text
+arobject	AR Reference Object
+arw	Sony ARW raw image
+as	AppleSingle archive
+asf	Microsoft Advanced Systems Format
+asif	Sparse Disk Image
+astc	ASTC textures
+asx	Plain Text Document
+atrc	Apple Trace file
+atx	Document
+au	AU audio
+aupreset	Plain Text Document
+avchd	AVCHD Collection
+avci	HEIF Image
+avcs	HEIF Image Sequence
+avi	AVI movie
+avif	AV1 Image File Format
+axr	Sony AXR raw image
+backupbundle	Sparse Disk Image Bundle
+band	GarageBand Project
+bash	Plain Text Document
+bdm	AVCHD Content
+bdmv	AVCHD Content
+bin	MacBinary archive
+blank	Blank
+blueprint	Document
+bmp	Windows BMP image
+board	data
+book	com.apple.ibooksauthor.pkgbook
+bundle	bundle
+bwf	Waveform audio
+bz	bzip2 compressed archive
+bz2	bzip2 compressed archive
+c	Plain Text Document
+c++	Plain Text Document
+cab	Microsoft Cabinet archive
+caction	Conversion Action
+caf	CAF Audio file
+cannedsearch	Predefined Search
+car	Document
+cc	Plain Text Document
+ccl	Color File
+cdda	CDDA audio
+cdr	DVD/CD-R Master Image
+cel	FLC animation
+cer	certificate
+chrono-timeline	Timeline Document
+class	Java class file
+clr	Color File
+command	Terminal shell script
+configprofile	Configuration Profile
+cp	Plain Text Document
+cpgz	CPGZ archive
+cpio	CPIO/PAX archive
+cpp	Plain Text Document
+cr2	Canon CR2 raw image
+cr3	Canon CR3 raw image
+crash	Crash Report
+crt	certificate
+crw	Canon CRW raw image
+crwebloc	Document
+crx	Document
+csh	Plain Text Document
+css	CSS style sheet
+csstore	data
+csv	CSV Document
+cxx	Plain Text Document
+dae	Plain Text Document
+daisydisk	Document
+dcm	DICOM
+dcr	Kodak raw image
+dds	DDS textures
+definition	Data Type Definition
+defs	Plain Text Document
+der	certificate
+dext	Driver Extension
+dfont	Datafork TrueType® font
+dib	Windows BMP image
+dicom	DICOM
+dif	DV movie
+diff	Plain Text Document
+dist	Installer distribution
+distz	Installer distribution
+dll	Microsoft dynamic link library
+dls	downloadable sound
+dlyan	Plain Text Document
+dmg	Disk Image
+dmgpart	Disk Image Segment
+dng	Adobe raw image
+doc	Microsoft Word Document
+docm	Microsoft Word Document
+docx	Microsoft Word Document
+dot	Microsoft Word Document
+dotm	Microsoft Word Document
+dotx	Microsoft Word Document
+drawing	Apple Drawing Format
+dsym	Package
+dv	DV movie
+dvdr	DVD/CD-R Master Image
+dxo	DxO raw image
+dylib	Unix Executable File
+eac3	Enhanced AC-3 audio
+ec3	Enhanced AC-3 audio
+edn	Adobe DRM Activation Key (EDN)
+efx	eFax fax
+eml	Email Message
+emlx	Mail Message
+emlxpart	Mail Message Part
+enex	Evernote Archive
+eps	Encapsulated PostScript®
+epub	Electronic Publication (EPUB)
+erf	Epson raw image
+etd	Adobe Digital Editions (ETD)
+ewsmbox	Folder
+exe	Microsoft Windows application
+exp	Plain Text Document
+exr	OpenEXR image
+f	Plain Text Document
+f4a	Flash video
+f4b	Flash video
+f4p	Flash video
+f4v	Flash video
+f77	Plain Text Document
+f90	Plain Text Document
+f95	Plain Text Document
+fbx	FBX File
+fcpproj	Final Cut Pro for iPad Project
+fdf	Adobe Acrobat Forms Document (FDF)
+fff	Hasselblad FFF raw image
+fileloc	file internet location
+flac	FLAC audio
+flc	FLC animation
+fli	FLC animation
+flv	Flash video
+folder	data
+for	Plain Text Document
+fpbf	Folder
+fpx	FlashPix image
+framework	Folder
+fs	File System Plug-in
+ftploc	FTP internet location
+game	Chess Game
+gamesavebundle	GameSave Bundle
+gbproj	GarageBand Project
+geojson	Plain Text Document
+gif	GIF image
+glb	GL Transmission Format - Binary
+gltf	GL Transmission Format - JSON
+gmk	Plain Text Document
+gpurestart	GPU Restart
+groupactivity	Group Activity
+gtar	tar archive
+gz	gzip compressed archive
+gzip	gzip compressed archive
+h	Plain Text Document
+h++	Plain Text Document
+hang	Hang Report
+hdr	Radiance
+heic	HEIF Image
+heics	HEIF Image Sequence
+heif	HEIF Image
+heifs	HEIF Image Sequence
+help	macOS Help Bundle
+hh	Plain Text Document
+hif	HEIF Image
+hp	Plain Text Document
+hpp	Plain Text Document
+hqx	BinHex archive
+htm	HTML document
+html	HTML document
+hvpl	iTunes Visual Plugin
+hxx	Plain Text Document
+i	Plain Text Document
+iba	com.apple.ibooksauthor.pkgbook
+ibooks	Electronic Publication (Apple Books)
+icbu	Calendar Backup File
+icc	ICC Profile
+icloud	iCloud synchronization file
+icm	ICC Profile
+icns	Apple icon image
+ico	Windows icon image
+iconset	Folder
+ics	ICS file
+ii	Plain Text Document
+iig	Plain Text Document
+iiq	Phase One raw image
+ilmbplugin	iLifeMediaBrowser plug-In
+imapmbox	Folder
+img	Disk Image
+imovielibrary	iMovie Library
+inetloc	internet location
+inl	Plain Text Document
+internetconnect	Internet Connect Document
+ipa	iOS Package Archive
+ipmeta	iPhoto Spotlight Document
+ipp	Plain Text Document
+ips	Analytics Report
+ipspot	iPhoto Spotlight Document
+ipsw	Apple Device Software Update File
+iso	ISO Disk Image
+ite	iTunes Extra
+itl	iTunes Database File
+itlp	iTunes LP
+itms	iTunes store URL
+j2c	JPEG 2000 image
+j2k	JPEG 2000 image
+jar	Java JAR file
+jav	Plain Text Document
+java	Plain Text Document
+javascript	JavaScript script
+jfx	J2 fax
+jnlp	Java network launch protocol file
+journalarchive	Journal Archive Document
+jp2	JPEG 2000 image
+jpe	JPEG image
+jpeg	JPEG image
+jpf	JPEG 2000 image
+jpg	JPEG image
+jpx	JPEG 2000 image
+js	JavaScript script
+jscript	JavaScript script
+json	Plain Text Document
+json_crash	JSON Crash Report
+jxl	JPEG XL
+kar	Standard MIDI File
+kext	Kernel Extension
+key	Keynote Presentation
+key-tef	Keynote Presentation
+keychain	keychain
+keychain-db	keychain
+kpdc	com.apple.iwork.keynote.pd-import
+kpf	Keynote View-Only Presentation
+ksh	Plain Text Document
+kth	Keynote Theme
+ktrace	ktrace file
+ktx	KTX textures
+ktx2	Document
+l	Plain Text Document
+latm	Low Overhead MPEG-4 Audio Stream
+lid	Plain Text Document
+ll	Plain Text Document
+lm	Plain Text Document
+lmm	Plain Text Document
+loas	Low Overhead MPEG-4 Audio Stream
+log	Log File
+logarchive	Log Archive
+lpdf	PDF
+lpp	Plain Text Document
+lxx	Plain Text Document
+m	Plain Text Document
+m15	MPEG movie
+m2ts	AVCHD MPEG-2 Transport Stream
+m2v	MPEG-2 video
+m3u	M3U Playlist
+m3u8	M3U Playlist
+m4a	Apple MPEG-4 audio
+m4b	Protected mpeg 4 audiobook
+m4p	protected MPEG-4 audio
+m4r	Ringtone
+m4v	Apple MPEG-4 movie
+m75	MPEG movie
+magnifier	Magnifier Document
+mailloc	mail internet location
+mak	Plain Text Document
+make	Plain Text Document
+mampbackup	Document
+markdown	Plain Text Document
+mbox	Folder
+md	Plain Text Document
+mdimporter	Spotlight importer
+menu	MenuExtra plugin
+mht	Document
+mhtml	Document
+mi	Plain Text Document
+mid	Standard MIDI File
+midi	Standard MIDI File
+mig	Plain Text Document
+migratedaplibrary	Migrated Aperture Library
+migratedphotolibrary	Migrated Photo Library
+mii	Plain Text Document
+minc	MINC Image
+mjs	JavaScript script
+mk	Plain Text Document
+mkdirectionsrequest	MKDirectionsRequest
+mlkitmodel	Core ML Machine Learning Model
+mlmodel	Core ML Machine Learning Model
+mlpackage	Core ML Machine Learning Model Package
+mm	Plain Text Document
+mnc	MINC Image
+mobile	Configuration Profile
+mobileconfig	Configuration Profile
+mobileprovision	mobile provision
+mos	Leaf raw image
+mov	QuickTime movie
+movpkg	HLS Media
+mp2	MP2 audio
+mp3	MP3 audio
+mp4	MPEG-4 movie
+mpe	MPEG movie
+mpeg	MPEG movie
+mpg	MPEG movie
+mpg4	MPEG-4 movie
+mpga	MP3 audio
+mpkg	Installer flat package
+mpo	Multiple Picture Object image
+mrw	Minolta raw image
+mtlx	MaterialX Shader Document
+mts	AVCHD MPEG-2 Transport Stream
+musicdb	Music Database
+musiclibrary	Music Library
+mxf	Material eXchange Format
+mxi	Plain Text Document
+mxif	Plain Text Document
+navtrace	TraceFileType
+ndjson	Plain Text Document
+nef	Nikon raw image
+nefx	Nikon raw image
+networkconnect	Internet Connect Document
+newsloc	news internet location
+nii	NIfTI-1
+nmbtemplate	Numbers Template
+notesairdropdocument	Notes AirDrop Document
+notesarchive	Notes Archive
+notesspotlightrecord	Note
+nrw	Nikon NRW raw image
+numbers	Numbers Spreadsheet
+numbers-tef	Numbers Spreadsheet
+nvdb	NanoVDB Volume
+o	object code
+obj	Geometry Definition File Format
+odb	OpenDocument database
+odc	OpenDocument chart
+odf	OpenDocument formula
+odg	OpenDocument graphics
+odi	OpenDocument image
+odm	OpenDocument text master
+odp	OpenDocument presentation
+ods	OpenDocument spreadsheet
+odt	OpenDocument Text (.odt) Document
+ofd	Open Fixed-layout Document
+oga	Ogg Audio
+ogg	Ogg Audio
+ogm	Document
+ogv	Document
+omf	Open Media Framework interchange format
+opus	Ogg Audio
+order	Order
+orf	Olympus raw image
+organization	Document
+ori	Olympus raw image
+otc	OpenType® font collection
+otf	OpenType® font
+otg	OpenDocument graphics template
+oth	OpenDocument HTML template
+oti	OpenDocument image template
+otp	OpenDocument presentation template
+ots	OpenDocument spreadsheet template
+ott	OpenDocument text template
+p12	personal information exchange file
+pages	Pages Document
+pages-tef	Pages Document
+panic	Panic Report
+paperkit	PaperKit Data
+pas	Plain Text Document
+patch	Plain Text Document
+pax	CPIO/PAX archive
+pbm	Portable Bitmap Format
+pch	Plain Text Document
+pch++	Plain Text Document
+pct	QuickDraw picture
+pdf	PDF document
+pef	Pentax raw image
+pem	certificate
+pf	ICC Profile
+pfa	PostScript® Type 1 outline font
+pfb	PostScript® Type 1 outline font
+pfm	Portable Bitmap Format
+pfx	personal information exchange file
+pgm	Portable Bitmap Format
+pgn	Moves (PGN)
+ph3	Plain Text Document
+ph4	Plain Text Document
+photo booth	Photo Booth Library
+photolibrary	Photo Library
+photosasset	Photos Asset Bundle
+photoslibrary	Photos Library
+php	Plain Text Document
+php3	Plain Text Document
+php4	Plain Text Document
+phtml	Plain Text Document
+pic	QuickDraw picture
+pict	QuickDraw picture
+pictclipping	Picture Clipping
+pkg	Installer flat package
+pkpass	Wallet Pass
+pkpasses	Wallet Passes
+pl	Plain Text Document
+placeholder	Application
+plist	property list
+pls	PLS Playlist
+plugin	plug-in
+pluginkit	PlugInKit plug-in
+ply	Polygon File Format
+pm	Plain Text Document
+png	PNG image
+pntg	MacPaint image
+pot	Microsoft PowerPoint Document
+potm	Microsoft PowerPoint Document
+potx	Microsoft PowerPoint Document
+ppm	Portable Bitmap Format
+ppp	PPP Plug-in
+pps	Microsoft PowerPoint Document
+ppsm	Microsoft PowerPoint Document
+ppsx	Microsoft PowerPoint Document
+ppt	Microsoft PowerPoint Document
+pptm	Microsoft PowerPoint Document
+pptx	Microsoft PowerPoint Document
+prefpane	macOS Setting Pane
+provisionprofile	Provision Profile
+ps	PostScript®
+psb	Adobe Photoshop large document
+psd	Adobe Photoshop document
+pset	PDF Printing Settings
+pvr	PVRTC Textures
+pvt	Private Live Photo Bundle
+pwl	Leica PWL raw image
+py	Plain Text Document
+pyc	Python Bytecode
+qlgenerator	Quick Look Generator
+qt	QuickTime movie
+qta	QuickTime Audio
+qti	QuickTime image
+qtif	QuickTime image
+qtpxcomposition	QuickTime Player Composition
+qtz	Quartz Composer composition
+r	Plain Text Document
+ra	RealMedia Audio
+raf	Fuji raw image
+ram	RealMedia Audio
+raw	Panasonic raw image
+rb	Plain Text Document
+rbw	Plain Text Document
+reality	Reality File
+referenceaccessory	ARKit Reference Accessory
+referenceobject	ARKit Reference Object
+remoteplaceholder	Application
+rm	RealMedia
+rmp	RMP Playlist
+rmvb	RealMedia Variable Bitrate
+rpi-imager-manifest	Document
+rss	Plain Text Document
+rtf	Rich Text Document
+rtfd	Rich Text Document with Attachments
+rw2	Panasonic raw 2 image
+rwl	Leica raw image
+s	Plain Text Document
+safariextz	Safari extension
+savedsearch	Saved Search Query
+saver	macOS Setting Screen Saver
+scc	Plain Text Document
+scn	SceneKit serialized format
+scnz	SceneKit serialized format
+scpt	Script
+scptd	Script bundle
+sd2	Sound Designer II audio
+sda	OpenOffice.org 1.0 Drawing
+sdc	OpenOffice.org 1.0 Spreadsheet
+sdd	OpenOffice.org 1.0 Presentation
+sdef	dictionary document
+sdp	OpenOffice.org 1.0 Presentation
+sdv	3GPP movie
+sdw	OpenOffice.org 1.0 Text
+sea	StuffIt archive
+service	Application
+sf2	SoundFont audio
+sfont	Composite Font Representation font
+sgi	Silicon Graphics image
+sh	Plain Text Document
+shazamcatalog	Shazam Catalog
+shazamsignature	Shazam Signature Data
+shortcut	Shortcut
+shtm	HTML document
+shtml	HTML document
+shutdownstall	Shutdown Stall
+sidx	StuffIt X index
+sit	StuffIt archive
+sitx	StuffIt X archive
+slidesaver	Screen Slide Saver
+slm	Apple Adjustments and Edits Sidecar
+smf	Standard MIDI File
+snd	AU audio
+sndclipping	Sound Clipping
+sparsebundle	Sparse Disk Image Bundle
+sparseimage	Sparse Disk Image
+spin	Spin Report
+spx	System Report
+sr2	Sony SR2 raw image
+srf	Sony raw image
+srw	Samsung raw image
+stc	OpenOffice.org 1.0 Spreadsheet Template
+std	OpenOffice.org 1.0 Drawing Template
+sti	OpenOffice.org 1.0 Presentation Template
+stickiesappexport	Stickies Export
+stl	Standard Tesselated Geometry File Format
+stw	OpenOffice.org 1.0 Text Template
+suggestionsassets	Intelligent Suggestions assets
+suit	TrueType® font
+svg	SVG document
+svgz	SVG document
+swift	Plain Text Document
+swiftinterface	Plain Text Document
+sxc	OpenOffice.org 1.0 Spreadsheet
+sxd	OpenOffice.org 1.0 Drawing
+sxg	OpenOffice.org 1.0 Master
+sxi	OpenOffice.org 1.0 Presentation
+sxm	OpenOffice.org 1.0 Formula
+sxw	OpenOffice.org 1.0 Text
+synced	Document
+sysprefex	OS X Preference Pane Extension
+systemextension	System Extension
+tar	tar archive
+tbz	bzip2 compressed tar archive
+tbz2	bzip2 compressed tar archive
+tcsh	Plain Text Document
+template	Pages Template
+term	Terminal session
+terminal	Terminal settings
+text	Plain Text Document
+textclipping	Text Clipping
+tga	TGA image
+tgz	gzip compressed tar archive
+theater	iMovie Theater
+tif	TIFF image
+tiff	TIFF image
+toast	DVD/CD-R Master Image
+tool	Terminal shell script
+torrent	Document
+ts	MPEG-2 Transport Stream
+tsv	TSV Document
+ttc	TrueType® font collection
+ttf	TrueType® font
+tvdb	TV Database
+tvlibrary	TV Library
+txt	Plain Text Document
+txz	xz compressed tar archive
+udif	Disk Image
+ul	µLaw audio
+ulaw	µLaw audio
+ulw	µLaw audio
+url	Web site location
+usd	Universal Scene Description
+usda	Plain Text Document
+usdc	Universal Scene Description
+usdz	Universal Scene Description Package
+uu	uuencoded archive
+vcal	vCal file
+vcard	vCard
+vcf	vCard
+vcs	vCal file
+vdb	OpenVDB Volume
+vfw	AVI movie
+videoslibrary	TV Library
+vncloc	VNC Internet Location
+voicecontrolcommands	Voice Control Commands
+voicecontrolvocabulary	Voice Control Vocabulary
+voprefs	VoiceOver Preferences
+vtt	Plain Text Document
+w64	Wave64 Audio
+waa	Document
+wai	Document
+wam	Document
+war	ZIP archive
+watchface	Apple Watch Face
+wav	Waveform audio
+wave	Waveform audio
+wax	Plain Text Document
+wdgt	Dashboard widget
+wdmon	Wireless Diagnostics Monitor File
+wdsidecar	Wireless Diagnostics Sidecar File
+webarchive	Web archive
+webbookmark	Safari bookmark
+webhistory	Safari history item
+webloc	Web internet location
+webm	WebM Media
+webp	WebP Image
+webplugin	WebKit plug-in
+wflow	Shortcut
+widgetkitsim	WidgetKit Simulator document
+wm	Windows media
+wma	Windows media audio
+wmp	Windows media
+wmv	Windows media
+wmx	Plain Text Document
+workflow	Workflow
+workout	Workout Configuration
+wvx	Plain Text Document
+xar	XAR Archive
+xbm	X bitmap image
+xcevalresult	Document
+xfd	Plain Text Document
+xfdf	Adobe Acrobat Forms Document (XFDF)
+xht	XHTML document
+xhtm	XHTML document
+xhtml	XHTML document
+xip	XIP Secure Archive
+xla	Microsoft Excel Document
+xls	Microsoft Excel Document
+xlsb	ZIP archive
+xlsm	Microsoft Excel Document
+xlsx	Microsoft Excel Document
+xlt	Microsoft Excel Document
+xltm	Microsoft Excel Document
+xltx	Microsoft Excel Document
+xlw	Microsoft Excel 97-2004 workspace
+xml	XML document
+xpc	XPC Service
+xz	xz compressed archive
+y	Plain Text Document
+yaa	Apple Archive
+yaml	Plain Text Document
+ym	Plain Text Document
+yml	Plain Text Document
+ymm	Plain Text Document
+ypp	Plain Text Document
+yxx	Plain Text Document
+yy	Plain Text Document
+z	unix compressed archive
+zip	ZIP archive
+zsh	Plain Text Document
