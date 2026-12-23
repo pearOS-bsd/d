@@ -116,7 +116,8 @@ static void scan_volumes(void) {
 	static u8 buf[2168 * 128]; int n = getfsstat_(buf, sizeof buf, 2), i, data = -1;
 	add_volume("/", "root");
 	for (i = 0; i < n; i++) if (!strcmp((const char *)(buf + (u64)i * 2168 + 88), DATAVOL)) data = i;
-	if (data >= 0) { datavol = nvols; add_volume(DATAVOL, (const char *)(buf + (u64)data * 2168 + 72)); datashared = !stat_("/Library", a) && !stat_(DATAVOL "/Library", b) && *(u64 *)(a + 8) == *(u64 *)(b + 8); }
+	if (data >= 0) { datavol = nvols; add_volume(DATAVOL, (const char *)(buf + (u64)data * 2168 + 72)); datashared = !stat_("/Library", a) && !stat_(DATAVOL "/Library", b) && !memcmp(a + 48, b + 48, 16) && !memcmp(a + 80, b + 80, 16);	/* the same folder by its times: darwinator presents the second mount as a volume of its own (apfs, other file ids) */
+		{ char t[200]; snprintf(t, sizeof t, "mds: data volume: %s\n", datashared ? "the root mounted again, walked once" : "a volume of its own"); out(t); } }
 	for (i = 0; i < n; i++) { u8 *e = buf + (u64)i * 2168; const char *mnt = (const char *)(e + 88), *fs = (const char *)(e + 72); if (strcmp(mnt, "/") && store_mount(mnt, fs)) add_volume(mnt, fs); }
 }
 static vol_t *vol_of(const char *path) {	/* the volume that holds an existing path: longest mount point prefix */
@@ -440,10 +441,10 @@ static int pred_cmp(pred_t *p, const ent_t *e) {
 	  if (v->type == N_INT || v->type == N_BOOL) { i64 x = v->num, y = p->num; if (!p->isnum) { const char *c = p->val; int neg = *c == '-'; if (neg) c++; y = 0; while (*c >= '0' && *c <= '9') y = y * 10 + (*c++ - '0'); if (neg) y = -y; }	/* mdfind quotes numbers: kMDItemFSSize=="2" */ r = opc == '=' ? x == y : opc == '!' ? x != y : opc == '<' ? x < y : opc == '>' ? x > y : opc == 'l' ? x <= y : x >= y; return r; }
 	  if (v->type == N_DBL || v->type == N_DATE) { double x = v->dbl, y = p->isnum ? p->dnum : 0; if (!p->isnum) return 0; return opc == '=' ? x == y : opc == '!' ? x != y : opc == '<' ? x < y : opc == '>' ? x > y : opc == 'l' ? x <= y : x >= y; }
 	  if (p->isnum || v->type != N_STR) return opc == '!';
-	  { int m, only = 1; const char *c; char fa[1100], fb[1100]; const char *pat = p->val, *sv = v->s;
+	  { int m, only = 1; const char *c; const char *pat = p->val, *sv = v->s;
 	    for (c = p->val; *c; c++) if (*c != '*') only = 0;
 	    if (only) return opc == '!';	/* a pattern of wildcards only matches nothing (Apple's mds, test/expected-queries-apple.txt) */
-	    if (strchr(p->mod, 'd')) { fold(p->val, fa, sizeof fa); fold(v->s, fb, sizeof fb); pat = fa; sv = fb; }
+	    if (strchr(p->mod, 'd')) { unsigned long la = strlen(p->val) + 4, lb = strlen(v->s) + 4; char *fa = ar_alloc(la), *fb = ar_alloc(lb); fold(p->val, fa, la); fold(v->s, fb, lb); pat = fa; sv = fb; }
 	    m = strchr(p->mod, 'w') || !strcmp(p->attr, "kMDItemTextContent") ? wild_words(pat, sv, ci) : wild(pat, sv, ci);	/* the text of a file is searched by its words */ return opc == '!' ? !m : opc == '=' ? m : 0; } }
 }
 static int pred_eval(pred_t *p, const ent_t *e) { armark_t am = ar_mark(); int r = pred_cmp(p, e); ar_release(am); return r; }
