@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- mds of pearOS (github.com/pearOS-bsd/d, darwin/mds): the job of the Mac's /System/Library/LaunchDaemons/com.apple.metadata.mds.plist
+     (label, the four Mach services, KeepAlive, RunAtLoad, ProcessType, file limits as the Mac's).  The program path is ours; the Mac's is
+     /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.metadata.mds</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/mds</string>
+	</array>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>KeepAlive</key>
+	<true/>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>2048</integer>
+	</dict>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>2048</integer>
+	</dict>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.metadata.mds</key>
+		<true/>
+		<key>com.apple.metadata.mds.cachedelete</key>
+		<true/>
+		<key>com.apple.metadata.mds.legacy</key>
+		<true/>
+		<key>com.apple.metadata.mds.xpcs</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
