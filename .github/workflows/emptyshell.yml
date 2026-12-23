@@ -1,0 +1,23 @@
+name: emptyshell
+on:
+  push:
+    paths: ['darwin/emptyshell/**', 'darwin/xpcstub/**', '.github/workflows/emptyshell.yml']
+  pull_request:
+    paths: ['darwin/emptyshell/**', 'darwin/xpcstub/**', '.github/workflows/emptyshell.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build emptyshelld, its test client and xpcstub (Mach-O, cross compiled)
+        run: |
+          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          sh darwin/emptyshell/build.sh "$PWD/out"
+          sh darwin/xpcstub/build.sh "$PWD/out"
+          clang --target=x86_64-apple-macosx12.0 -fblocks -O1 -ffreestanding -fno-builtin -fno-stack-protector -Wall -c darwin/emptyshell/test/client.c -o out/client.o
+          $LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o out/client out/client.o -Ldarwin/emptyshell -lSystem
+          for f in emptyshelld xpcstub client; do file out/$f | grep -c "Mach-O 64-bit x86_64 executable" | grep -qx 1; done
+      - name: The table parser (host build of the same source, no XPC)
+        run: sh darwin/emptyshell/test/parse-test.sh
