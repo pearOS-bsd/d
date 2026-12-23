@@ -7,19 +7,11 @@ The Mac's `coreservicesd` is a 27 KB `main` that calls `_CoreServicesServerMain`
 
 Plain C, raw Mach messages, no Apple header or code (same style as `../svc-stub`): `sh build.sh OUT` gives `OUT/coreservicesd` and `OUT/csd-probe` (FreeBSD VM: clang + ld64.lld; CI: `CC=clang LD64=ld64.lld`).
 
-## What it does (13 of the 42 routines of the 4 subsystems; full table and layout: `research/docs/CORESERVICESD-WIRE.md`)
-| id | routine | here |
-|---|---|---|
-| 10050 | ServerCheckin | session port per uid (MAKE_SEND descriptor), session options 0x10002, flag 1 |
-| 10010 | GetSessionUID | uid of the session |
-| 10019 | FindService | 0 for `FileIDTreeStorage` and `CSSeed`, -50 else |
-| 10054 / 10052 / 10053 | the universe: connect (flags 3 and 7), map a segment, disconnect | the shared FileIDTree universe of CarbonCore: segments and entries, the per-client table, the session root entry, the FileIDTree root, one record per mount (`getfsstat`, the data volume of a paired boot volume folded into "/"); the system universe (uid 0) is made at the start, the universe of another uid is copied from it |
-| 17020, 17022, 17024, 17025, 17026 | FileIDTree: FModWatch id (0), BootGUID, InitService, GetVRefNumForDevice, GetVRefNumForMountPath | done; the volume reference number is given on first use (-100 for "/") |
-| other | | no reply (Apple does not answer an id it does not serve either; the caller gets the send-once notification) |
-
-NOT done (this is why the image still uses the Mac's coreservicesd when the cache disk has it): InitVCBFields 17027 and the node entries behind 17027-17039 (names, hashes, `GetByRelativePath`), the Cacheable routines 10011-10018, ServerStatus 10051, the seeds 13004-13008,
-mount / unmount notifications and the DiskArbitration feed (volumes are read once at the start and again when a device or mount path is not found), the IOKit and DiskArbitration fields of the volume record, the FSEvents id, the 32-bit and big-endian clients.
-`wsbsd_coreservicesd_enable` in the image: AUTO (the Mac's when the disk has it, else ours), own, mac, NO (iso `etc-rc.conf`).
+## What it does (layout and the table of the routines: `research/docs/CORESERVICESD-WIRE.md`)
+Every routine of the four subsystems except ServerStatus 10051 and 17036-17039 (enumeration cache, transactions): check-in, session uid, FindService, the shared universe with one
+record per mount and the node entries (non-ASCII names hashed as CarbonCore does), FileIDTree 17019-17035, CSSeed, the Cacheable routines (no factory is served: CarbonCore then builds its
+table itself).  Volumes follow mounts and unmounts.  The Dock and Finder of macOS behave the same on it as on the Mac's daemon, so the image runs it by default
+(`wsbsd_coreservicesd_enable` in iso `etc-rc.conf`: AUTO = ours, own, mac, NO).
 
 ## Tools (lab VM, own directory)
 - `csd-univ SERVICE [UID]`: connects the way CarbonCore does and prints the universe (header, root entries, volume records, strings) and the answers to 17024-17026, 17022, 17020.
