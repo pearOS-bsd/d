@@ -20,7 +20,7 @@ extern int getfsstat_(void *, int, int) __asm("_getfsstat$INODE64");
 extern void *malloc(unsigned long); extern void *calloc(unsigned long, unsigned long); extern void *realloc(void *, unsigned long); extern void free(void *);
 extern void *memcpy(void *, const void *, unsigned long); extern void *memset(void *, int, unsigned long);
 extern unsigned long strlen(const char *); extern int strcmp(const char *, const char *); extern int strncmp(const char *, const char *, unsigned long);
-extern char *strchr(const char *, int); extern char *strrchr(const char *, int); extern unsigned long strlcpy(char *, const char *, unsigned long);
+extern char *strchr(const char *, int); extern char *strstr(const char *, const char *); extern char *strrchr(const char *, int); extern unsigned long strlcpy(char *, const char *, unsigned long);
 extern int snprintf(char *, unsigned long, const char *, ...);
 extern char *getenv(const char *); extern u32 arc4random(void);
 
@@ -33,6 +33,9 @@ extern xpc_object_t xpc_connection_create_from_endpoint(xpc_object_t); extern xp
 extern void xpc_dictionary_set_string(xpc_object_t, const char *, const char *); extern void xpc_dictionary_set_int64(xpc_object_t, const char *, i64); extern void xpc_dictionary_set_data(xpc_object_t, const char *, const void *, unsigned long);
 extern char *xpc_copy_description(xpc_object_t); extern const void *xpc_dictionary_get_data(xpc_object_t, const char *, unsigned long *); extern char _xpc_type_connection, _xpc_type_dictionary;
 extern int mach_port_insert_right(u32, u32, u32, u32);
+extern int pthread_mutex_lock(void *); extern int pthread_mutex_unlock(void *);
+static u8 ixmtx[64] = { 0xa7, 0xab, 0xaa, 0x32 };	/* PTHREAD_MUTEX_INITIALIZER of libpthread: signature 0x32AAABA7 */
+static void ixlock(void) { pthread_mutex_lock(ixmtx); } static void ixunlock(void) { pthread_mutex_unlock(ixmtx); }
 static int logon;
 static char *strdup_(const char *s) { unsigned long n = strlen(s) + 1; char *p = malloc(n); if (p) memcpy(p, s, n); return p; }
 static void out(const char *s) { write(2, s, strlen(s)); }
@@ -163,6 +166,35 @@ static void ix_walk(u32 vol, const char *dir, int depth) {
 }
 static void ix_build(void) { int i; u8 st[144]; nix = 0; for (i = 0; i < nvols; i++) { if (!stat_(vols[i].mnt, st)) ix_add(i, vols[i].mnt, st); ix_walk(i, vols[i].mnt, 0); } lg("index: %ld entries", nix, 0); if (logon) { u32 i; for (i = 0; i < nix && i < 12; i++) { char t[1300]; snprintf(t, sizeof t, "mds:   %s size %ld mode %o oid %lx\n", ix[i].path, (u64)ix[i].size, ix[i].mode, ix[i].oid); out(t); } } }
 
+
+/* ---------- live updates: Apple's FSEvents client of CoreServices, served by our fseventsd (docs/development/FSEVENTSD.md) ---------- */
+typedef void *CFTypeRef_; extern void *CFArrayCreate(void *, const void **, long, const void *); extern void *CFStringCreateWithCString(void *, const char *, u32); extern const char kCFTypeArrayCallBacks;
+extern void *FSEventStreamCreate(void *, void (*)(void *, void *, unsigned long, void *, const u32 *, const u64 *), void *, void *, u64, double, u32);
+extern void FSEventStreamSetDispatchQueue(void *, void *); extern int FSEventStreamStart(void *); extern void *dispatch_queue_create(const char *, void *);
+static void ix_remove_tree(const char *p) { u32 i, o = 0; unsigned long l = strlen(p); for (i = 0; i < nix; i++) { if (!strncmp(ix[i].path, p, l) && (ix[i].path[l] == 0 || ix[i].path[l] == '/')) { free(ix[i].path); continue; } ix[o++] = ix[i]; } nix = o; }
+static int vol_prefix(const char *p) { int i, best = -1; unsigned long bl = 0; for (i = 0; i < nvols; i++) { unsigned long l = strlen(vols[i].mnt); if (!strncmp(p, vols[i].mnt, l) && (p[l] == 0 || p[l] == '/' || l == 1) && l >= bl) { best = i; bl = l; } } return best; }
+static void ix_refresh(const char *p) {	/* one path changed: forget it and what is below it, then look at the file system again */
+	int v = vol_prefix(p); u8 st[144]; if (v < 0) return; if (!strcmp(p, vols[v].mnt) && 0) return;
+	ix_remove_tree(p); if (!lstat_(p, st)) { ix_add(v, p, st); if ((*(u16 *)(st + 4) & 0xf000) == 0x4000) ix_walk(v, p, 0); }
+}
+static u64 fs_events_seen;
+static void fs_cb(void *s, void *info, unsigned long n, void *paths, const u32 *flags, const u64 *ids) {
+	char **pp = paths; unsigned long i; (void)s; (void)info; (void)ids;
+	ixlock();
+	for (i = 0; i < n; i++) { const char *p = pp[i]; char t[1100]; unsigned long l = strlen(p); if (flags[i] & 1) { ix_build(); break; }	/* must scan subdirs -> the events were dropped: scan everything again */
+		if (l > 1 && p[l - 1] == '/') { memcpy(t, p, l - 1); t[l - 1] = 0; p = t; } if (!strncmp(p, "/System/Volumes/Data/", 21)) p += 20;
+		if (strstr(p, "/.Spotlight-V100") || strstr(p, "/.fseventsd")) continue; ix_refresh(p); fs_events_seen++; }
+	ixunlock(); lg("fsevents: %ld events, index now %ld entries", n, nix);
+}
+static void fs_start(void) {
+	int i; void *arr, *strs[MAXVOL]; void *st;
+	for (i = 0; i < nvols; i++) strs[i] = CFStringCreateWithCString(NULL, vols[i].mnt, 0x08000100);
+	arr = CFArrayCreate(NULL, (const void **)strs, nvols, &kCFTypeArrayCallBacks);
+	st = FSEventStreamCreate(NULL, fs_cb, NULL, arr, ~0UL, 0.1, 0x12);	/* since now, latency 0.1 s, kFSEventStreamCreateFlagFileEvents | NoDefer */
+	if (!st) { out("mds: FSEventStreamCreate failed\n"); return; }
+	FSEventStreamSetDispatchQueue(st, dispatch_queue_create("mds.fsevents", NULL)); if (!FSEventStreamStart(st)) out("mds: FSEventStreamStart failed (is fseventsd there?)\n"); else lg("watching %ld volumes through FSEvents", nvols, 0);
+}
+
 /* attribute values of an entry (a small, honest set: what the file system tells; kMDItemKind and kMDItemContentType from the extension) */
 static int ci_eq(char a, char b) { if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32; return a == b; }
 static const char *uti_of(const ent_t *e) {
@@ -246,7 +278,7 @@ static void send_seqs(xpc_object_t c, const u64 *w, u32 nw, node **plists, u32 n
 static void open_query(xpc_object_t m) {
 	unsigned long pl = 0; const void *pd = xpc_dictionary_get_data(m, "params", &pl); node *params, *qs, *sc, *at; pred_t *pr; pp_t q; u32 used, i, nattr;
 	xpc_object_t ep = xpc_dictionary_get_value(m, "streamConnection"); xpc_object_t c; u64 *w; node **pls; u32 nw = 0, np = 0, v; u32 *cnt; u32 **sel;
-	if (!ep || !pd) return; params = plist_decode(pd, pl, &used); if (!params) return;
+	if (!ep || !pd) return; params = plist_decode(pd, pl, &used); if (!params) return; ixlock();
 	c = xpc_connection_create_from_endpoint(ep); if (!c) return; xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void)e; }); xpc_connection_resume(c); stream_conn = c;
 	qs = dget(params, "kMDQueryString"); sc = dget(params, "kMDScopeArray"); at = dget(params, "kMDAttributeArray"); nattr = at ? at->nkid : 0;
 	q.p = qs && qs->s ? qs->s : ""; q.err = 0; pr = pp_or(&q); ws(&q); if (*q.p) q.err = 1;
@@ -259,7 +291,7 @@ static void open_query(xpc_object_t m) {
 		for (j = 0; j < cnt[v]; j++) { node *r = n_arr(); w[nw++] = ix[sel[v][j]].oid; for (k = 0; k < (nattr ? nattr : 1); k++) add(r, n_null()); add(p, r); } pls[np++] = p; }
 	for (v = 0; v < (u32)nvols; v++) if (cnt[v]) { node *p = n_arr(); w[nw++] = (u64)store_token(v) << 32 | 0xe01UL << 16; add(p, n_null()); pls[np++] = p; }
 	{ node *p = n_arr(); w[nw++] = 0xe01UL << 16; add(p, n_null()); pls[np++] = p; }
-	send_seqs(c, w, nw, pls, np); lg("query done: %ld hits", 0, 0); { u64 tot = 0; for (v = 0; v < (u32)nvols; v++) tot += cnt[v]; lg("hits: %ld", tot, 0); }
+	ixunlock(); send_seqs(c, w, nw, pls, np); lg("query done: %ld hits", 0, 0); { u64 tot = 0; for (v = 0; v < (u32)nvols; v++) tot += cnt[v]; lg("hits: %ld", tot, 0); }
 }
 /* {message: requestAllStoresProperties, timeout}: reply {status, plistBytes (one dict per store, appended), storeTokens (u64 per store)}; the dicts are what the Mac's mds answers (device, snapshots, volfs, uuid) */
 static void stores_reply(xpc_object_t r) {
@@ -273,11 +305,11 @@ static void stores_reply(xpc_object_t r) {
 static ent_t *by_oid(u64 oid, u32 store) { u32 i; for (i = 0; i < nix; i++) if (ix[i].oid == oid && store_token(ix[i].vol) == store) return &ix[i]; for (i = 0; i < nix; i++) if (ix[i].oid == oid) return &ix[i]; return NULL; }
 static void fetch_reply(xpc_object_t m, xpc_object_t r) {
 	unsigned long n = 0, fl = 0; const u64 *o = xpc_dictionary_get_data(m, "oids", &n); const void *fp = xpc_dictionary_get_data(m, "fetchParams", &fl); node *attrs = fp ? plist_decode(fp, fl, NULL) : NULL, *rows = n_arr(); u32 l, k, i, nw = n / 8;
-	add(rows, n_null());
+	add(rows, n_null()); ixlock();
 	for (i = 0; i < nw;) { u32 cnt = o[i] & 0xffff, store = o[i] >> 32; u32 j; for (j = 0; j < cnt && i + 1 + j < nw; j++) { ent_t *e = by_oid(o[i + 1 + j], store); node *row = n_arr();
 			for (k = 0; attrs && k < (u32)attrs->nkid; k++) { node *v = e ? attr_value(e, attrs->kid[k]->s) : NULL; add(row, v ? v : n_null()); } add(rows, row); }
 		i += 1 + cnt; }
-	{ u8 *b = plist_bytes(rows, &l); xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", b, l); free(b); }
+	ixunlock(); { u8 *b = plist_bytes(rows, &l); xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", b, l); free(b); }
 }
 static void xpc_peer(xpc_object_t peer) {
 	xpc_connection_set_event_handler(peer, ^(xpc_object_t m) {
@@ -301,6 +333,6 @@ int main(int argc, char **argv) {
 	xpc_object_t l = xpc_connection_create_mach_service("com.apple.metadata.mds", NULL, 1);	/* XPC_CONNECTION_MACH_SERVICE_LISTENER */
 	xpc_connection_set_event_handler(l, ^(xpc_object_t peer) { if (xpc_get_type(peer) == &_xpc_type_connection) xpc_peer(peer); });
 	xpc_connection_resume(l);
-	scan_volumes(); ix_build(); lg("serving com.apple.metadata.mds, %ld volumes", nvols, 0);
+	scan_volumes(); ix_build(); if (!getenv("MDS_NO_FSEVENTS")) fs_start(); lg("serving com.apple.metadata.mds, %ld volumes", nvols, 0);
 	serve(); return 0;
 }
