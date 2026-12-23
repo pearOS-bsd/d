@@ -12,6 +12,8 @@ Apple's real `Metadata.framework` (MDQuery, MDItem, MDConfig) talks to it unchan
 - On a booted system: the stores are the root, the data volume and the other disks; `/System/Volumes/Data` (the root mounted again) is walked once, the firmlinked folders belong to the data store.  The index is in memory and is built beside the queries (they answer with what is indexed so far).
 - In the image (`iso/build.sh`): the jobs `com.apple.fseventsd` and `com.apple.metadata.mds`; Finder's search field and Spotlight (Command-Space) ask it with `MDQuery`.
 
+- Importers run in `mdworker` (job `com.apple.mdworker.shared`), which speaks Apple's `mds` / `mdworker_shared` protocol (`mdwire.h`, MDS.md 3.7): Apple's `mds` can drive it, and our `mds` can drive Apple's worker.
+
 ## Build and test
     sh build.sh OUT                       # FreeBSD VM: clang + ld64.lld; CI: CC=clang LD64=ld64.lld
     cc -fblocks -o plist_test test/plist_test.c -framework CoreFoundation -lobjc && ./plist_test     # on a Mac: encoder against Apple's
