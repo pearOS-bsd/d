@@ -200,6 +200,51 @@ int main(int argc, char **argv)
 				p += len; while (*p == '/') p++;
 			}
 		}
+		/* the transactions of file operations and the enumeration cache (17033, 17036-17039): argv[4] = "tx" */
+#ifndef CSD_LIB
+		if (argc > 4) {
+			u32 fid, dirid, k, tid, pl;
+			static const char *dirp = "root/csdtx", *a = "root/csdtx/a", *b = "root/csdtx/b";
+
+#define PATH33(P) do { for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[9] = 0xff9c; m[10] = 2; for (pl = 0; (P)[pl]; pl++) ((char *)(m + 13))[pl] = (P)[pl]; m[12] = pl + 1; \
+	kr = rpc(m, sess, 0x38 + ((pl + 4) & ~3u), 17033, 0x1513); out("17033 "); out(P); out(" ret "); hex(m[8], 8); out(" id "); hex(m[9], 8); out(" ok "); hex(m[11] & 0xff, 2); out("\n"); } while (0)
+			PATH33(dirp); dirid = m[9];
+			PATH33(a); fid = m[9];
+			for (i = 0; i < 1024; i++) m[i] = 0;
+			{	/* BeginTransaction(uid, 0, vref, directory, "a", 0, "b", 1024, 1024): rename a to b */
+				u8 *mb = (u8 *)m;
+
+				m[7] = 1; m[8] = uid; m[10] = 0xff9c; m[11] = dirid; m[13] = 2; mb[0x38] = 'a';
+				*(u32 *)(mb + 0x3c) = 0; *(u32 *)(mb + 0x44) = 2; mb[0x48] = 'b'; *(u32 *)(mb + 0x4c) = 1024; *(u32 *)(mb + 0x50) = 1024;
+				kr = rpc(m, sess, 0x54, 17037, 0x1513);
+				out("17037 kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" counts "); hex(m[18], 8); out(" "); hex(m[19], 8); out(" exists "); hex(m[20] & 0xff, 2); out(" ok "); hex(m[21] & 0xff, 2);
+				tid = m[17];
+				if (m[1] == 0x58) {
+					if (m[10]) { out(" from "); out((const char *)*(u64 *)(m + 7)); }
+					if (m[14]) { out(" to "); out((const char *)*(u64 *)(m + 11)); }
+				}
+				out("\n");
+			}
+			for (k = 0; k < 2; k++) {	/* EndTransaction: success, then again (the record stays until it is ended with a failure) */
+				for (i = 0; i < 1024; i++) m[i] = 0; m[7] = 1; m[8] = tid; m[9] = k;
+				kr = rpc(m, sess, 0x28, 17038, 0x1513); out("17038 end result "); hex(k, 1); out(" kr "); hex((u32)kr, 8); out(" flag "); hex(m[9] & 0xff, 2); out("\n");
+			}
+			for (i = 0; i < 1024; i++) m[i] = 0; m[7] = 1; m[8] = 0x7fffffff;
+			kr = rpc(m, sess, 0x28, 17038, 0x1513); out("17038 end unknown id flag "); hex(m[9] & 0xff, 2); out("\n");
+			PATH33(b); out(m[9] == fid ? "  b has the id a had\n" : "  b has another id\n");
+			PATH33(a); out(m[9] == fid ? "  a still has its id\n" : "  a is a new entry\n");
+			for (k = 0; k < 2; k++) {	/* AddEnumerationCacheEntry(uid, vref, directory, value, data), UpdateDirCache(uid, vref, directory, "") */
+				static u32 data[5] = { 20, 2, 12, 0, 2 };
+				u32 id = k ? 17036 : 17039;
+
+				for (i = 0; i < 1024; i++) m[i] = 0;
+				m[6] = 1; *(u64 *)(m + 7) = (u64)data; m[9] = 0x01000100; m[10] = sizeof data; m[12] = 1; m[13] = uid; m[14] = 0xff9c; m[15] = dirid;
+				if (k) m[16] = 0; else { m[16] = 7; m[17] = sizeof data; }
+				if (k) { m[10] = 0; *(u64 *)(m + 7) = 0; }
+				kr = rpc(m, sess, k ? 0x44 : 0x48, id, 0x80001513); hex(id, 4); out(k ? " UpdateDirCache" : " AddEnumerationCacheEntry"); out(" kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" flag "); hex(m[9] & 0xff, 2); out("\n");
+			}
+		}
+#endif
 		for (i = 0; i < 1024; i++) m[i] = 0;
 		kr = rpc(m, sess, 0x18, 17023, 0x1513); out("17023 GetBootGUID kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" flag "); hex(m[25] & 0xff, 2); out("\n");
 		for (i = 0; i < 1024; i++) m[i] = 0;

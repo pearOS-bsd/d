@@ -21,6 +21,7 @@ extern char *getenv(const char *);
 extern void mach_msg_destroy(void *msg);
 extern u32 mach_task_self_;
 extern int mach_vm_allocate(u32 task, u64 *addr, u64 size, int flags);
+extern int mach_vm_deallocate(u32 task, u64 addr, u64 size);
 extern int mach_make_memory_entry_64(u32 task, u64 *size, u64 off, int prot, u32 *entry, u32 parent);
 extern int mach_vm_map(u32 task, u64 *addr, u64 size, u64 mask, int flags, u32 obj, u64 off, int copy, int cur, int max, int inh);
 extern int task_identity_token_get_task_port(u32 token, int flavor, u32 *port);
@@ -1418,6 +1419,289 @@ static void universes_sync_all(void)
 	}
 }
 
+/* ---- the enumeration cache and the transactions of file operations (_FileIDTreeAddEnumerationCacheEntryInternal, _FileIDTreeUpdateDirCacheInternal,
+ * _FileIDTree_BeginTransactionInternal, _FileIDTreeServer_TransactionCompleted, _FileIDTree_FSObjectChangedInternal) ------------------------------------------- */
+static u8 *vol_of_vref(struct univ *U, int vref, u32 *refp)
+{
+	u8 *r = fit_root(U), *v;
+	u32 vr = r ? tree_find(U, (u32 *)r, (u32)-vref) : 0;
+
+	v = vr ? univ_addr(U, vr) : 0;
+	if (!v || *(int *)(v + 0x4c) != -vref) return (0);
+	if (refp) *refp = vr;
+	return (v);
+}
+/* an entry of the enumeration cache of a volume (chain at +0x138 of its record): {pid, directory id, value, data, next}; the data begins with its own length */
+static int enum_add(struct univ *U, u32 pid, int vref, u32 dir, u32 value, const u8 *data, u32 len)
+{
+	u8 *v = vol_of_vref(U, vref, 0);
+	u32 size = data && len >= 4 ? *(const u32 *)data : 0, ref, nref = 0, dref = 0, total = 0, mine = 0;
+	u32 *slot, *e = 0, *last = 0, *lastslot = 0, *myslot = 0, *n;
+
+	if (!v || len < size) return (-35);
+	for (slot = (u32 *)(v + 0x138); (ref = *slot) != 0; slot = e + 4) {
+		e = (u32 *)univ_addr(U, ref);
+		if (!e) return (-35);
+		if (e[1] == dir) {
+			u32 *old = e[3] ? (u32 *)univ_addr(U, e[3]) : 0;
+			u32 osize = old ? *old : 0;
+			int same = size == osize && e[2] == value;
+
+			for (n = 0; same && (unsigned long)n < size; n = (u32 *)((unsigned long)n + 1)) same = ((u8 *)old)[(unsigned long)n] == data[(unsigned long)n];
+			if ((size || osize) && !same) {
+				u8 *d = size ? univ_alloc(U, size, &dref) : 0;
+
+				if (size && !d) return (-35);
+				if (d) mcopy(d, data, size);
+				e[3] = dref;
+			}
+			e[2] = value; e[0] = pid;
+			return (0);
+		}
+		if (e[0] == pid) { mine++; myslot = slot; }
+		last = e; lastslot = slot; total++;
+	}
+	n = (u32 *)univ_alloc(U, 0x14, &nref);
+	if (!n) return (-35);
+	n[0] = pid; n[1] = dir; n[2] = value; n[3] = 0;
+	if (size) {
+		u8 *d = univ_alloc(U, size, &n[3]);
+
+		if (!d) return (-35);
+		mcopy(d, data, size);
+	}
+	/* more than 24 entries: the oldest one leaves, the process's own oldest when it holds more than 4 */
+	if (mine > 4 && myslot) *myslot = ((u32 *)univ_addr(U, *myslot))[4];
+	else if (total >= 0x19 && last && lastslot) *lastslot = last[4];
+	n[4] = *(u32 *)(v + 0x138);
+	*(u32 *)(v + 0x138) = nref;
+	return (0);
+}
+static int enum_update(struct univ *U, int vref, u32 dir, const char *name)
+{
+	u8 *v = vol_of_vref(U, vref, 0), *node;
+	u32 ref, *slot, *e;
+
+	if (!v) return (-35);
+	slot = (u32 *)(v + 0x138);
+	while ((ref = *slot) != 0) {
+		e = (u32 *)univ_addr(U, ref);
+		if (!e) return (-35);
+		if (e[1] == dir) {
+			int kept = 0;
+
+			if (name && e[3]) {	/* the data: {length, count, offset of the names, name offsets[]}: the last name leaves when it is this one */
+				u32 *d = (u32 *)univ_addr(U, e[3]);
+
+				if (d && d[1] >= 2) {
+					u32 last = d[1] - 1;
+
+					if (streq((const char *)d + d[2] + d[3 + last] + 1, name)) { d[1] = last; kept = 1; }
+				}
+			}
+			node = node_by_id(U, v, dir, 0);
+			if (node) { node[0x13] &= 0xfc; *(u32 *)(node + 0x20) = 0; }
+			if (!kept) { *slot = e[4]; continue; }
+		}
+		e[2] = 0;
+		slot = e + 4;
+	}
+	return (0);
+}
+
+/* depth-first search of the node with an id below `dir`: its parent, and the path of names from `dir` */
+static u8 *node_search(struct univ *U, u8 *dir, u32 id, u8 **parent, char *path, u32 len, u32 max, int depth)
+{
+	u32 ref = *(u32 *)(dir + 0x18);
+
+	if (depth > 64) return (0);
+	while (ref && (int)ref >= 0) {
+		u32 *e = (u32 *)univ_addr(U, ref);
+		const char *nm;
+		u32 n, at = len;
+		u8 *found;
+
+		if (!e) break;
+		n = e[0] & 0x3ff;
+		nm = (const char *)univ_addr(U, e[1]);
+		if (path && nm) {
+			if (at + n + 2 > max) return (0);
+			if (at) path[at++] = '/';
+			mcopy(path + at, nm, n);
+			at += n;
+			path[at] = 0;
+		}
+		if (e[7] == id) { if (parent) *parent = dir; return ((u8 *)e); }
+		found = node_search(U, (u8 *)e, id, parent, path, at, max, depth + 1);
+		if (found) return (found);
+		if (path) path[len] = 0;
+		ref = e[3];
+	}
+	return (0);
+}
+/* _FSNodeGetPathFromFileIDInternal: the path below the root directory of the volume (id 1 is taken for 2) */
+static int path_of_id(struct univ *U, int vref, u32 id, char *path, u32 max)
+{
+	u8 *v = vol_of_vref(U, vref, 0), *root;
+
+	path[0] = 0;
+	if (!v) return (-35);
+	if (id == 1) id = 2;
+	root = node_by_id(U, v, 2, 0);
+	if (!root) return (-43);
+	if (id == 2) return (0);
+	return (node_search(U, root, id, 0, path, 0, max, 0) ? 0 : -43);
+}
+/* the entry of a path below the root directory, and its parent; 0 when it has none */
+static u8 *node_of_path(struct univ *U, u8 *v, const char *p, u8 **parent)
+{
+	u8 *cur = node_by_id(U, v, 2, 0), *up = 0;
+
+	while (cur && *p) {
+		u32 len = 0, hf = 0, prev, next;
+
+		while (p[len] && p[len] != '/') len++;
+		if (len) {
+			up = cur;
+			u32 h = name_hash((const u8 *)p, len, vol_case_sensitive(v), &hf);
+			cur = find_child(U, (u32 *)(cur + 0x18), (const u8 *)p, len, h, hf, &prev, &next);
+		}
+		p += len;
+		while (*p == '/') p++;
+	}
+	if (parent) *parent = up;
+	return (cur);
+}
+static void node_unlink(struct univ *U, u8 *parent, u8 *node)
+{
+	u32 prev = *(u32 *)(node + 8), next = *(u32 *)(node + 0xc);
+
+	if (prev) *(u32 *)(univ_addr(U, prev) + 0xc) = next; else *(u32 *)(parent + 0x18) = next;
+	if (next) *(u32 *)(univ_addr(U, next) + 8) = prev;
+}
+static void node_forget(struct univ *U, u8 *v, u8 *node, int depth)	/* the ids of an entry and of everything below it leave the id tree */
+{
+	u32 ref = *(u32 *)(node + 0x18), *slot;
+
+	while (depth < 64 && ref && (int)ref >= 0) {
+		u8 *e = univ_addr(U, ref);
+
+		if (!e) break;
+		node_forget(U, v, e, depth + 1);
+		ref = *(u32 *)(e + 0xc);
+	}
+	slot = tree_slot(U, (u32 *)(v + 0x28), *(u32 *)(node + 0x1c));
+	if (slot) *slot = 0;
+}
+/* a file operation that succeeded: without a second path the object is gone, with one it was renamed or moved; the entry keeps its id and children */
+static void object_changed(struct univ *U, int vref, const char *from, const char *to)
+{
+	u32 vr = 0, len, hf = 0, hash, prev = 0, next = 0, eref, nref = 0, at;
+	u8 *v = vol_of_vref(U, vref, &vr), *node, *parent = 0, *np, *nm;
+	const char *base = to;
+	static char dir[1024];
+
+	if (!v) return;
+	{ long tv[2] = { 0, 0 }; gettimeofday(tv, 0); *(u32 *)(v + 0xdc) = (u32)tv[0]; *(u32 *)(v + 0xe0) = (u32)tv[1] * 1000; }
+	node = node_of_path(U, v, from, &parent);
+	if (!node || !parent) return;
+	eref = *(u32 *)(node + 8) ? *(u32 *)(univ_addr(U, *(u32 *)(node + 8)) + 0xc) : *(u32 *)(parent + 0x18);
+	if (!to || !*to) {
+		node_unlink(U, parent, node);
+		node_forget(U, v, node, 0);
+		return;
+	}
+	for (at = 0; to[at]; at++) if (to[at] == '/') base = to + at + 1;
+	len = (u32)(base - to);
+	if (len >= sizeof dir) return;
+	mcopy(dir, to, len);
+	dir[len ? len - 1 : 0] = 0;
+	np = node_of_path(U, v, dir, 0);
+	if (!np) { node_unlink(U, parent, node); node_forget(U, v, node, 0); return; }	/* moved below a directory that has no entry: nothing to keep it under */
+	len = (u32)slen(base);
+	nm = univ_alloc(U, len, &nref);
+	if (!nm) return;
+	mcopy(nm, base, len);
+	node_unlink(U, parent, node);
+	hash = name_hash((const u8 *)base, len, vol_case_sensitive(v), &hf);
+	{	/* an entry already under the new name is replaced */
+		u8 *old = find_child(U, (u32 *)(np + 0x18), (const u8 *)base, len, hash, hf, &prev, &next);
+
+		if (old && old != node) { node_unlink(U, np, old); node_forget(U, v, old, 0); }
+		find_child(U, (u32 *)(np + 0x18), (const u8 *)base, len, hash, hf, &prev, &next);
+	}
+	*(u32 *)node = hash;
+	*(u32 *)(node + 4) = nref;
+	*(u32 *)(node + 0x10) = (*(u32 *)(node + 0x10) & ~0x50000000u) | hf;
+	*(u32 *)(node + 8) = prev;
+	*(u32 *)(node + 0xc) = next;
+	if (prev) *(u32 *)(univ_addr(U, prev) + 0xc) = eref; else *(u32 *)(np + 0x18) = eref;
+	if (next) *(u32 *)(univ_addr(U, next) + 8) = eref;
+}
+
+#define NTRANS 256
+static struct trans { u32 id, pid; int vref, used, completed; char from[1024], to[1024]; } trans[NTRANS];
+static u32 next_trans = 1;
+static int trans_begin(struct univ *U, u32 pid, int vref, u32 id1, const char *name1, u32 id2, const char *name2, u32 *idout, char *from, char *to, int *exists)
+{
+	static int oldest;
+	struct trans *t;
+	int kr, i;
+	u32 at;
+
+	from[0] = to[0] = 0;
+	*exists = 0;
+	if (!*name1) name1 = 0;
+	if (!*name2) name2 = 0;
+	if (id1 == 2 ? (!name1 || id2 == 1) : (id1 == 1 || id2 == 1)) return (-36);
+	if (!id1 && !name1) return (-35);
+	kr = path_of_id(U, vref, id1, from, 1024);
+	if (kr) return (kr);
+	if (name1) {
+		at = (u32)slen(from);
+		if (at + slen(name1) + 2 >= 1024) return (-37);
+		if (at) from[at++] = '/';
+		mcopy(from + at, name1, slen(name1) + 1);
+	}
+	if (name2 || id2) {
+		kr = path_of_id(U, vref, id2 ? id2 : id1, to, 1024);
+		if (kr) return (kr);
+		if (name2) {
+			at = (u32)slen(to);
+			if (at + slen(name2) + 2 >= 1024) return (-37);
+			if (at) to[at++] = '/';
+			mcopy(to + at, name2, slen(name2) + 1);
+		}
+	} else {
+		u8 *v = vol_of_vref(U, vref, 0);
+
+		*exists = v && name1 && node_of_path(U, v, from, 0) != 0;
+	}
+	for (i = 0; i < NTRANS && trans[i].used; i++) { }
+	if (i == NTRANS) { i = oldest; oldest = (oldest + 1) % NTRANS; }
+	t = &trans[i];
+	t->used = 1; t->completed = 0; t->pid = pid; t->vref = vref; t->id = next_trans++;
+	mcopy(t->from, from, slen(from) + 1);
+	mcopy(t->to, to, slen(to) + 1);
+	*idout = t->id;
+	return (0);
+}
+/* result 0: the operation succeeded: every universe the process is connected to is updated and the record stays; else the record is dropped */
+static int trans_end(u32 pid, u32 id, u32 result)
+{
+	int i, u;
+
+	for (i = 0; i < NTRANS; i++) if (trans[i].used && trans[i].id == id && trans[i].pid == pid) break;
+	if (i == NTRANS) return (-50);
+	if (result) { trans[i].used = 0; return (0); }
+	if (!trans[i].completed)
+		for (u = 0; u < NUNIV; u++)
+			if (univs[u].used && conn_find(pid, univs[u].uid))
+				object_changed(&univs[u], trans[i].vref, trans[i].from, trans[i].to);
+	trans[i].completed = 1;
+	return (0);
+}
+
 /* the request loop on a receive right (the service port, checked in with launchd by main, or made by csd-selftest) */
 int
 csd_serve(u32 port)
@@ -1694,6 +1978,59 @@ csd_serve(u32 port)
 			buf[2] = 0;				/* the reply right is used */
 			mach_msg_destroy(buf); continue;
 		}
+		case 17036:				/* FileIDTree UpdateDirCache(uid, vref, directory id, name) */
+		case 17039: {				/* AddEnumerationCacheEntry(uid, vref, directory id, value, data) */
+			u32 want = id == 17036 ? 0x44 : 0x48, su, count, ok = 0;
+			u64 addr;
+
+			if (!(buf[0] & 0x80000000u) || buf[6] != 1 || size != want) { reply_simple(rep, buf, 0x24, -304); mach_msg(rep, 1, rep[1], 0, 0, 0, 0); mach_msg_destroy(buf); continue; }
+			mcopy(&addr, buf + 7, 8);
+			su = buf[13];
+			count = buf[id == 17036 ? 16 : 17];
+			if (conn_find(pid, su)) {
+				struct univ *U = univ_for_uid(su);
+
+				if (U && id == 17036) ok = enum_update(U, (short)buf[14], buf[15], count && addr && !((const char *)addr)[count - 1] ? (const char *)addr : 0) == 0;
+				else if (U) ok = enum_add(U, pid, (short)buf[14], buf[15], buf[16], (const u8 *)addr, count) == 0;
+			}
+			if (addr && count) mach_vm_deallocate(mach_task_self_, addr, count);
+			reply_simple(rep, buf, 0x28, 0); rep[9] = ok; break;
+		}
+		case 17037: {				/* BeginTransaction(uid, x, vref, id1, name1, id2, name2, max1, max2): the two paths and the transaction id */
+			static char n1[1024], n2[1024], from[1024], to[1024];
+			const u8 *b = (const u8 *)buf;
+			u32 l1, l2 = 0, p1, id2 = 0, tid = 0, c1 = 0, c2 = 0, i2;
+			u64 a1 = 0, a2 = 0;
+			int exists = 0, ok = 0;
+
+			l1 = size >= 0x38 ? buf[13] : 0xffffffffu;
+			p1 = (l1 + 3) & ~3u;
+			if (l1 && l1 <= 1024 && 0x38 + p1 + 12 <= size) { id2 = *(const u32 *)(b + 0x38 + p1); l2 = *(const u32 *)(b + 0x38 + p1 + 8); }
+			if (!l2 || l2 > 1024 || size != 0x4c + p1 + ((l2 + 3) & ~3u)) { reply_simple(rep, buf, 0x24, -304); break; }
+			mcopy(n1, b + 0x38, l1); n1[l1 - 1] = 0;
+			mcopy(n2, b + 0x38 + p1 + 12, l2); n2[l2 - 1] = 0;
+			if (conn_find(pid, buf[8])) {
+				struct univ *U = univ_for_uid(buf[8]);
+
+				ok = U && trans_begin(U, pid, (short)buf[10], buf[11], n1, id2, n2, &tid, from, to, &exists) == 0;
+			}
+			if (ok) {
+				c1 = from[0] ? (u32)slen(from) + 1 : 0;
+				c2 = to[0] ? (u32)slen(to) + 1 : 0;
+				if (c1 && !mach_vm_allocate(mach_task_self_, &a1, c1, 1)) mcopy((void *)a1, from, c1); else c1 = 0;
+				if (c2 && !mach_vm_allocate(mach_task_self_, &a2, c2, 1)) mcopy((void *)a2, to, c2); else c2 = 0;
+			}
+			for (i2 = 0; i2 < 32; i2++) rep[i2] = 0;
+			rep[0] = 0x80000012; rep[1] = 0x58; rep[2] = buf[2]; rep[5] = id + 100; rep[6] = 2;
+			mcopy(rep + 7, &a1, 8); rep[9] = a1 ? 0x01000101 : 0x01000100; rep[10] = c1;	/* out of line, given away */
+			mcopy(rep + 11, &a2, 8); rep[13] = a2 ? 0x01000101 : 0x01000100; rep[14] = c2;
+			rep[16] = 1;								/* NDR */
+			rep[17] = tid; rep[18] = c1; rep[19] = c2; rep[20] = (u32)exists; rep[21] = (u32)ok;
+			break;
+		}
+		case 17038:				/* EndTransaction(transaction id, result) */
+			if (size != 0x28) { reply_simple(rep, buf, 0x24, -304); break; }
+			reply_simple(rep, buf, 0x28, 0); rep[9] = trans_end(pid, buf[8], buf[9]) == 0; break;
 		default:				/* no reply, as Apple's (the kernel sends the caller a send-once notification, id 71, when the right is destroyed) */
 			mach_msg_destroy(buf); continue;
 		}
