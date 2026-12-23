@@ -15,7 +15,8 @@ jobs:
         run: |
           export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
           sh darwin/coreservicesd/build.sh out
-          file out/coreservicesd out/csd-probe
+          file out/coreservicesd out/csd-probe out/csd-univ out/csd-selftest out/csd-capi
+          strings out/csd-capi | grep -q CORESERVICESD_SERVICE_NAME
           strings out/coreservicesd | grep -q 'com.apple.CoreServices.coreservicesd'
       - name: The job plist is valid and has the Mac's service name
         run: python3 -c "import plistlib; d=plistlib.load(open('darwin/coreservicesd/launchd/com.apple.coreservicesd.plist','rb')); assert d['Label']=='com.apple.coreservicesd' and 'com.apple.CoreServices.coreservicesd' in d['MachServices']"
