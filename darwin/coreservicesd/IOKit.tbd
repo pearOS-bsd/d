@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit'
+current-version: 1
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ _IOBSDNameMatching, _IOServiceGetMatchingService, _IOObjectRelease, _IOObjectConformsTo, _IORegistryEntrySearchCFProperty, _IORegistryEntryCreateCFProperty, _IORegistryEntryGetParentEntry, _IORegistryEntryGetParentIterator, _IORegistryEntryCreateIterator, _IOIteratorNext, _IOIteratorIsValid, _IOIteratorReset ]
+...

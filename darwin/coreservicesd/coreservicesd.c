@@ -60,6 +60,7 @@ struct univ {
 	u32 uid;
 	int used;
 };
+static struct univ *g_sys;
 static u32 dom_bs(u32 d) { static const u32 t[3] = { 8, 0x40, 0x200 }; return (d < 3 ? t[d] : 0x1000); }
 static u32 seg_entries(u32 s) { return 512u << (s < 14 ? s : 14); }
 static u32 mkref(u32 d, u32 s, u32 i) { return (d << 29) | (s << 23) | i; }
@@ -254,6 +255,17 @@ found:
 }
 
 /* ---- the FileIDTree root, the volume records ----------------------------------------------------------------------------------------------------------------------- */
+extern int open(const char *path, int flags, ...);
+extern int ioctl(int fd, unsigned long req, ...);
+static int fse_fd = -2;
+static u64 fsevents_id(void)	/* the event id of /dev/fsevents (FSEVENTS_GET_CURRENT_ID), 0 when the device is not there */
+{
+	u64 id = 0;
+
+	if (fse_fd == -2) fse_fd = open("/dev/fsevents", 0);
+	if (fse_fd < 0 || ioctl(fse_fd, 0x40087367UL, &id) != 0) return (0);
+	return (id);
+}
 static u8 *fit_root(struct univ *U)
 {
 	u32 *rr = (u32 *)(U->rootent + 4), r = 0;
@@ -267,7 +279,7 @@ static u8 *fit_root(struct univ *U)
 	if (!tree_init(U, (u32 *)e) || !tree_init(U, (u32 *)(e + 0x24))) return (0);
 	*(u64 *)(e + 0x48) = 0;
 	*(u32 *)(e + 0x50) = 100;
-	*(u64 *)(e + 0x54) = 0;
+	*(u64 *)(e + 0x54) = (U == g_sys || !g_sys) ? fsevents_id() : 0;	/* a user universe takes the system's at the first sync */
 	return (univ_addr(U, *rr));
 }
 static u32 mkstring(struct univ *U, const char *s)
@@ -375,6 +387,242 @@ static int cap_word(const char *path, const u8 *st, u32 *out_flags, u32 *attrs_o
 	return (1);
 }
 
+/* ---- IOKit and DiskArbitration: _FSNode_FillIOKitProperties, __GetIOKitDeviceTypeFromDeviceID, _FSNode_FillIOKitDiskImageProperties ---------------------------------------------- */
+typedef const void *cfref;
+extern cfref CFStringCreateWithCString(cfref alloc, const char *s, u32 enc);
+extern cfref CFDictionaryGetValue(cfref d, cfref k);
+extern void CFDictionarySetValue(cfref d, cfref k, cfref v);
+extern long CFStringCompare(cfref a, cfref b, u64 opts);
+extern u8 CFStringGetCString(cfref s, char *buf, long size, u32 enc);
+extern void CFRelease(cfref r);
+extern u8 CFBooleanGetValue(cfref b);
+extern u64 CFGetTypeID(cfref r);
+extern u64 CFBooleanGetTypeID(void);
+extern u64 CFNumberGetTypeID(void);
+extern u64 CFStringGetTypeID(void);
+extern u64 CFDataGetTypeID(void);
+extern cfref CFStringCreateFromExternalRepresentation(cfref alloc, cfref data, u32 enc);
+extern cfref CFURLCreateWithString(cfref alloc, cfref s, cfref base);
+extern u8 CFURLGetFileSystemRepresentation(cfref url, u8 resolve, char *buf, long size);
+extern void *IOBSDNameMatching(u32 master, u32 options, const char *name);
+extern u32 IOServiceGetMatchingService(u32 master, void *matching);
+extern int IOObjectRelease(u32 o);
+extern u32 IOObjectConformsTo(u32 o, const char *cls);
+extern cfref IORegistryEntrySearchCFProperty(u32 e, const char *plane, cfref key, cfref alloc, u32 opts);
+extern cfref IORegistryEntryCreateCFProperty(u32 e, cfref key, cfref alloc, u32 opts);
+extern int IORegistryEntryGetParentEntry(u32 e, const char *plane, u32 *parent);
+extern int IORegistryEntryGetParentIterator(u32 e, const char *plane, u32 *it);
+extern int IORegistryEntryCreateIterator(u32 e, const char *plane, u32 opts, u32 *it);
+extern u32 IOIteratorNext(u32 it);
+extern u32 IOIteratorIsValid(u32 it);
+extern void IOIteratorReset(u32 it);
+extern cfref DASessionCreate(cfref alloc);
+extern cfref DADiskCreateFromBSDName(cfref alloc, cfref session, const char *name);
+extern cfref DADiskCopyDescription(cfref disk);
+extern cfref kDADiskDescriptionMediaEncryptedKey;
+#define UTF8 0x08000100u
+static cfref K(const char *s) { return (CFStringCreateWithCString(0, s, UTF8)); }
+
+static u32 io_object(const char *bsd, const char *cls)	/* _FSNode_identifierToIOKitObject: the IOMedia of the BSD name, or its parent that conforms to cls */
+{
+	void *m = IOBSDNameMatching(0, 0, bsd);
+	u32 o, par = 0;
+	cfref a, b;
+
+	if (!m) return (0);
+	a = K("IOProviderClass"); b = K("IOMedia");
+	CFDictionarySetValue(m, a, b); CFRelease(a); CFRelease(b);
+	o = IOServiceGetMatchingService(0, m);
+	if (!cls || !o) return (o);
+	if (IORegistryEntryGetParentEntry(o, "IOService", &par) != 0) { IOObjectRelease(o); return (0); }
+	for (;;) {
+		if (IOObjectConformsTo(par, cls)) { IOObjectRelease(o); return (par); }
+		IOObjectRelease(o); o = par;
+		if (IORegistryEntryGetParentEntry(o, "IOService", &par) != 0) { IOObjectRelease(o); return (0); }
+	}
+}
+static u32 io_parent_of_class(u32 obj, const char *cls)	/* _FSNode_IOKitObjectFindParentOfClass */
+{
+	u32 it = 0, e, found = 0;
+
+	if (IORegistryEntryCreateIterator(obj, "IOService", 3, &it) != 0) return (0);
+	if (!IOIteratorIsValid(it)) IOIteratorReset(it);
+	while ((e = IOIteratorNext(it)) != 0) { if (IOObjectConformsTo(e, cls)) { found = e; break; } IOObjectRelease(e); }
+	if (it) IOObjectRelease(it);
+	return (found);
+}
+static int cf_is_string(cfref v) { return (CFGetTypeID(v) == CFStringGetTypeID()); }
+static int cfstr_eq(cfref v, const char *s, u64 opts) { cfref k = K(s); long r = CFStringCompare(v, k, opts); CFRelease(k); return (r == 0); }
+static int ipod_entry(u32 e)		/* _IsDeviceiPodFromEntry (as Apple's: the vendor test compares the product string again) */
+{
+	u32 nub = io_parent_of_class(e, "IOSCSIPeripheralDeviceNub");
+	int r = 0;
+
+	if (nub) {
+		cfref k = K("Product Identification"), p = IORegistryEntryCreateCFProperty(nub, k, 0, 0);
+
+		CFRelease(k);
+		if (p) {
+			if (cf_is_string(p) && cfstr_eq(p, "iPod", 1)) {
+				cfref k2 = K("Vendor Identification"), v = IORegistryEntryCreateCFProperty(nub, k2, 0, 0);
+
+				CFRelease(k2);
+				if (v) { r = cf_is_string(v) ? cfstr_eq(p, "Apple", 1) : 0; CFRelease(v); }
+			}
+			CFRelease(p);
+		}
+		IOObjectRelease(nub);
+	}
+	return (r);
+}
+static u32 io_device_type(u32 flag0, const char *bsd)		/* __GetIOKitDeviceTypeFromDeviceID: 'hdsk' for a disk, 'cddr', 'dvdr', 'rmov', 'fire', 'iPod', 'flpy', 'bd  ' */
+{
+	u32 o, drv, par = 0, it = 0, res = 0x6864736b;
+	int cd = 0, dvd = 0;
+
+	if (!bsd) return (0x3f3f3f3f);
+	o = io_object(bsd, 0);
+	for (;;) {
+		if (!o) return (flag0 ? 0x63646472 : 0x6864736b);
+		if (IOObjectConformsTo(o, "IOCDMedia")) cd = 1;
+		if (IOObjectConformsTo(o, "IODVDMedia")) dvd = 1;
+		if (IORegistryEntryGetParentIterator(o, "IOService", &it) != 0) { IOObjectRelease(o); return (flag0 ? 0x63646472 : 0x6864736b); }
+		IOObjectRelease(o);
+		o = IOIteratorNext(it); IOObjectRelease(it);
+		if (!o) return (flag0 ? 0x63646472 : 0x6864736b);
+		if (IOObjectConformsTo(o, "IOBlockStorageDriver")) break;
+	}
+	drv = o;
+	if (!flag0) {
+		u32 n = drv;
+
+		for (;;) {
+			int hit = IOObjectConformsTo(n, "IOATADevice") || IOObjectConformsTo(n, "IOATAPIDevice") || IOObjectConformsTo(n, "IOSCSIDevice");
+
+			if (!hit && IOObjectConformsTo(n, "IOUSBDevice")) { res = 0x726d6f76; hit = 1; }
+			else if (!hit && IOObjectConformsTo(n, "IOFireWireDevice")) { res = 0x66697265; hit = 1; }
+			if (hit) { if (n != drv) IOObjectRelease(n); break; }
+			if (IORegistryEntryGetParentEntry(n, "IOService", &par) != 0) { res = 0x3f3f3f3f; if (n != drv) IOObjectRelease(n); break; }
+			if (n != drv) IOObjectRelease(n);
+			n = par;
+			if (!n) { res = 0x3f3f3f3f; break; }
+		}
+		IOObjectRelease(drv);
+		if (res != 0x3f3f3f3f) return (res);
+		return (0x6864736b);
+	}
+	{
+		u32 r5, r7;
+		int sel;
+
+		if (IOObjectConformsTo(drv, "IOBDBlockStorageDriver")) { sel = !(dvd ? 0 : 1); r5 = 0x63646472; r7 = 0x62642020; (void)sel; res = dvd ? 0x64766420 : 0x62642020; }
+		else if (IOObjectConformsTo(drv, "IODVDBlockStorageDriver")) { res = cd ? 0x63646472 : 0x64766420; }
+		else if (IOObjectConformsTo(drv, "IOCDBlockStorageDriver")) res = 0x63646472;
+		else if (IOObjectConformsTo(drv, "IOMOBlockStorageDriver")) res = 0x726d6f76;
+		else res = ipod_entry(drv) ? 0x69506f64 : 0x666c7079;
+		(void)r5; (void)r7;
+		IOObjectRelease(drv);
+		return (res);
+	}
+}
+/* flags: the info flags word (byte 0: 4/8/0xc internal/external, 3/2 ejectable/removable, 0x20 disk image); returns 1 when the IOMedia was found */
+static int fill_iokit(struct univ *U, const char *bsd, u32 *flags, u8 *info)
+{
+	u32 o = io_object(bsd, 0), nub;
+	cfref k, d, v;
+	char buf[1024];
+
+	if (!o) return (0);
+	k = K("Protocol Characteristics"); d = IORegistryEntrySearchCFProperty(o, "IOService", k, 0, 3); CFRelease(k);
+	if (d) {
+		cfref lk = K("Physical Interconnect Location");
+
+		v = CFDictionaryGetValue(d, lk); CFRelease(lk);
+		if (v) { if (cfstr_eq(v, "Internal/External", 0)) *flags |= 0xc; else if (cfstr_eq(v, "Internal", 0)) *flags |= 4; else if (cfstr_eq(v, "External", 0)) *flags |= 8; }
+		CFRelease(d);
+	}
+	k = K("IOMediaIcon"); d = IORegistryEntrySearchCFProperty(o, "IOService", k, 0, 3); CFRelease(k);
+	if (d) {
+		cfref k1 = K("IOBundleResourceFile"), k2 = K("CFBundleIdentifier"), a = CFDictionaryGetValue(d, k1), b = CFDictionaryGetValue(d, k2);
+
+		if (a && b) {
+			if (CFStringGetCString(a, buf, sizeof buf, UTF8)) *(u32 *)(info + 0xf0) = mkstring(U, buf);
+			if (CFStringGetCString(b, buf, sizeof buf, UTF8)) *(u32 *)(info + 0xf4) = mkstring(U, buf);
+		}
+		CFRelease(k1); CFRelease(k2); CFRelease(d);
+	}
+	k = K("Ejectable"); v = IORegistryEntryCreateCFProperty(o, k, 0, 0); CFRelease(k);
+	if (v) { u64 t = CFGetTypeID(v); if ((t == CFBooleanGetTypeID() || t == CFNumberGetTypeID()) && CFBooleanGetValue(v)) *flags |= 3; CFRelease(v); }
+	k = K("Removable"); v = IORegistryEntryCreateCFProperty(o, k, 0, 0); CFRelease(k);
+	if (v) { u64 t = CFGetTypeID(v); if ((t == CFBooleanGetTypeID() || t == CFNumberGetTypeID()) && CFBooleanGetValue(v)) *flags |= 2; CFRelease(v); }
+	{	/* _FSNode_FillIOKitDiskImageProperties: a disk image (AppleDiskImageDevice: DiskImageURL, IOHDIXHDDrive: image-path) */
+		u32 im = io_parent_of_class(o, "AppleDiskImageDevice");
+
+		if (im) {
+			*flags |= 0x20;
+			k = K("DiskImageURL"); v = IORegistryEntryCreateCFProperty(im, k, 0, 0); CFRelease(k);
+			if (v) {
+				if (cf_is_string(v)) {
+					cfref url = CFURLCreateWithString(0, v, 0);
+
+					buf[0] = 0;
+					if (!url || !CFURLGetFileSystemRepresentation(url, 1, buf, sizeof buf)) CFStringGetCString(v, buf, sizeof buf, UTF8);
+					if (url) CFRelease(url);
+					*(u32 *)(info + 0xcc) = mkstring(U, buf);
+				}
+				CFRelease(v);
+			}
+			IOObjectRelease(im);
+		} else if ((im = io_parent_of_class(o, "IOHDIXHDDrive")) != 0) {
+			*flags |= 0x20;
+			k = K("image-path"); v = IORegistryEntryCreateCFProperty(im, k, 0, 0); CFRelease(k);
+			if (v) {
+				if (CFGetTypeID(v) == CFDataGetTypeID()) {
+					cfref s = CFStringCreateFromExternalRepresentation(0, v, UTF8);
+
+					if (s) { if (CFStringGetCString(s, buf, sizeof buf, UTF8)) *(u32 *)(info + 0xcc) = mkstring(U, buf); CFRelease(s); }
+				}
+				CFRelease(v);
+			}
+			IOObjectRelease(im);
+		}
+	}
+	nub = io_object(bsd, "IOSCSIPeripheralDeviceNub");
+	if (nub) {
+		cfref pk = K("Product Identification"), p = IORegistryEntryCreateCFProperty(nub, pk, 0, 0);
+
+		CFRelease(pk);
+		if (p) {
+			if (cf_is_string(p) && cfstr_eq(p, "iPod", 1)) {
+				cfref vk = K("Vendor Identification"), vv = IORegistryEntryCreateCFProperty(nub, vk, 0, 0);
+
+				CFRelease(vk);
+				if (vv) { if (cf_is_string(vv) && cfstr_eq(p, "Apple", 1)) *flags |= 0x100; CFRelease(vv); }
+			}
+			CFRelease(p);
+		}
+		IOObjectRelease(nub);
+	}
+	*(u32 *)(info + 0xc8) = io_device_type(*flags & 1, bsd);
+	IOObjectRelease(o);
+	return (1);
+}
+static int disk_encrypted(const char *mntfrom)
+{
+	cfref sess = DASessionCreate(0), disk, desc, v;
+	int r = 0;
+
+	if (!sess) return (0);
+	disk = DADiskCreateFromBSDName(0, sess, mntfrom);
+	if (disk) {
+		desc = DADiskCopyDescription(disk);
+		if (desc) { v = CFDictionaryGetValue(desc, kDADiskDescriptionMediaEncryptedKey); if (v) r = CFBooleanGetValue(v) != 0; CFRelease(desc); }
+		CFRelease(disk);
+	}
+	CFRelease(sess);
+	return (r);
+}
+
 /* IsPairedBootVolume: the capabilities of "/" have VOL_CAP_FMT_VOL_GROUPS; the data volume is then a mount of its own that does not get a record */
 static int paired_boot(void)
 {
@@ -402,7 +650,7 @@ static void fill_info(struct univ *U, u8 *info, u8 *st)
 
 	if ((st[0x41] & 0x40) && paired_boot() && statfs64(DATA_MOUNT, dst) == 0 && streq(DATA_MOUNT, (const char *)dst + 0x58)) {
 		dev = *(const u32 *)(dst + 0x30);
-		*(u32 *)(st + 0x40) = (*(const u32 *)(dst + 0x40) & 0xffefbfffu) | 0x4000;
+		/* the record keeps the flags of "/" (read-only, snapshot): the Mac's record has 0x4480d001, measured on the Mac VM and on the lab VM (research CORESERVICESD-WIRE.md) */
 		probe = DATA_MOUNT;
 	}
 	mzero(info, 0x110);
@@ -457,6 +705,16 @@ static void fill_info(struct univ *U, u8 *info, u8 *st)
 		*(u32 *)(info + 0xd4) = pc == -1 ? 0xff : (u32)(pc / 3);
 	}
 	if (!(st[0x41] & 0x10)) *(u32 *)(info + 0xc8) = 0x6e74776bu;	/* 'ntwk': a mount that is not local */
+	else {
+		const char *from = (const char *)st + 0x458;
+		const char *bsd = 0;
+
+		if (streq((const char *)st + 0x48, "lifs")) bsd = 0;		/* "lifs": the name has host:/path form, not handled */
+		else if (!(from[0] == '/' && from[1] == 'd' && from[2] == 'e' && from[3] == 'v' && from[4] == '/')) bsd = 0;
+		else { const char *q = from + 4; bsd = q + 1; }
+		if (bsd) fill_iokit(U, bsd, &flags, info);
+		if (disk_encrypted(from)) flags |= 0x4000u;
+	}
 	if (st[0x40] & 0x80) flags |= 0x8000u;
 	*(u32 *)(info + 0xc4) = flags;
 }
@@ -607,6 +865,9 @@ static u32 volume_add(struct univ *U, u8 *st, struct univ *S, u8 *src)
 	return (ref);
 }
 
+extern int gettimeofday(void *tv, void *tz);
+static long now_secs(void) { long tv[2] = { 0, 0 }; gettimeofday(tv, 0); return (tv[0]); }
+
 static void universe_sync(struct univ *U)
 {
 	static u8 sf[SF_SIZE * 32];
@@ -627,6 +888,201 @@ static void universe_sync(struct univ *U)
 	}
 }
 
+
+/* ---- node entries: names under a volume (_FSNodeEntry_AddChild, _FSNodeEntry_FindChildByName, _FileIDTree_GetChildIDFromNameInternal, _FSNodeEntry_GetByRelativePath) ---------- */
+/* A node entry is 0x28 bytes (the volume record itself is the entry of node 1): [0] hash | length, [1] reference of the name (not terminated), [2] previous and [3] next entry of the same
+   directory (sorted by [0]), [4] flags (type in the low bits, 0x10000000 ASCII hash, 0x40000000 case-sensitive), [5] reference of the volume record, [6] reference of the first child
+   (or of a node of the children tree), [7] file id.  The children of a directory are a chain sorted by [0]; Apple splits a chain of more than 16 entries into a tree by the top
+   nibbles of the hash (_InsertEntryInChildrenTree), which is not done here (CarbonCore reads both). */
+static u32 name_hash(const u8 *s, u32 len, int cs, u32 *flagsout)
+{
+	u8 low[1536];
+	const u8 *p = s;
+	u32 h = len, i, fl = 0x10000000u;
+	int ascii = 1;
+
+	if (!cs) {
+		if (len > sizeof low) len = sizeof low;
+		for (i = 0; i < len; i++) { u8 c = s[i]; if (c >= 0x80) { ascii = 0; break; } low[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+		if (ascii) p = low;
+		else { fl = 0; for (i = 0; i < len; i++) low[i] = (s[i] >= 'A' && s[i] <= 'Z') ? s[i] + 32 : s[i]; p = low; }	/* not ICU's lower-casing: names with non-ASCII bytes hash differently from Apple's */
+		len = (u32)h;
+		h = len;
+	}
+	if (len < 0x61) {
+		u32 n4 = len & ~3u;
+		for (i = 0; i < n4; i += 4) h = p[i + 3] + (u32)p[i + 2] * 0x101 + (u32)p[i + 1] * 0x10201 + (u32)p[i] * 0x1030301 + h * 0x4060401;
+		for (; i < len; i++) h = p[i] + h * 0x101;
+	} else {
+		u32 off, k, base[3];
+
+		base[0] = 0; base[1] = (len >> 1) - 16; base[2] = len - 32;
+		for (k = 0; k < 3; k++) for (off = 0; off < 32; off += 4) {
+			const u8 *q = p + base[k] + off;
+			h = q[3] + (u32)q[2] * 0x101 + (u32)q[1] * 0x10201 + (u32)q[0] * 0x1030301 + h * 0x4060401;
+		}
+	}
+	if (cs) fl += 0x40000000u;
+	if (flagsout) *flagsout = fl;
+	return ((h & 0xfffffc00u) | len);
+}
+static int ci_equal(const u8 *a, u32 la, const u8 *b, u32 lb)
+{
+	u32 i;
+
+	if (la != lb) return (0);
+	for (i = 0; i < la; i++) {
+		u8 x = a[i], y = b[i];
+		if (x >= 'A' && x <= 'Z') x += 32;
+		if (y >= 'A' && y <= 'Z') y += 32;
+		if (x != y) return (0);
+	}
+	return (1);
+}
+static int names_equal(const u8 *a, u32 la, const u8 *b, u32 lb, u32 flags)
+{
+	u32 i;
+
+	if (flags & 0x40000000u) { if (la != lb) return (0); for (i = 0; i < la; i++) if (a[i] != b[i]) return (0); return (1); }
+	return (ci_equal(a, la, b, lb));		/* case-insensitive; UCCompareTextNoLocale also folds accents and compatibility forms: not for non-ASCII here */
+}
+static int vol_case_sensitive(const u8 *vrec) { return ((*(const u32 *)(vrec + 0xe4) >> 11) & 1); }
+
+static u8 *node_by_id(struct univ *U, u8 *vrec, u32 id, u32 *refp)
+{
+	u32 ref;
+
+	if (id == *(u32 *)(vrec + 0x1c)) { if (refp) *refp = 0; return (vrec); }
+	ref = tree_find(U, (u32 *)(vrec + 0x28), id);
+	if (refp) *refp = ref;
+	return (ref ? univ_addr(U, ref) : 0);
+}
+/* the child of the directory whose first-child word is *root; prev / next: the neighbours by hash order (references) */
+static u8 *find_child(struct univ *U, u32 *root, const u8 *name, u32 len, u32 hash, u32 flags, u32 *prevref, u32 *nextref)
+{
+	u32 ref = *root, prev = 0;
+
+	while (ref && (int)ref >= 0) {
+		u32 *e = (u32 *)univ_addr(U, ref);
+		const u8 *en;
+
+		if (!e) break;
+		if (hash < e[0]) break;
+		if (e[0] == hash && (((e[4] ^ flags) >> 28) & 1) == 0 && (en = (const u8 *)univ_addr(U, e[1])) != 0 && names_equal(en, e[0] & 0x3ff, name, len, flags)) {
+			if (prevref) *prevref = prev;
+			if (nextref) *nextref = e[3];
+			return ((u8 *)e);
+		}
+		prev = ref;
+		ref = e[3];
+	}
+	if (prevref) *prevref = prev;
+	if (nextref) *nextref = ref;
+	return (0);
+}
+/* the file id of a new entry: the system universe counts (+0xc4 of the volume record, from 2; 0x10 at least below the root), a user universe asks the system universe (_SystemFileIDAllocator) */
+static u8 *child_get(struct univ *U, u8 *vrec, u32 vref, u8 *parent, const u8 *name, u32 len, u32 opts, u32 hflags, int create, u32 *idout);
+static u8 *add_child(struct univ *U, u8 *vrec, u32 vref, u8 *parent, const u8 *name, u32 len, u32 hash, u32 flags, u32 prevref, u32 nextref, u32 opts, u32 hflags)
+{
+	u32 eref = 0, id, *slot;
+	u32 *e = (u32 *)univ_alloc(U, 0x28, &eref), *w[1];
+	u8 *nm;
+	u32 nref = 0;
+
+	(void)w;
+	if (!e) return (0);
+	nm = univ_alloc(U, len, &nref);
+	if (!nm) return (0);
+	mcopy(nm, name, len);
+	mzero(e, 0x28);
+	e[0] = hash; e[1] = nref; e[4] = flags; e[5] = vref;
+	if (U == g_sys || !g_sys) {
+		u32 *cnt = (u32 *)(vrec + 0xc4);
+
+		if (*(u32 *)((u8 *)parent + 0x1c) != 1 && *cnt < 0x10) *cnt = 0x10;
+		for (;;) { id = *cnt; slot = tree_slot(U, (u32 *)(vrec + 0x28), id); if (!slot) return (0); if (*slot == 0) break; (*cnt)++; }
+		*cnt = id + 1;
+	} else {			/* the system universe has the entry first; its id is ours */
+		u32 sref = 0;
+		u8 *svrec = vol_by_dev(g_sys, *(u32 *)(vrec + 0x88), &sref), *sparent, *sc;
+		u32 sid = 0;
+
+		if (!svrec) return (0);
+		sparent = node_by_id(g_sys, svrec, *(u32 *)((u8 *)parent + 0x1c), 0);
+		if (!sparent) return (0);
+		sc = child_get(g_sys, svrec, sref, sparent, name, len, opts, hflags, 1, &sid);
+		if (!sc) return (0);
+		id = sid;
+		slot = tree_slot(U, (u32 *)(vrec + 0x28), id);
+		if (!slot) return (0);
+	}
+	e[7] = id;
+	*slot = eref;
+	/* _InsertEntryInChildrenTree */
+	e[2] = prevref; e[3] = nextref;
+	if (prevref) *(u32 *)(univ_addr(U, prevref) + 0xc) = eref;
+	if (nextref) *(u32 *)(univ_addr(U, nextref) + 0x8) = eref;
+	if (!prevref) *(u32 *)(parent + 0x18) = eref;
+	return ((u8 *)e);
+}
+/* _FileIDTree_GetChildIDFromNameInternal / one step of _FSNodeEntry_GetByRelativePath */
+static u8 *child_get(struct univ *U, u8 *vrec, u32 vref, u8 *parent, const u8 *name, u32 len, u32 opts, u32 hflags, int create, u32 *idout)
+{
+	u32 hf = 0, hash = name_hash(name, len, vol_case_sensitive(vrec), &hf), flags = opts | (hflags ? hf : 0), prev = 0, next = 0;
+	u8 *c = find_child(U, (u32 *)(parent + 0x18), name, len, hash, flags, &prev, &next);
+
+	if (!c && create) c = add_child(U, vrec, vref, parent, name, len, hash, flags, prev, next, opts, hflags);
+	if (c && idout) *idout = *(u32 *)(c + 0x1c);
+	return (c);
+}
+/* _FileIDTree_GetFileIDFromPathInternal: walk (and make) the entries of a relative path below node `parentid` */
+static int path_get(struct univ *U, int vref, u32 parentid, const char *path, u32 opts, u32 *idout)
+{
+	u8 *r = fit_root(U), *vrec, *cur;
+	u32 vr = r ? tree_find(U, (u32 *)r, (u32)-vref) : 0, cid;
+	const char *p = path;
+
+	vrec = vr ? univ_addr(U, vr) : 0;
+	if (!vrec || *(int *)(vrec + 0x4c) != -vref) return (-35);
+	cur = node_by_id(U, vrec, parentid, 0);
+	if (!cur) return (-43);
+	if (*p == '/') return (-36);
+	cid = *(u32 *)(cur + 0x1c);
+	while (*p) {
+		u32 len = 0;
+		const char *q;
+		int last;
+
+		while (p[len] && p[len] != '/') len++;
+		if (!len) { p++; continue; }
+		q = p + len;
+		while (*q == '/') q++;
+		last = (*q == 0);
+		cur = child_get(U, vrec, vr, cur, (const u8 *)p, len, last ? (opts & 7) : 2, 1, 1, &cid);
+		if (!cur) return (-36);
+		p = q;
+	}
+	*idout = cid;
+	return (0);
+}
+
+/* _FileIDTreeSetVolumeNameInternal for a volume that has no root child yet: the name string (+0x54) and the entry of the volume's root directory under node 1 (its id must be 2) */
+static int vcb_name(struct univ *U, u8 *rec, u32 vref, int vrefnum, const char *name)
+{
+	u32 id = 0, len = (u32)slen(name);
+	const char *cur = *(u32 *)(rec + 0x54) ? (const char *)univ_addr(U, *(u32 *)(rec + 0x54)) : 0;
+
+	if (!cur || !streq(cur, name)) *(u32 *)(rec + 0x54) = mkstring(U, name);
+	if (*(u32 *)(rec + 0x18) == 0) {
+		u8 *c = child_get(U, rec, vref, rec, (const u8 *)name, len, 0, 0, 1, &id);
+
+		(void)vrefnum;
+		if (!c) return (-36);
+		return (id == 2 ? 0 : -36);
+	}
+	return (0);
+}
+
 /* ---- clients: __SCShareUniverse, __SCMapSharedSegment, the 10052 / 10054 / 10053 requests -------------------------------------------------------------------------- */
 struct conn { int used; u32 pid, uid, task, flags; struct univ *U; u64 *per; u32 per_ref; u8 *H; u64 Hc; };
 #define NCONN 64
@@ -640,6 +1096,7 @@ static void universe_copy(struct univ *U, struct univ *S)
 	u8 *rec;
 
 	if (!S) return;
+	{ u8 *sr = fit_root(S), *ur = fit_root(U); if (sr && ur) *(u64 *)(ur + 0x54) = *(u64 *)(sr + 0x54); }
 	for (rec = vol_first(S); rec; rec = vol_next(S, rec)) volume_add(U, 0, S, rec);
 }
 
@@ -652,7 +1109,7 @@ static struct univ *univ_for_uid(u32 uid)
 		if (!univ_create(&univs[i], uid)) return (0);
 		univs[i].used = 1;
 		if (!fit_root(&univs[i])) return (0);
-		if (uid == 0) universe_sync(&univs[i]);
+		if (uid == 0) { g_sys = &univs[i]; universe_sync(&univs[i]); }
 		else universe_copy(&univs[i], univ_for_uid(0));
 		return (&univs[i]);
 	}
@@ -863,9 +1320,17 @@ csd_serve(u32 port)
 			mach_msg(rep, 1, rep[1], 0, 0, 0, 0);
 			continue;
 		}
-		case 17020:				/* FileIDTree GetCurrentFModWatchEventID: the FSEvents id (ioctl on the fsevents device; 0 when it cannot be read, as Apple's) */
-			reply_simple(rep, buf, 0x2c, 0); break;
-		case 17022: {				/* GetBootGUID: a random UUID made at the first request, one byte per word; word 0x64 = 1 */
+		case 17020:				/* FileIDTree GetCurrentFModWatchEventID: the FSEvents id (ioctl on /dev/fsevents; 0 when it cannot be read, as Apple's) */
+			reply_simple(rep, buf, 0x2c, 0);
+			*(u64 *)((u8 *)rep + 0x24) = fsevents_id();
+			break;
+		case 17021:				/* ResetCurrentFModWatchEventID(uid-less, u64 id): the seed of the FSEvents watch; nothing is kept here */
+			if (size != 0x28) { reply_simple(rep, buf, 0x24, -304); break; }
+			reply_simple(rep, buf, 0x24, 0); break;
+		case 17019:				/* two routines of the subsystem that answer a header-only request with success (seen on Apple's: size 0x24, return code 0) */
+		case 17022:
+			reply_simple(rep, buf, 0x24, 0); break;
+		case 17023: {				/* GetBootGUID: a random UUID made at the first request, one byte per word; word 0x64 = 1 */
 			static u8 bg[16]; static int bgo;
 			u32 *rr = rep;
 
@@ -910,6 +1375,126 @@ csd_serve(u32 port)
 			}
 			*(u16 *)((u8 *)rep + 0x24) = (u16)vref;
 			*((u8 *)rep + 0x28) = (u8)ok;
+			break;
+		}
+		case 17027: {				/* InitVCBFields(uid, vref, name, create date, backup date, signature fields): the volume's name and its root node */
+			u32 cnt = buf[11], al = (cnt + 3) & ~3u;
+			struct conn *c = conn_find(pid, buf[8]);
+			u8 ok = 0;
+
+			if (size != al + 0x50 || cnt > 0x400) { reply_simple(rep, buf, 0x24, -309); mach_msg(rep, 1, rep[1], 0, 0, 0, 0); continue; }
+			{ u32 z; for (z = 0; z < cnt && ((const char *)(buf + 12))[z]; z++) ; if (z == cnt) { reply_simple(rep, buf, 0x24, -309); mach_msg(rep, 1, rep[1], 0, 0, 0, 0); continue; } }
+			reply_simple(rep, buf, 0x28, 0);
+			if (c && c->U) {
+				u32 *nm = buf + 12;
+				const char *name = (const char *)nm;
+				u8 *r = fit_root(c->U), *rec;
+				int vref = (short)buf[9];
+				u32 vr = r ? tree_find(c->U, (u32 *)r, (u32)-vref) : 0;
+				const u8 *f = (const u8 *)buf + 0x30 + al;
+
+				rec = vr ? univ_addr(c->U, vr) : 0;
+				if (rec && *(int *)(rec + 0x4c) == -vref) {
+					if (rec[0x113] & 0x10) ok = 1;
+					else if ((int)*(u32 *)(rec + 0x110) < 0 && name[0] && vcb_name(c->U, rec, vr, vref, name) == 0) {
+						mcopy(rec + 0xcc, f, 16);
+						*(u16 *)(rec + 0x124) = *(const u16 *)(f + 0x14);
+						*(u16 *)(rec + 0x126) = *(const u16 *)(f + 0x18);
+						*(u16 *)(rec + 0x128) = *(const u16 *)(f + 0x1c);
+						*(u32 *)(rec + 0x12c) = *(const u32 *)(f + 0x10);
+						rec[0x113] |= 0x10;
+						ok = 1;
+					}
+				}
+			}
+			*((u8 *)rep + 0x24) = ok;
+			break;
+		}
+		case 17033: {				/* GetByRelativePath(uid, vref, parent id, path, options): the file id of the entry, made when it is not there */
+			u32 cnt = buf[12], al = (cnt + 3) & ~3u, fid = 0;
+			struct conn *c = conn_find(pid, buf[8]);
+			u8 ok = 0;
+
+			if (size != al + 0x38 || cnt > 0x400) { reply_simple(rep, buf, 0x24, -300); mach_msg(rep, 1, rep[1], 0, 0, 0, 0); continue; }
+			{ u32 z; for (z = 0; z < cnt && ((const char *)(buf + 13))[z]; z++) ; if (z == cnt) { reply_simple(rep, buf, 0x24, -309); mach_msg(rep, 1, rep[1], 0, 0, 0, 0); continue; } }
+			reply_simple(rep, buf, 0x30, 0);
+			if (c && c->U && path_get(c->U, (short)buf[9], buf[10], (const char *)(buf + 13), buf[(0x34 + al) / 4] & 7, &fid) == 0) ok = 1;
+			*(u32 *)((u8 *)rep + 0x24) = ok ? fid : 0;
+			*(u32 *)((u8 *)rep + 0x28) = 0;
+			*((u8 *)rep + 0x2c) = ok;
+			break;
+		}
+		case 17028:				/* SyncVolumeInfo(uid, vref): the time of the last sync */
+		case 17029:				/* SetVolumeCapabilities(uid, vref, capability word) */
+		case 17030:				/* SetVolumeSupportedAttributes(uid, vref, 10 words) */
+		case 17031:				/* SetVolumeEncodingsMask(uid, vref, mask) */
+		case 17032:				/* ChangeVolumeFlags(uid, vref, set, clear) */
+		case 17034:				/* SetNodeType(uid, vref, id, type) */
+		case 17035: {				/* SetEntryValence(uid, vref, id, valence, time) */
+			static const u32 want[] = { 0x28, 0x2c, 0x50, 0x30, 0x30, 0x30, 0x34 };
+			u32 w = want[id <= 17032 ? id - 17028 : id - 17034 + 5];
+			struct conn *c = conn_find(pid, buf[8]);
+			u8 ok = 0, *rec = 0, *r;
+			int vref = (short)buf[9];
+			u32 vr;
+
+			if (size != w) { mach_msg_destroy(buf); continue; }
+			reply_simple(rep, buf, 0x28, 0);
+			if (id == 17032 && ((buf[10] | buf[11]) & 0xff7fc3ffu)) { *((u8 *)rep + 0x24) = 0x12; break; }
+			if (c && c->U) {
+				struct univ *U = c->U;
+
+				r = fit_root(U);
+				vr = r ? tree_find(U, (u32 *)r, (u32)-vref) : 0;
+				rec = vr ? univ_addr(U, vr) : 0;
+				if (rec && *(int *)(rec + 0x4c) != -vref) rec = 0;
+				if (id == 17032) {
+					struct univ *S = univ_for_uid(0);
+					int i;
+
+					if (!(buf[10] >> 23 & 1) && S) {		/* every universe: the system's and all users' */
+						ok = 1;
+						for (i = 0; i < NUNIV; i++) if (univs[i].used) {
+							u32 q = 0, *rr = (u32 *)fit_root(&univs[i]);
+							u8 *x = rr ? univ_addr(&univs[i], tree_find(&univs[i], rr, (u32)-vref)) : 0;
+							(void)q;
+							if (x && *(int *)(x + 0x4c) == -vref) *(u32 *)(x + 0x110) = (~buf[11] & *(u32 *)(x + 0x110)) | buf[10]; else if (&univs[i] == S) ok = 0;
+						}
+					} else if (rec) { *(u32 *)(rec + 0x110) = (~buf[11] & *(u32 *)(rec + 0x110)) | buf[10]; ok = 1; }
+				} else if (rec) {
+					switch (id) {
+					case 17028: { u32 tv[4]; (void)tv; *(u32 *)(rec + 0xc8) = (u32)now_secs(); ok = 1; break; }
+					case 17029:
+						if ((int)*(u32 *)(rec + 0x110) < 0 && *(u32 *)(rec + 0xe4) != buf[10]) break;
+						*(u32 *)(rec + 0xe4) = buf[10]; ok = 1; break;
+					case 17030:
+						if ((*(u32 *)(rec + 0x110) >> 30) & 1) break;
+						mcopy(rec + 0xe8, buf + 10, 40); *(u32 *)(rec + 0x110) |= 0x40000000u; ok = 1; break;
+					case 17031: *(u64 *)(rec + 0x130) |= *(u64 *)(buf + 10); ok = 1; break;
+					case 17034: case 17035: {
+						u32 nid = buf[10];
+						u8 *n;
+
+						if ((int)*(u32 *)(rec + 0x110) >= 0) break;
+						if (id == 17034 && nid - 1 < 2) break;
+						if (id == 17035 && nid == 1) break;
+						n = node_by_id(U, rec, nid, 0);
+						if (!n || n == rec) break;
+						if (id == 17034) *(u32 *)(n + 0x10) = (buf[11] & 7) | (*(u32 *)(n + 0x10) & 0xfffffff8u);
+						else {
+							u32 tm = buf[12], now = (u32)now_secs();
+
+							if (now == tm) tm = 0;
+							*(u32 *)(n + 0x20) = tm;
+							*(u32 *)(n + 0x10) = (*(u32 *)(n + 0x10) & 0xfcffffffu) + (now != buf[12] ? 0x1000000u : 0) + 0x2000000u;
+							*(u32 *)(n + 0x24) = buf[11];
+						}
+						ok = 1; break;
+					}
+					}
+				}
+			}
+			*((u8 *)rep + 0x24) = ok;
 			break;
 		}
 		default:				/* no reply, as Apple's (the kernel sends the caller a send-once notification, id 71, when the right is destroyed) */

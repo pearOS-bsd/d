@@ -90,6 +90,18 @@ int main(int argc, char **argv)
 	out("10054 kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" ret "); hex(m[8], 8); out(" addr "); out(m[9] || m[10] ? "set" : "0"); out(" flag "); hex(m[11] & 0xff, 2); out("\n");
 	if (kr || !(m[9] | m[10])) return (0);
 	H = (u64 *)(((u64)m[10] << 32) | m[9]);
+#ifndef CSD_LIB
+	if (argc > 3) {		/* scan: header-only requests for ids 17019 .. 17040: which ones answer, with what size */
+		u32 id;
+
+		for (id = 17019; id < 17041; id++) {
+			for (i = 0; i < 1024; i++) m[i] = 0;
+			kr = rpc(m, sess, 0x18, id, 0x1513);
+			out("scan "); hex(id, 5); out(" kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" ret "); hex(m[8], 8); out("\n");
+		}
+		return (0);
+	}
+#endif
 	out("H: "); for (i = 0; i < 9; i++) { out(" "); hex(H[i], 16); } out("\n");
 	root = (u64 *)H[0];
 	out("H+0x10 ref(info) "); hex(*(u32 *)((u8 *)H + 0x10), 8); out(" +0x14 "); hex(*(u32 *)((u8 *)H + 0x14), 8); out(" +0x28 "); hex(*(u32 *)((u8 *)H + 0x28), 8); out(" +0x2c "); hex(*(u32 *)((u8 *)H + 0x2c), 8);
@@ -144,11 +156,50 @@ int main(int argc, char **argv)
 		kr = rpc(m, sess, 0x28, 17025, 0x1513); out("17025 GetVRefNumForDevice dev "); hex(dev, 8); out(" kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" ret "); hex(m[8], 8); out(" vref "); hex(m[9] & 0xffff, 4); out(" ok "); hex(m[10] & 0xff, 2); out("\n");
 		for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[10] = 2; m[11] = '/';
 		kr = rpc(m, sess, 0x30, 17026, 0x1513); out("17026 GetVRefNumForMountPath / kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" ret "); hex(m[8], 8); out(" vref "); hex(m[9] & 0xffff, 4); out(" ok "); hex(m[10] & 0xff, 2); out("\n");
+		for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[9] = 0xff9c; m[11] = 9;
+		{ const char *nm = "Untitled"; for (i = 0; i < 8; i++) ((char *)(m + 12))[i] = nm[i]; }
+		m[0x3c / 4] = 0x6b2b8fddu; m[0x44 / 4] = 0x2e7f6588u; m[0x50 / 4] = 0x4244; m[0x54 / 4] = 0x4000; m[0x58 / 4] = 0x6375;
+		kr = rpc(m, sess, 0x5c, 17027, 0x1513); out("17027 InitVCBFields kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" ret "); hex(m[8], 8); out(" flag "); hex(m[9] & 0xff, 2); out("\n");
+		for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[9] = 0xff9c; m[10] = 0x00000800; m[11] = 0;
+		/* 17033: make the entries of a path, then print the chains along it (hash, flags, id, name) */
+		{
+			static const char *path = "System/Library/CoreServices/Finder.app";
+			u32 n = 39, al = (n + 3) & ~3u, par, ref;
+			u8 *vr = v ? addr_of(v) : 0, *cur = vr;
+			const char *p = path;
+
+			for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[9] = 0xff9c; m[10] = 2; m[12] = n;
+			cur = vr ? addr_of(*(u32 *)(vr + 0x18)) : 0;
+			for (i = 0; i < n; i++) ((char *)(m + 13))[i] = path[i];
+			m[(0x34 + al) / 4] = 0;
+			kr = rpc(m, sess, 0x38 + al, 17033, 0x1513); out("17033 GetByRelativePath kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" id "); hex(m[9], 8); out(" ok "); hex(m[11] & 0xff, 2); out("\n");
+			(void)par;
+			while (cur && *p) {
+				u32 len = 0, c = 0;
+
+				while (p[len] && p[len] != '/') len++;
+				ref = *(u32 *)(cur + 0x18);
+				out("  chain below node "); hex(*(u32 *)(cur + 0x1c), 4); out(":");
+				cur = 0;
+				while (ref && (int)ref >= 0 && c < 8) {
+					u32 *e = (u32 *)addr_of(ref);
+					u8 *nm;
+
+					if (!e) break;
+					nm = addr_of(e[1]);
+					out(" ["); hex(e[0], 8); out(" "); hex(e[4], 8); out(" id "); hex(e[7], 4); out(" "); if (nm) { u32 q; for (q = 0; q < (e[0] & 0x3ff) && q < 40; q++) { char ch[2]; ch[0] = (char)nm[q]; ch[1] = 0; out(ch); } } out("]");
+					if (nm && (e[0] & 0x3ff) == len) { u32 q, same = 1; for (q = 0; q < len; q++) if (nm[q] != (u8)p[q]) same = 0; if (same) cur = (u8 *)e; }
+					ref = e[3]; c++;
+				}
+				out("\n");
+				p += len; while (*p == '/') p++;
+			}
+		}
 		for (i = 0; i < 1024; i++) m[i] = 0;
-		kr = rpc(m, sess, 0x18, 17022, 0x1513); out("17022 GetBootGUID kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" flag "); hex(m[25] & 0xff, 2); out("\n");
+		kr = rpc(m, sess, 0x18, 17023, 0x1513); out("17023 GetBootGUID kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" flag "); hex(m[25] & 0xff, 2); out("\n");
 		for (i = 0; i < 1024; i++) m[i] = 0;
 		kr = rpc(m, sess, 0x18, 17020, 0x1513); out("17020 GetCurrentFModWatchEventID kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out("\n");
-		if (v) { u8 *r = addr_of(v); if (r) { out("volume vref now "); hex(*(u32 *)(r + 0x4c), 8); out("\n"); } }
+		if (v) { u8 *r = addr_of(v); if (r) { out("volume vref now "); hex(*(u32 *)(r + 0x4c), 8); out("\n"); dump("volume record after the requests", r, 0x15c); } }
 	}
 	return (0);
 }

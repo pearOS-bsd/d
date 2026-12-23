@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation'
+current-version: 1
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ _CFStringCreateWithCString, _CFDictionaryGetValue, _CFDictionarySetValue, _CFStringCompare, _CFStringGetCString, _CFRelease, _CFBooleanGetValue, _CFGetTypeID, _CFBooleanGetTypeID, _CFNumberGetTypeID, _CFStringGetTypeID, _CFDataGetTypeID, _CFStringCreateFromExternalRepresentation, _CFURLCreateWithString, _CFURLGetFileSystemRepresentation ]
+...

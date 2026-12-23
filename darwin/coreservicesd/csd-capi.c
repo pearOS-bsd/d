@@ -18,6 +18,7 @@ extern u32 mach_task_self_;
 extern int csd_serve(u32 port);
 extern void csd_set_log(int on);
 extern char *getenv(const char *);
+extern int getpid(void);
 extern int FSPathMakeRef(const u8 *path, void *ref, u8 *isDir);
 extern int FSGetVolumeInfo(i16 volume, u64 index, i16 *actual, u32 which, void *info, void *name, void *root);
 extern int FSGetCatalogInfo(const void *ref, u32 which, void *info, void *name, void *spec, void *parent);
@@ -36,9 +37,17 @@ int main(int argc, char **argv)
 	if (getenv("CSD_THREAD")) {
 		mach_port_allocate(mach_task_self_, 1, &svcport);
 		mach_port_insert_right(mach_task_self_, svcport, svcport, 20);
-		kr = bootstrap_register2(bootstrap_port, "com.pearos.cf4.capi", svcport, 0);
-		out("register kr "); hex((u32)kr, 8); out("\n");
-		setenv("CORESERVICESD_SERVICE_NAME", "com.pearos.cf4.capi", 1);
+		{
+			static char nm[64] = "com.pearos.cf4.capi.";
+			int k = 20, pid = getpid(), d = 1000000;
+
+			while (d > pid) d /= 10;
+			for (; d; d /= 10) nm[k++] = (char)('0' + (pid / d) % 10);
+			nm[k] = 0;
+			kr = bootstrap_register2(bootstrap_port, nm, svcport, 0);
+			out("register kr "); hex((u32)kr, 8); out("\n");
+			setenv("CORESERVICESD_SERVICE_NAME", nm, 1);
+		}
 		pthread_create(&t, 0, srv, 0);
 		usleep(1500000);
 	}
@@ -56,5 +65,18 @@ int main(int argc, char **argv)
 	for (t = 0; t < sizeof cat; t++) cat[t] = 0;
 	kr = FSGetCatalogInfo(ref, 0x1fffu, cat, name, 0, 0);
 	out("FSGetCatalogInfo / kr "); hex((u32)kr, 8); out(" info"); for (t = 0; t < 0x40; t++) { if (t % 16 == 0) out(" |"); hex(cat[t], 2); } out("\n");
+	for (i = 1; i < argc; i++) {	/* real paths: the reference (without its last, varying bytes), then the catalog info of it (node flags, parent, node id) */
+		static u8 r2[80], ci[256];
+		u8 d2 = 0;
+
+		for (t = 0; t < sizeof ci; t++) ci[t] = 0;
+		kr = FSPathMakeRef((const u8 *)argv[i], r2, &d2);
+		out("path "); out(argv[i]); out(": FSPathMakeRef kr "); hex((u32)kr, 8); out(" isdir "); hex(d2, 2); out(" ref"); for (t = 0; t < 12; t++) { out(" "); hex(r2[t], 2); }
+		if (kr == 0) {
+			kr = FSGetCatalogInfo(r2, 0x1cu, ci, 0, 0, 0);
+			out(" | FSGetCatalogInfo kr "); hex((u32)kr, 8); out(" info"); for (t = 0; t < 0x20; t++) { out(" "); hex(ci[t], 2); }
+		}
+		out("\n");
+	}
 	return (0);
 }
