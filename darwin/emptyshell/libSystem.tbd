@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ x86_64-macos ]
+install-name: '/usr/lib/libSystem.B.dylib'
+exports:
+  - targets: [ x86_64-macos ]
+    symbols: [ _printf, _dlopen, _dlsym, _dlerror, ___stack_chk_fail, ___stack_chk_guard, dyld_stub_binder, _fflush, ___stdoutp, _exit, _mach_vm_map, _pthread_create, _pthread_join, _pthread_self, _pthread_get_stackaddr_np, _pthread_get_stacksize_np, _getrlimit, _strcmp, _strtoul, _dladdr, ___stdoutp, _memcpy, _memset, _bzero, _fflush, _xpc_connection_create, _xpc_connection_create_mach_service, _bootstrap_look_up2, _bootstrap_look_up3, _write, _sleep ]
+...

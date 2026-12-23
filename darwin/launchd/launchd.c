@@ -333,8 +333,8 @@ static struct svc svcs[256];
 struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][320]; int nenv; char out[320], err[320]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; };
 /* The slots 0 .. JSTATIC-1 are the jobs of the plists (nljobs of them); JSTATIC .. NJOBS-1 are the instances of an XPC service with _MultipleInstances (WebKit's WebContent, Networking, GPU):
  * each look-up of the service by its bundle identifier (0x324) starts a new process with a port of its own (isinst, tmpl = the job it is a copy of, iport = its port). */
-#define	JSTATIC	64
-#define	NJOBS	128
+#define	JSTATIC	128
+#define	NJOBS	192
 #define	JLIVE(i)	((i) < nljobs || ((i) >= JSTATIC && ljobs[i].isinst))
 static struct ljob ljobs[NJOBS];
 static int nljobs;
@@ -911,10 +911,10 @@ main(int argc, char **argv, char **envp)
 		static const char *dflt[] = { "/usr/sbin/notifyd", 0 };
 		const char **progs = dflt;
 		int i, n = argc > 1 ? argc - 1 : 1;
-		static const char *given[100];
+		static const char *given[300];
 
 		if (argc > 1) {
-			for (i = 0; i < argc - 1 && i < 99; i++) given[i] = argv[i + 1];
+			for (i = 0; i < argc - 1 && i < 299; i++) given[i] = argv[i + 1];
 			given[i] = 0; progs = given;
 		}
 		for (i = 0; i < n && progs[i]; i++) {

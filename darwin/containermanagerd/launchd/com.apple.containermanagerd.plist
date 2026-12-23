@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- containermanagerd (github.com/pearOS-bsd/d, darwin/containermanagerd): the job of the Mac's /System/Library/LaunchAgents/com.apple.containermanagerd.plist (service
+     com.apple.containermanagerd, run as the user, started at the first look-up) with our program.  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.containermanagerd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/containermanagerd</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.containermanagerd</key>
+		<true/>
+	</dict>
+	<key>UserName</key>
+	<string>@USER@</string>
+</dict>
+</plist>

@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Label</key><string>com.apple.cfprefsd.xpc.daemon</string><key>MachServices</key><dict><key>com.apple.cfprefsd.daemon</key><true/></dict><key>ProgramArguments</key><array><string>/usr/sbin/cfprefsd</string></array></dict></plist>

@@ -1,0 +1,26 @@
+name: secinitd
+on:
+  push:
+    paths: ['darwin/secinitd/**', 'darwin/common/mcm.*', 'darwin/common/csent.*', '.github/workflows/secinitd.yml']
+  pull_request:
+    paths: ['darwin/secinitd/**', 'darwin/common/mcm.*', 'darwin/common/csent.*', '.github/workflows/secinitd.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the Mach-O daemon
+        run: CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1) sh darwin/secinitd/build.sh out
+      - name: Check the binary and the job
+        run: |
+          file out/secinitd | grep -q 'Mach-O 64-bit x86_64 executable'
+          OD=$(ls /usr/lib/llvm-*/bin/llvm-objdump | tail -1)
+          $OD --macho --dylibs-used out/secinitd | grep -q 'libSystem.B.dylib'
+          python3 -c "import plistlib; d=plistlib.load(open('darwin/secinitd/launchd/com.apple.secinitd.plist','rb')); assert d['Label']=='com.apple.secinitd' and 'com.apple.secinitd' in d['MachServices']"
+      - name: libSystem.tbd is up to date
+        run: |
+          cp darwin/secinitd/libSystem.tbd /tmp/before.tbd
+          sh darwin/secinitd/gen-tbd.sh
+          diff /tmp/before.tbd darwin/secinitd/libSystem.tbd

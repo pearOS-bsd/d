@@ -1,0 +1,43 @@
+kind	number	name	holder_on_a_mac	purpose	pearos_state
+host	0	HOST_SECURITY_PORT	kernel	kernel only	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	1	HOST_PORT	kernel	host_self(); every task	darwinator has host ports (not checked number by number)
+host	2	HOST_PRIV_PORT	kernel	root only (launchd, kextd, ...)	darwinator has host ports (not checked number by number)
+host	3	HOST_IO_MAIN_PORT	kernel	IOKit main port (IOMasterPort): every IOKit client	darwinator + d/IOKit (IOKit main port; not checked number by number)
+host	8	HOST_DYNAMIC_PAGER_PORT	dynamic_pager (com.apple.dynamic_pager)	swap management	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	9	HOST_AUDIT_CONTROL_PORT	auditd	audit control	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	10	HOST_USER_NOTIFICATION_PORT	kuncd (com.apple.UserNotificationCenter)	KUNC: kernel user notification alerts	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	11	HOST_AUTOMOUNTD_PORT	automountd	automount triggers	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	12	HOST_LOCKD_PORT	lockd	NFS locking	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	13	HOST_KTRACE_BACKGROUND_PORT	ktrace daemon	background ktrace	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	14	HOST_SEATBELT_PORT	sandboxd (Seatbelt)	sandbox violation reports	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	15	HOST_KEXTD_PORT	kextd / kernelmanagerd	kext load requests from the kernel	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	16	HOST_LAUNCHCTL_PORT	launchd	launchctl / host-level launchd control (HOST_CHUD_PORT is an alias)	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	17	HOST_UNFREED_PORT	(debug)	unfreed-memory reports	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	18	HOST_AMFID_PORT	amfid (MobileFileIntegrity)	code signature validation upcalls	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	19	HOST_GSSD_PORT	gssd	GSS-API for NFS/SMB	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	20	HOST_TELEMETRY_PORT	(telemetry)	kernel telemetry	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	21	HOST_ATM_NOTIFICATION_PORT	(ATM)	activity trace manager	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	22	HOST_COALITION_PORT	launchd/coalition	resource coalition notifications	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	23	HOST_SYSDIAGNOSE_PORT	sysdiagnosed	kernel-triggered sysdiagnose	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	24	HOST_XPC_EXCEPTION_PORT	launchd (libxpc)	XPC service crash/exception reports	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	25	HOST_CONTAINERD_PORT	containermanagerd	container upcalls (secinit/sandbox)	stand-in (containermanagerd name by lsd-stub; no host port)
+host	26	HOST_NODE_PORT	(node)	node special port	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	27	HOST_RESOURCE_NOTIFY_PORT	(jetsam/resource notify)	resource limit notifications	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	28	HOST_CLOSURED_PORT	closured	dyld closure building (older releases)	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	29	HOST_SYSPOLICYD_PORT	syspolicyd (com.apple.security.syspolicy)	Gatekeeper/notarization upcalls	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	30	HOST_FILECOORDINATIOND_PORT	filecoordinationd	file coordination upcalls	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	31	HOST_FAIRPLAYD_PORT	fairplayd	FairPlay	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	32	HOST_IOCOMPRESSIONSTATS_PORT	(iocompressionstats)	IO compression stats	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	33	HOST_MEMORY_ERROR_PORT	(memory error)	memory error reporting	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	34	HOST_MANAGEDAPPDISTD_PORT	managedappdistributiond	managed app distribution	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+host	35	HOST_DOUBLEAGENTD_PORT	doubleagentd (com.apple.filesystems.doubleagentd)	AppleDouble agent	not found: no host_get_special_port handler in darwinator/src/mach_ipc.c (grep 2026-12-23), to verify on the lab VM
+task	1	TASK_KERNEL_PORT	kernel		ours (darwinator)
+task	2	TASK_HOST_PORT	kernel		ours (darwinator)
+task	3	TASK_NAME_PORT	kernel		ours (darwinator)
+task	4	TASK_BOOTSTRAP_PORT	launchd (inherited by fork)		ours (darwinator + d/darwin/launchd; special ports are copied by fork)
+task	5	TASK_INSPECT_PORT	kernel		absent
+task	6	TASK_READ_PORT	kernel		absent
+task	7	TASK_SEATBELT_PORT	sandbox		slot exists (darwinator keeps special[1..7]); no sandbox yet
+task	9	TASK_ACCESS_PORT	kernel (task access)		absent
+task	10	TASK_DEBUG_CONTROL_PORT	debug control		absent
+task	11	TASK_RESOURCE_NOTIFY_PORT	resource notify		absent

@@ -33,3 +33,9 @@ jobs:
           grep -q 'char args\[8\]\[320\]' darwin/launchd/launchd.c
           for p in darwin/inputmethodkit/launchd/*.plist; do python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb')); assert d['Label'] and d['MachServices'] and d['Program'].startswith('/System/Library/') and d['UserName']=='@USER@'" "$p"; done
           python3 -c "import plistlib; d=plistlib.load(open('darwin/inputmethodkit/launchd/com.apple.hiservices-xpcservice.plist','rb')); assert len(d['Program'])>160"
+      - name: "Many job plists (the image loads about 65; was limited to 64 jobs and 99 command line items)"
+        run: |
+          # the run-time test (darwin/launchd/test/many-jobs.sh: 120 plists, a look-up of the last service starts the last job) needs a pearOS system with darwinator: run on the lab VM
+          sh -n darwin/launchd/test/many-jobs.sh
+          grep -q 'define.JSTATIC.128' darwin/launchd/launchd.c
+          grep -q 'given\[300\]' darwin/launchd/launchd.c

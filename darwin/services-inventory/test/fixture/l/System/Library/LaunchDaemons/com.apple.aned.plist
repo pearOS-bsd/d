@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Label</key><string>com.apple.aned</string><key>MachServices</key><dict><key>com.apple.aned</key><true/></dict><key>ProgramArguments</key><array><string>/usr/libexec/aned</string></array><key>LimitLoadToHardware</key><dict><key>arm64</key><array><string>1</string></array></dict></dict></plist>
