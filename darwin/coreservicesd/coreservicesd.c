@@ -461,11 +461,105 @@ static void fill_info(struct univ *U, u8 *info, u8 *st)
 	*(u32 *)(info + 0xc4) = flags;
 }
 
-/* _FSNode_VolumeMounted for a new volume of the system universe */
-static u32 volume_add(struct univ *U, u8 *st)
+/* ---- lookups in the trees and the volume list ------------------------------------------------------------------------------------------------------------------- */
+/* the value stored for key, 0 when there is none (no node is made) */
+static u32 tree_find(struct univ *U, u32 *t, u32 key)
+{
+	u32 d = t[0] & 7, top = t[d + 1], lev, cnt;
+	int bits;
+	u8 *node;
+
+	if (d) { if ((key >> ((0x20 - 4 * d) & 0x1f)) != 0) return (0); lev = d; } else lev = 0;
+	node = univ_addr(U, top & 0x7fffffffu);
+	if (!node || !(top & 0x80000000u)) return (0);
+	bits = (int)lev * -4 + 0x1c; cnt = 8 - lev;
+	for (;;) {
+		u32 ref = *(u32 *)(node + (u64)((key >> (bits & 0x1f)) & 0xf) * 4);
+
+		if (--cnt == 0) return (ref);
+		if (!ref || (int)ref >= 0) return (0);
+		node = univ_addr(U, ref & 0x7fffffffu);
+		if (!node) return (0);
+		bits -= 4;
+	}
+}
+static u8 *vol_by_ref(struct univ *U, u32 ref) { return (ref ? univ_addr(U, ref) : 0); }
+static u8 *vol_first(struct univ *U) { u8 *r = fit_root(U); return (r ? vol_by_ref(U, *(u32 *)(r + 0x48)) : 0); }
+static u8 *vol_next(struct univ *U, u8 *rec) { return (vol_by_ref(U, *(u32 *)(rec + 0xc))); }
+static const char *vol_str(struct univ *U, u32 ref) { return (ref ? (const char *)univ_addr(U, ref) : ""); }
+static u8 *vol_by_dev(struct univ *U, u32 dev, u32 *refp)
+{
+	u8 *r = fit_root(U);
+	u32 ref = r ? tree_find(U, (u32 *)(r + 0x24), dev) : 0;
+	u8 *rec = vol_by_ref(U, ref);
+
+	if (rec && *(u32 *)(rec + 0x88) == dev) { if (refp) *refp = ref; return (rec); }
+	return (0);
+}
+static u8 *vol_by_mount(struct univ *U, const char *path, u32 *refp)
+{
+	u8 *rec;
+	u8 *r = fit_root(U);
+	u32 ref;
+
+	if (!r) return (0);
+	for (ref = *(u32 *)(r + 0x48); ref; ref = *(u32 *)(rec + 0xc)) {
+		rec = vol_by_ref(U, ref);
+		if (!rec) break;
+		if (streq(vol_str(U, *(u32 *)(rec + 0xb0)), path)) { if (refp) *refp = ref; return (rec); }
+	}
+	return (0);
+}
+static u8 *vol_by_vref(struct univ *U, int vref)	/* _FileIDTree_FindVolumeRecord: the tree of the root entry holds the volume reference numbers (key = -vref) */
+{
+	u8 *r = fit_root(U);
+	u32 ref = r ? tree_find(U, (u32 *)r, (u32)-vref) : 0;
+	u8 *rec = vol_by_ref(U, ref);
+
+	return ((rec && *(int *)(rec + 0x4c) == -vref) ? rec : 0);
+}
+/* _FSNode_SetVolumeRefNumInternal */
+static int vref_set(struct univ *U, int vref, u8 *rec, u32 ref)
+{
+	u8 *r = fit_root(U);
+
+	if (*(u32 *)(rec + 0x4c) == 0) {
+		u32 *s = tree_slot(U, (u32 *)r, (u32)-vref);
+
+		if (!s) return (-35);
+		*s = ref;
+		*(int *)(rec + 0x4c) = -vref;
+	} else if ((short)(vref + (short)*(int *)(rec + 0x4c)) != 0) return (-36);
+	return (0);
+}
+/* _FileIDTreeGetVRefNumForVolumeRecordInternal: the volume reference number, given on first use (-100 for "/", the next free one else) */
+static int vref_of(struct univ *U, u8 *rec, u32 ref, short *out_vref)
+{
+	if (*(u32 *)(rec + 0x4c) == 0) {
+		const char *mp = vol_str(U, *(u32 *)(rec + 0xb0));
+
+		if (mp[0] == '/' && mp[1] == 0) {
+			if (vref_set(U, -100, rec, ref) != 0 || !*(u32 *)(rec + 0x4c)) return (-35);
+		} else {
+			u8 *r = fit_root(U);
+			u32 v5 = *(u32 *)(r + 0x50) + 1, v6 = ~*(u32 *)(r + 0x50);
+
+			while (vol_by_vref(U, (short)v6)) { v5++; if (v5 > 0x8000) v5 = 100; v6 = -v5; }
+			if (vref_set(U, (short)v6, rec, ref) != 0 || !*(u32 *)(rec + 0x4c)) return (-35);
+			*(u32 *)(r + 0x50) = v5;
+		}
+	}
+	if (out_vref) *out_vref = (short)-*(short *)(rec + 0x4c);
+	return (0);
+}
+
+/* _FSNode_VolumeMounted: a new volume record, from a statfs (the system universe) or copied from a record of the system universe (a user universe) */
+static void copy_string(struct univ *D, struct univ *S, u32 *dst, u32 sref) { *dst = sref ? mkstring(D, (const char *)univ_addr(S, sref)) : 0; }
+
+static u32 volume_add(struct univ *U, u8 *st, struct univ *S, u8 *src)
 {
 	u8 *r = fit_root(U), *rec;
-	u32 ref = 0, *s, dev, last;
+	u32 ref = 0, *s, last, dev;
 
 	if (!r) return (0);
 	rec = univ_alloc(U, 0x15c, &ref);
@@ -473,8 +567,30 @@ static u32 volume_add(struct univ *U, u8 *st)
 	mzero(rec, 0x15c);
 	*(u64 *)(rec + 0x10) = 0x0000000000800002ULL;
 	*(u64 *)(rec + 0x18) = 0x0000000100000000ULL;
-	fill_info(U, rec + 0x4c, st);
-	dev = *(u32 *)(rec + 0x4c + 0x74);
+	if (st) {
+		dev = *(const u32 *)(st + 0x30);
+		fill_info(U, rec + 0x4c, st);
+	} else {		/* _FSNode_CopyFSSharedDeviceInfo */
+		u8 *d = rec + 0x4c, *sv = src + 0x4c;
+
+		mcopy(d, sv, 0x110);
+		*(u32 *)(d + 0x78) = 2;
+		copy_string(U, S, (u32 *)(d + 0x64), *(u32 *)(sv + 0x64));
+		copy_string(U, S, (u32 *)(d + 0x68), *(u32 *)(sv + 0x68));
+		*(u32 *)(d + 0xc4) &= 0xefffffffu;
+		copy_string(U, S, (u32 *)(d + 0xcc), *(u32 *)(sv + 0xcc));
+		*(u32 *)(d + 0xec) = 0;
+		copy_string(U, S, (u32 *)(d + 0xf0), *(u32 *)(sv + 0xf0));
+		copy_string(U, S, (u32 *)(d + 0xf4), *(u32 *)(sv + 0xf4));
+		*(u32 *)d = 0;
+		dev = *(u32 *)(src + 0x88);
+		if (*(u32 *)(src + 0x4c)) {		/* the system record has its volume reference number: the user's record gets the same one */
+			s = tree_slot(U, (u32 *)r, *(u32 *)(src + 0x4c));
+			if (!s) return (0);
+			*s = ref;
+			*(u32 *)(rec + 0x4c) = *(u32 *)(src + 0x4c);
+		}
+	}
 	if (!tree_init(U, (u32 *)(rec + 0x28))) return (0);
 	s = tree_slot(U, (u32 *)(rec + 0x28), 1);
 	if (!s) return (0);
@@ -488,14 +604,6 @@ static u32 volume_add(struct univ *U, u8 *st)
 	if (!last) *(u32 *)(r + 0x48) = ref;
 	else { *(u32 *)(rec + 8) = last; *(u32 *)(univ_addr(U, last) + 0xc) = ref; }
 	*(u32 *)(r + 0x4c) = ref;
-	/* volume reference number: -100 for "/" (_FileIDTreeGetVRefNumForVolumeRecordInternal), the next free one for the others */
-	{
-		u32 vn = 100;
-
-		if (!streq((const char *)st + 0x58, "/")) { vn = *(u32 *)(r + 0x50) + 1; *(u32 *)(r + 0x50) = vn; }
-		s = tree_slot(U, (u32 *)r, vn);
-		if (s) { *s = ref; *(u32 *)(rec + 0x4c) = vn; }
-	}
 	return (ref);
 }
 
@@ -511,10 +619,11 @@ static void universe_sync(struct univ *U)
 
 		if (logon) { out("csd: mount "); out((const char *)st + 0x58); out(" type "); out((const char *)st + 0x48); out(" from "); out((const char *)st + 0x458); out("\n"); }
 		if (!st[0x58] || skip_fs(st)) continue;
+		if (vol_by_mount(U, (const char *)st + 0x58, 0)) continue;
 		if (paired_boot() && streq((const char *)st + 0x58, DATA_MOUNT)) continue;
 		for (j = i + 1; j < n; j++) if (streq((const char *)st + 0x58, (const char *)sf + (u64)j * SF_SIZE + 0x58)) dup = 1;	/* the later mount of a mount point wins */
 		if (dup) continue;
-		volume_add(U, st);
+		volume_add(U, st, 0, 0);
 	}
 }
 
@@ -525,6 +634,15 @@ static struct conn conns[NCONN];
 #define NUNIV 8
 static struct univ univs[NUNIV];
 
+static struct univ *univ_for_uid(u32 uid);
+static void universe_copy(struct univ *U, struct univ *S)
+{
+	u8 *rec;
+
+	if (!S) return;
+	for (rec = vol_first(S); rec; rec = vol_next(S, rec)) volume_add(U, 0, S, rec);
+}
+
 static struct univ *univ_for_uid(u32 uid)
 {
 	int i;
@@ -534,7 +652,8 @@ static struct univ *univ_for_uid(u32 uid)
 		if (!univ_create(&univs[i], uid)) return (0);
 		univs[i].used = 1;
 		if (!fit_root(&univs[i])) return (0);
-		universe_sync(&univs[i]);
+		if (uid == 0) universe_sync(&univs[i]);
+		else universe_copy(&univs[i], univ_for_uid(0));
 		return (&univs[i]);
 	}
 	return (0);
@@ -682,7 +801,7 @@ int
 csd_serve(u32 port)
 {
 	static u32 buf[2048];
-	u32 rep[16], i;
+	u32 rep[32], i;
 
 	mach_port_allocate(mach_task_self_, 3, &pset);
 	mach_port_insert_member(mach_task_self_, port, pset);
@@ -743,6 +862,55 @@ csd_serve(u32 port)
 			new_connection(buf, rep, pid, uid);
 			mach_msg(rep, 1, rep[1], 0, 0, 0, 0);
 			continue;
+		}
+		case 17020:				/* FileIDTree GetCurrentFModWatchEventID: the FSEvents id (ioctl on the fsevents device; 0 when it cannot be read, as Apple's) */
+			reply_simple(rep, buf, 0x2c, 0); break;
+		case 17022: {				/* GetBootGUID: a random UUID made at the first request, one byte per word; word 0x64 = 1 */
+			static u8 bg[16]; static int bgo;
+			u32 *rr = rep;
+
+			if (!bgo) { for (i = 0; i < 16; i++) bg[i] = (u8)random(); bg[6] = (bg[6] & 0x0f) | 0x40; bg[8] = (bg[8] & 0x3f) | 0x80; bgo = 1; }
+			reply_simple(rr, buf, 0x68, 0);
+			for (i = 0; i < 16; i++) *((u8 *)rr + 0x24 + 4 * i) = bg[i];
+			*((u8 *)rr + 0x64) = 1;
+			break;
+		}
+		case 17024: {				/* InitService(uid): 1 when the caller has a connection for that uid and may use it (uid is its own, or it is root) */
+			struct conn *c = conn_find(pid, buf[8]);
+
+			reply_simple(rep, buf, 0x28, 0);
+			if ((buf[8] == uid || uid == 0) && c && c->U) { univ_for_uid(0); *((u8 *)rep + 0x24) = 1; }
+			break;
+		}
+		case 17025:				/* GetVRefNumForDevice(uid, device): the volume reference number (a short) and a success byte */
+		case 17026: {				/* GetVRefNumForMountPath(uid, path) */
+			struct conn *c = conn_find(pid, buf[8]);
+			struct univ *S = univ_for_uid(0);
+			const char *path = (const char *)(buf + 11);
+			u32 dev = buf[9], ref = 0;
+			short vref = 0;
+			int ok = 0;
+
+			reply_simple(rep, buf, 0x2c, 0);
+			if (id == 17026 && (size < 0x2c || buf[10] > 0x400)) { mach_msg_destroy(buf); continue; }
+			if (c && c->U && S) {
+				u8 *rec = id == 17025 ? vol_by_dev(S, dev, &ref) : vol_by_mount(S, path, &ref);
+
+				if (!rec) { universe_sync(S); rec = id == 17025 ? vol_by_dev(S, dev, &ref) : vol_by_mount(S, path, &ref); }
+				if (rec && vref_of(S, rec, ref, &vref) == 0) {
+					ok = 1;
+					if (c->U != S) {
+						u32 uref = 0;
+						u8 *urec = vol_by_dev(c->U, *(u32 *)(rec + 0x88), &uref);
+
+						if (!urec) { uref = volume_add(c->U, 0, S, rec); urec = uref ? univ_addr(c->U, uref) : 0; }
+						ok = urec && vref_set(c->U, vref, urec, uref) == 0;
+					}
+				}
+			}
+			*(u16 *)((u8 *)rep + 0x24) = (u16)vref;
+			*((u8 *)rep + 0x28) = (u8)ok;
+			break;
 		}
 		default:				/* no reply, as Apple's (the kernel sends the caller a send-once notification, id 71, when the right is destroyed) */
 			mach_msg_destroy(buf); continue;

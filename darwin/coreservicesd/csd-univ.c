@@ -128,10 +128,27 @@ int main(int argc, char **argv)
 			dump("volume record (0x15c)", r, 0x15c);
 			for (k = 0; k < 0x15c; k += 4) {	/* string refs: print what they point to */
 				u32 x = *(u32 *)(r + k);
-				if ((k == 0x64 || k == 0x68 || k == 0xb0 || k == 0xb4) && x) { u8 *sp = addr_of(x); out("  string at +"); hex(k, 3); out(": "); if (sp) out((char *)sp); out("\n"); }
+				if ((k == 0xb0 || k == 0xb4) && x) { u8 *sp = addr_of(x); out("  string at +"); hex(k, 3); out(": "); if (sp) out((char *)sp); out("\n"); }
 			}
 			v = *(u32 *)(r + 0xc); n++;
 		}
+	}
+	/* the FileIDTree requests that Launch Services and CarbonCore send */
+	{
+		u32 dev = 0, v = *(u32 *)(fr + 0x48);
+
+		if (v) { u8 *r = addr_of(v); if (r) dev = *(u32 *)(r + 0x88); }
+		for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid;
+		kr = rpc(m, sess, 0x24, 17024, 0x1513); out("17024 InitService kr "); hex((u32)kr, 8); out(" ret "); hex(m[8], 8); out(" flag "); hex(m[9] & 0xff, 2); out("\n");
+		for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[9] = dev;
+		kr = rpc(m, sess, 0x28, 17025, 0x1513); out("17025 GetVRefNumForDevice dev "); hex(dev, 8); out(" kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" ret "); hex(m[8], 8); out(" vref "); hex(m[9] & 0xffff, 4); out(" ok "); hex(m[10] & 0xff, 2); out("\n");
+		for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[10] = 2; m[11] = '/';
+		kr = rpc(m, sess, 0x30, 17026, 0x1513); out("17026 GetVRefNumForMountPath / kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" ret "); hex(m[8], 8); out(" vref "); hex(m[9] & 0xffff, 4); out(" ok "); hex(m[10] & 0xff, 2); out("\n");
+		for (i = 0; i < 1024; i++) m[i] = 0;
+		kr = rpc(m, sess, 0x18, 17022, 0x1513); out("17022 GetBootGUID kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out(" flag "); hex(m[25] & 0xff, 2); out("\n");
+		for (i = 0; i < 1024; i++) m[i] = 0;
+		kr = rpc(m, sess, 0x18, 17020, 0x1513); out("17020 GetCurrentFModWatchEventID kr "); hex((u32)kr, 8); out(" size "); hex(m[1], 8); out("\n");
+		if (v) { u8 *r = addr_of(v); if (r) { out("volume vref now "); hex(*(u32 *)(r + 0x4c), 8); out("\n"); } }
 	}
 	return (0);
 }
