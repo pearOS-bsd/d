@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Label</key><string>com.apple.apsd</string><key>MachServices</key><dict><key>com.apple.apsd</key><true/></dict><key>ProgramArguments</key><array><string>/usr/sbin/apsd</string></array><key>RunAtLoad</key><true/></dict></plist>

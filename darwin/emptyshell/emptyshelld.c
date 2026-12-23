@@ -20,7 +20,7 @@ extern void *dlsym(void *, const char *);
 extern int strcmp(const char *, const char *);
 extern unsigned sleep(unsigned);
 #define ANY ((void *)-2)
-#define MAXSVC 512
+#define MAXSVC 1024
 #define MAXKV 8
 
 struct blk { void *isa; int flags, reserved; void (*invoke)(void *, void *); void *desc; int idx; };

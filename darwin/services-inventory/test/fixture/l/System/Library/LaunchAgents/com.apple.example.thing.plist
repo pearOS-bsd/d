@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Label</key><string>com.apple.example.thing</string><key>MachServices</key><dict><key>com.apple.example.thing</key><true/></dict><key>ProgramArguments</key><array><string>/usr/libexec/example</string></array></dict></plist>
