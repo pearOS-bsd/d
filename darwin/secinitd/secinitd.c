@@ -350,7 +350,13 @@ register_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, unsigned int
 	xpc_dictionary_set_int64(r, "SECINITD_REPLY_MESSAGE_VERSION_NUMBER_KEY", 2);
 	xpc_dictionary_set_uint64(r, "SECINITD_REPLY_FAILURE_CODE", 0);
 	xpc_dictionary_set_uint64(r, "SECINITD_MESSAGE_TYPE_KEY", OK_MSG);
-	if (myuid != 0 && euid != myuid) { fail(r, 0xe, "Incoming message euid:%d does not match secinitd uid:%d.", 0, 0); return; }
+	if (myuid != 0 && euid != myuid) {
+		char t[96];
+
+		snprintf(t, sizeof(t), "Incoming message euid:%u does not match secinitd uid:%u.", euid, myuid);
+		fail(r, 0xe, "%s", t, 0);
+		return;
+	}
 	paths = xpc_dictionary_get_value(m, "SECINITD_REGISTRATION_MESSAGE_IMAGE_PATHS_ARRAY_KEY");
 	if (paths == 0 || xpc_get_type(paths) != (void *)&_xpc_type_array) { fail(r, 4, "no image paths in message", 0, 0); return; }
 	if (xpc_array_get_count(paths) > 0) first = xpc_array_get_string(paths, 0);
@@ -366,7 +372,14 @@ register_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, unsigned int
 	}
 	id = p.bundle_id;
 	pw = getpwuid(myuid != 0 ? myuid : euid);
-	if (pw == 0 || pw->pw_dir == 0 || slen(pw->pw_dir) >= sizeof(u.home)) { fail(r, 0, "no home folder for uid %ld", 0, (long)euid); prog_free(&p); return; }
+	if (pw == 0 || pw->pw_dir == 0 || slen(pw->pw_dir) >= sizeof(u.home)) {
+		char t[64];
+
+		snprintf(t, sizeof(t), "no home folder for uid %u", euid);
+		fail(r, 0, "%s", t, 0);
+		prog_free(&p);
+		return;
+	}
 	snprintf(u.home, sizeof(u.home), "%s", pw->pw_dir);
 	u.uid = pw->pw_uid; u.gid = pw->pw_gid;
 	if ((err = mcm_data_container(&u, id, container, sizeof(container))) != 0) { fail(r, 3, "container creation failed for %s: %d", id, err); prog_free(&p); return; }
@@ -377,7 +390,10 @@ register_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, unsigned int
 	if ((token = sandbox_extension_issue_file_to_process("com.apple.sandbox.container", container, SANDBOX_EXTENSION_NOFOLLOW, tok)) == 0) {
 		int e = *__error();
 
-		fail(r, 0xf, "sandbox_extension_issue_file_to_process() failed for container: %d (%s)", strerror(e), e);
+		char t[160];
+
+		snprintf(t, sizeof(t), "sandbox_extension_issue_file_to_process() failed for container: %d (%s)", e, strerror(e));
+		fail(r, 0xf, "%s", t, 0);
 		free(blob); prog_free(&p);
 		return;
 	}
