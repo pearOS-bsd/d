@@ -1,0 +1,46 @@
+== name == hello
+/a/hello
+== name == *.txt
+/a/docs/notes.txt
+/a/résumé.txt
+== name == hello c
+/a/hello
+== name == hello* cd
+/a/docs/Hello.TXT
+/a/hello
+/b/other/hello.md
+== content type png
+/a/pics/photo.png
+== content type plain text
+/a/docs/Hello.TXT
+/a/docs/notes.txt
+/a/résumé.txt
+== kind Folder
+/a
+/a/docs
+/a/pics
+/b
+/b/other
+== display name Tools
+/a/Tools.app
+== or
+/a/pics/photo.png
+== and
+/a/docs/notes.txt
+== not
+/a/résumé.txt
+== size
+/a/hello
+/a/run.sh
+/b/data.json
+== name word hello
+/a/docs/Hello.TXT
+/a/hello
+/b/other/hello.md
+2026-12-23 03:11:33.151 mdfind[4890:25887] [UserQueryParser] Loading keywords and predicates for locale "en_US"
+2026-12-23 03:11:33.151 mdfind[4890:25887] [UserQueryParser] Loading keywords and predicates for locale "en"
+== name accents
+/a/résumé.txt
+== count all
+0
+== onlyin subdir

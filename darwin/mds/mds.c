@@ -159,9 +159,10 @@ static void ix_walk(u32 vol, const char *dir, int depth) {
 	}
 	closedir(d);
 }
-static void ix_build(void) { int i; u8 st[144]; nix = 0; for (i = 0; i < nvols; i++) { if (!stat_(vols[i].mnt, st)) ix_add(i, vols[i].mnt, st); ix_walk(i, vols[i].mnt, 0); } lg("index: %ld entries", nix, 0); }
+static void ix_build(void) { int i; u8 st[144]; nix = 0; for (i = 0; i < nvols; i++) { if (!stat_(vols[i].mnt, st)) ix_add(i, vols[i].mnt, st); ix_walk(i, vols[i].mnt, 0); } lg("index: %ld entries", nix, 0); if (logon) { u32 i; for (i = 0; i < nix && i < 12; i++) { char t[1300]; snprintf(t, sizeof t, "mds:   %s size %ld mode %o oid %lx\n", ix[i].path, (u64)ix[i].size, ix[i].mode, ix[i].oid); out(t); } } }
 
 /* attribute values of an entry (a small, honest set: what the file system tells; kMDItemKind and kMDItemContentType from the extension) */
+static int ci_eq(char a, char b) { if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32; return a == b; }
 static const char *uti_of(const ent_t *e) {
 	static const struct { const char *ext, *uti; } tb[] = { { "txt", "public.plain-text" }, { "text", "public.plain-text" }, { "md", "net.daringfireball.markdown" }, { "pdf", "com.adobe.pdf" }, { "png", "public.png" }, { "jpg", "public.jpeg" }, { "jpeg", "public.jpeg" }, { "gif", "com.compuserve.gif" },
 		{ "html", "public.html" }, { "htm", "public.html" }, { "c", "public.c-source" }, { "h", "public.c-header" }, { "m", "public.objective-c-source" }, { "sh", "public.shell-script" }, { "py", "public.python-script" }, { "json", "public.json" }, { "xml", "public.xml" }, { "plist", "com.apple.property-list" },
@@ -169,7 +170,7 @@ static const char *uti_of(const ent_t *e) {
 	const char *dot = strrchr(e->name, '.'); int i;
 	if ((e->mode & 0xf000) == 0x4000) { unsigned long l = strlen(e->name); return l > 4 && !strcmp(e->name + l - 4, ".app") ? "com.apple.application-bundle" : "public.folder"; }
 	if ((e->mode & 0xf000) == 0xa000) return "public.symlink";
-	if (dot && dot != e->name) for (i = 0; tb[i].ext; i++) if (!strcmp(dot + 1, tb[i].ext)) return tb[i].uti;
+	if (dot && dot != e->name) for (i = 0; tb[i].ext; i++) { const char *a = dot + 1, *b = tb[i].ext; while (*a && ci_eq(*a, *b)) { a++; b++; } if (!*a && !*b) return tb[i].uti; }
 	return (e->mode & 0100) ? "public.unix-executable" : "public.data";
 }
 static const char *kind_of(const ent_t *e) { const char *u = uti_of(e); return !strcmp(u, "public.folder") ? "Folder" : !strcmp(u, "public.plain-text") ? "Plain Text Document" : !strcmp(u, "public.png") ? "PNG image" : !strcmp(u, "public.jpeg") ? "JPEG image" : !strcmp(u, "com.adobe.pdf") ? "PDF Document" : !strcmp(u, "public.unix-executable") ? "Unix Executable" : !strcmp(u, "com.apple.application-bundle") ? "Application" : "Document"; }
@@ -179,7 +180,7 @@ static node *attr_value(const ent_t *e, const char *attr) {	/* NULL = no such at
 	if (!strcmp(attr, "kMDItemPath")) return n_str(e->path);
 	if (!strcmp(attr, "kMDItemFSName")) return n_str(e->name);
 	if (!strcmp(attr, "kMDItemDisplayName")) return n_str(strdup_(display_name(e, db, sizeof db)));
-	if (!strcmp(attr, "kMDItemFSSize")) return n_int(e->size);
+	if (!strcmp(attr, "kMDItemFSSize")) return (e->mode & 0xf000) == 0x4000 ? NULL : n_int(e->size);	/* folders have none (the Mac does not match them: test/expected-queries-apple.txt) */
 	if (!strcmp(attr, "kMDItemContentType")) return n_str(uti_of(e));
 	if (!strcmp(attr, "kMDItemKind")) return n_str(kind_of(e));
 	return NULL;
@@ -189,10 +190,13 @@ static node *attr_value(const ent_t *e, const char *attr) {	/* NULL = no such at
 typedef struct pred { int op; struct pred *l, *r; char attr[64]; char val[1024]; char mod[8]; i64 num; int isnum; } pred_t;	/* op: 1 and, 2 or, 3 not, 4 compare */
 typedef struct { const char *p; int err; } pp_t;
 static void ws(pp_t *q) { while (*q->p == ' ' || *q->p == '\t') q->p++; }
-static int ci_eq(char a, char b) { if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32; return a == b; }
 static int wild(const char *p, const char *s, int ci) {
 	if (!*p) return !*s; if (*p == '*') { while (*p == '*') p++; if (!*p) return 1; for (; *s; s++) if (wild(p, s, ci)) return 1; return wild(p, s, ci); }
 	if (!*s) return 0; if (*p == '?' ? 0 : (ci ? !ci_eq(*p, *s) : *p != *s)) return 0; return wild(p + 1, s + 1, ci);
+}
+static void fold(const char *in, char *out, unsigned long n) {	/* d modifier: Latin-1 letters lose their accents */
+	static const char base[] = "AAAAAAACEEEEIIIIDNOOOOO*OUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"; unsigned long q = 0;
+	while (*in && q + 2 < n) { u8 c = *in; if (c == 0xc3 && (u8)in[1] >= 0x80 && (u8)in[1] <= 0xbf) { out[q++] = base[(u8)in[1] - 0x80]; in += 2; } else out[q++] = *in++; } out[q] = 0;
 }
 static pred_t *pp_or(pp_t *q);
 static pred_t *pp_term(pp_t *q) {
@@ -212,9 +216,13 @@ static int pred_eval(pred_t *p, const ent_t *e) {
 	if (p->op == 1) return pred_eval(p->l, e) && pred_eval(p->r, e); if (p->op == 2) return pred_eval(p->l, e) || pred_eval(p->r, e); if (p->op == 3) return !pred_eval(p->l, e);
 	{ node *v = attr_value(e, p->attr); int opc = p->mod[7], r, ci = strchr(p->mod, 'c') != NULL;
 	  if (!v) return opc == '!';
-	  if (v->type == N_INT) { i64 x = v->num, y = p->isnum ? p->num : 0; r = opc == '=' ? x == y : opc == '!' ? x != y : opc == '<' ? x < y : opc == '>' ? x > y : opc == 'l' ? x <= y : x >= y; return r; }
+	  if (v->type == N_INT) { i64 x = v->num, y = p->num; if (!p->isnum) { const char *c = p->val; int neg = *c == '-'; if (neg) c++; y = 0; while (*c >= '0' && *c <= '9') y = y * 10 + (*c++ - '0'); if (neg) y = -y; }	/* mdfind quotes numbers: kMDItemFSSize=="2" */ r = opc == '=' ? x == y : opc == '!' ? x != y : opc == '<' ? x < y : opc == '>' ? x > y : opc == 'l' ? x <= y : x >= y; return r; }
 	  if (p->isnum) return 0;
-	  { int m = wild(p->val, v->s, ci); return opc == '!' ? !m : opc == '=' ? m : 0; } }
+	  { int m, only = 1; const char *c; char fa[1100], fb[1100]; const char *pat = p->val, *sv = v->s;
+	    for (c = p->val; *c; c++) if (*c != '*') only = 0;
+	    if (only) return opc == '!';	/* a pattern of wildcards only matches nothing (Apple's mds, test/expected-queries-apple.txt) */
+	    if (strchr(p->mod, 'd')) { fold(p->val, fa, sizeof fa); fold(v->s, fb, sizeof fb); pat = fa; sv = fb; }
+	    m = wild(pat, sv, ci); return opc == '!' ? !m : opc == '=' ? m : 0; } }
 }
 static int in_scope(const ent_t *e, node *scopes) {
 	int i; if (!scopes || !scopes->nkid) return 1;
