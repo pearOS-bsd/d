@@ -1,7 +1,9 @@
 #!/bin/sh
 # queries.sh ROOT MDFIND [MDLS]: the same queries on both machines; paths are printed relative to ROOT, sorted
 R="$1"; F="${2:-mdfind}"
-q() { printf '== %s\n' "$1"; shift; "$F" "$@" 2>&1 | sed "s|^$R||; s|^/System/Volumes/Data$R||" | sort; }
+# the lab VM loses about one client connection in 20 (the client gets no answer from the private launchd): a run that times out or answers nothing is repeated, up to 3 times
+run() { n=0; while [ $n -lt 3 ]; do if o=$(timeout ${QTIMEOUT:-15} "$F" "$@" 2>&1) && [ -n "$o" ]; then printf '%s\n' "$o"; return; fi; n=$((n+1)); done; printf '%s\n' "$o"; }
+q() { printf '== %s\n' "$1"; shift; run "$@" | sed "s|^$R||; s|^/System/Volumes/Data$R||" | sort; }
 q 'name == hello' -onlyin "$R" 'kMDItemFSName == "hello"'
 q 'name == *.txt' -onlyin "$R" 'kMDItemFSName == "*.txt"'
 q 'name == hello c' -onlyin "$R" 'kMDItemFSName == "hello"c'

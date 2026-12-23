@@ -87,7 +87,9 @@ static void scan_volumes(void) {
 		if (!strcmp(fs, "devfs") || !strcmp(fs, "autofs") || !strcmp(fs, "fdescfs") || !strcmp(fs, "tmpfs") || !strcmp(fs, "procfs")) continue; add_volume(mnt, fs); }
 }
 static vol_t *vol_of(const char *path) {	/* the volume that holds an existing path: longest mount point prefix */
-	u8 st[144]; vol_t *best = NULL; int i; unsigned long bl = 0; if (!path[0] || path[0] != '/' || stat_(path, st)) return NULL;
+	u8 st[144]; vol_t *best = NULL; int i; unsigned long bl = 0; if (!path[0] || path[0] != '/') return NULL;
+	if (stat_(path, st) && !strncmp(path, "/System/Volumes/Data/", 21)) path += 20;	/* the lab's path emulation reports the data volume as /System/Volumes/Data/...; the host path has no such prefix */
+	if (stat_(path, st)) return NULL;
 	for (i = 0; i < nvols; i++) { unsigned long l = strlen(vols[i].mnt); if (!strncmp(path, vols[i].mnt, l) && (path[l] == '/' || path[l] == 0 || l == 1) && l >= bl) { best = &vols[i]; bl = l; } }
 	return best;
 }
