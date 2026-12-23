@@ -56,7 +56,7 @@ extern int xpc_dictionary_apply(xpc_object_t d, int (^applier)(const char *k, xp
 extern int xpc_bool_get_value(xpc_object_t b);
 extern void xpc_release(xpc_object_t o);
 extern void *xpc_get_type(xpc_object_t o);
-extern const struct _xpc_type_s _xpc_type_dictionary, _xpc_type_array, _xpc_type_bool, _xpc_type_string;
+extern const struct _xpc_type_s _xpc_type_connection, _xpc_type_dictionary, _xpc_type_array, _xpc_type_bool, _xpc_type_string;
 extern dq dispatch_queue_create(const char *label, void *attr);
 extern void dispatch_main(void);
 extern long write(int fd, const void *buf, size_t n);
@@ -434,7 +434,7 @@ main(int argc, char **argv)
 	q = dispatch_queue_create("com.apple.secinitd", 0);
 	svc = xpc_connection_create_mach_service(name, q, 1 /* XPC_CONNECTION_MACH_SERVICE_LISTENER */);
 	xpc_connection_set_event_handler(svc, ^(xpc_object_t peer) {
-		if (xpc_get_type(peer) == (void *)&_xpc_type_dictionary) return;
+		if (xpc_get_type(peer) != (void *)&_xpc_type_connection) return;	/* an error of the listener: only connections are taken */
 		xpc_connection_set_event_handler(peer, ^(xpc_object_t m) { handle(peer, m, myuid); });
 		xpc_connection_resume(peer);
 	});

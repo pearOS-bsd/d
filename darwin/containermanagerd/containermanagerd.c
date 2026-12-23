@@ -44,7 +44,7 @@ extern xpc_object_t xpc_create_from_plist(const void *p, size_t n);
 extern int xpc_bool_get_value(xpc_object_t b);
 extern void xpc_release(xpc_object_t o);
 extern void *xpc_get_type(xpc_object_t o);
-extern const struct _xpc_type_s _xpc_type_dictionary, _xpc_type_array;
+extern const struct _xpc_type_s _xpc_type_connection, _xpc_type_dictionary, _xpc_type_array;
 extern dq dispatch_queue_create(const char *label, void *attr);
 extern void dispatch_main(void);
 extern long write(int fd, const void *buf, size_t n);
@@ -168,7 +168,7 @@ main(int argc, char **argv)
 	q = dispatch_queue_create("com.apple.containermanagerd", 0);
 	svc = xpc_connection_create_mach_service(name, q, 1);
 	xpc_connection_set_event_handler(svc, ^(xpc_object_t peer) {
-		if (xpc_get_type(peer) == (void *)&_xpc_type_dictionary) return;
+		if (xpc_get_type(peer) != (void *)&_xpc_type_connection) return;	/* an error of the listener: only connections are taken */
 		xpc_connection_set_event_handler(peer, ^(xpc_object_t m) { handle(peer, m); });
 		xpc_connection_resume(peer);
 	});
