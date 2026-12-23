@@ -61,10 +61,23 @@ def runas_of(p, kind):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--mac', required=True); ap.add_argument('--cache'); ap.add_argument('--repos', default=os.path.expanduser('~/pearOS')); ap.add_argument('--out', required=True)
+    ap.add_argument('--mac', required=True); ap.add_argument('--cache'); ap.add_argument('--repos', default=os.path.expanduser('~/pearOS')); ap.add_argument('--out', required=True); ap.add_argument('--wire', help='program-wire.tsv: program path, nsxpc=N, xpc=N, mach=N (counts of strings in the daemon file, from a Mac)'); ap.add_argument('--live', help='dir with live-system.txt and live-gui.txt: `launchctl print system|gui/UID` services blocks of the (signed-out) Mac')
     a = ap.parse_args()
     cache = json.load(open(a.cache)) if a.cache else {}
     ours = state.load_ours(a.repos)
+    live = {'daemon': {}, 'agent': {}}
+    if a.live:
+        for kind, fn in (('daemon', 'live-system.txt'), ('agent', 'live-gui.txt')):
+            for line in open(os.path.join(a.live, fn)):
+                m = re.match(r'\s+(\d+)\s+\S+\s+(\S+)\s*$', line)
+                if m: live[kind][m.group(2)] = 'running' if m.group(1) != '0' else 'idle'
+    wire = {}
+    if a.wire:
+        for line in open(a.wire):
+            q = line.rstrip('\n').split('\t')
+            if len(q) >= 4:
+                f = {x.split('=')[0]: int(x.split('=')[1]) for x in q[1:4]}
+                wire[q[0]] = 'nsxpc' if f['nsxpc'] else 'xpc-dict' if f['xpc'] else 'mach' if f['mach'] else 'unknown'
     rows = []
     # launchd jobs
     for kind, sub in (('daemon', 'LaunchDaemons'), ('agent', 'LaunchAgents')):
@@ -103,6 +116,8 @@ def main():
         reqs = [x for x in req if x not in owner_tokens and x.replace('.framework', '') not in owner_tokens]
         hot = [x for x in reqs if x in HOT_FW]
         st, where = state.state_of(r, ours)
+        r['wire'] = wire.get(r['program'], '')
+        r['mac'] = live.get(r['kind'], {}).get(r['label'], 'not-loaded' if a.live and r['kind'] != 'xpc' else '')
         r.update(cls=c, sub=sc, requested=reqs[:8], nreq=len(reqs), hot=hot[:5], state=st, where=where)
         out.append(r)
     # one row per label per kind; shell profile and tier
@@ -111,12 +126,12 @@ def main():
         r['tier'] = state.tier(r)
     out.sort(key=lambda r: (r['tier'], r['cls'], r['label']))
     os.makedirs(a.out, exist_ok=True)
-    cols = ['tier', 'kind', 'class', 'subclass', 'label', 'program', 'runas', 'trigger', 'mach_services', 'requested_by', 'n_req', 'hot_clients', 'pearos_state', 'pearos_where', 'shell_profile', 'cost']
+    cols = ['tier', 'kind', 'class', 'subclass', 'label', 'program', 'runas', 'trigger', 'mach_services', 'requested_by', 'n_req', 'hot_clients', 'pearos_state', 'pearos_where', 'shell_profile', 'cost', 'signed_out_mac', 'wire_static']
     with open(f'{a.out}/services.tsv', 'w') as fh:
         fh.write('\t'.join(cols) + '\n')
         for r in out:
             fh.write('\t'.join([str(r['tier']), r['kind'], r['cls'], r['sub'], r['label'], r['program'], r['runas'], r['trigger'], ';'.join(r['ms']), ';'.join(r['requested'][:6]), str(r['nreq']),
-                                ';'.join(r['hot']), r['state'], r['where'], r['shell'], state.cost(r)]) + '\n')
+                                ';'.join(r['hot']), r['state'], r['where'], r['shell'], state.cost(r), r['mac'], r['wire']]) + '\n')
     # the empty shells: every Mach service name of a cloud row that nothing answers yet, for emptyshelld (system = daemons, user = agents and XPC services)
     for dom, kinds in (('system', ('daemon',)), ('user', ('agent', 'xpc'))):
         seen_names = set()

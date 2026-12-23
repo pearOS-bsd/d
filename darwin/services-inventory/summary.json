@@ -12,14 +12,14 @@
   "xpc": 434
  },
  "by_state": {
-  "absent": 1194,
+  "absent": 1192,
   "apple-cache-disk": 14,
   "apple-oss-built": 1,
   "freebsd-native": 26,
   "ours-app": 18,
-  "ours-branch": 6,
+  "ours-branch": 10,
   "ours-real": 50,
-  "stand-in": 9
+  "stand-in": 7
  },
  "by_tier": {
   "0": 95,
@@ -45,13 +45,13 @@
    "ours-real": 6
   },
   "core": {
-   "absent": 78,
+   "absent": 76,
    "apple-oss-built": 1,
    "freebsd-native": 6,
    "ours-app": 3,
-   "ours-branch": 2,
+   "ours-branch": 6,
    "ours-real": 44,
-   "stand-in": 5
+   "stand-in": 3
   },
   "feature": {
    "absent": 407,
