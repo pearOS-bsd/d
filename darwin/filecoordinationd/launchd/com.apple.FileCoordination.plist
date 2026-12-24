@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The progress registry (github.com/pearOS-bsd/d, darwin/filecoordinationd): the job of the Mac's /System/Library/LaunchDaemons/com.apple.FileCoordination.plist
-     (label com.apple.FileCoordination, /usr/sbin/filecoordinationd, root, started at the first look-up).  Both names are served here (com.apple.FileCoordination =
-     NSFileCoordinator, com.apple.ProgressReporting); the Mac's job also has com.apple.FileCoordination.kernel.ipc = host special port 30 (the kernel's
-     dataless-file resolver), not here.
+<!-- filecoordinationd (github.com/pearOS-bsd/d, darwin/filecoordinationd): the job of the Mac's /System/Library/LaunchDaemons/com.apple.FileCoordination.plist
+     (label com.apple.FileCoordination, /usr/sbin/filecoordinationd, root, started at the first look-up, or at the first message of the kernel on host special
+     port 30).  Same names: com.apple.FileCoordination (NSFileCoordinator), com.apple.ProgressReporting, com.apple.FileCoordination.kernel.ipc (dataless files).
      The launchd of d reads it from /usr/libexec/pearos/jobs. -->
 <plist version="1.0">
 <dict>
@@ -13,10 +12,36 @@
 	<array>
 		<string>/usr/libexec/pearos/filecoordinationd</string>
 	</array>
+	<key>EnablePressuredExit</key>
+	<true/>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>10240</integer>
+	</dict>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>10240</integer>
+	</dict>
+	<key>JetsamProperties</key>
+	<dict>
+		<key>JetsamMemoryLimit</key>
+		<integer>3500</integer>
+	</dict>
+	<key>POSIXSpawnType</key>
+	<string>Interactive</string>
+	<key>TransactionTimeLimitEnabled</key>
+	<false/>
 	<key>MachServices</key>
 	<dict>
 		<key>com.apple.FileCoordination</key>
 		<true/>
+		<key>com.apple.FileCoordination.kernel.ipc</key>
+		<dict>
+			<key>HostSpecialPort</key>
+			<integer>30</integer>
+		</dict>
 		<key>com.apple.ProgressReporting</key>
 		<true/>
 	</dict>
