@@ -13,6 +13,10 @@ int dprintf(int fd, const char *fmt, ...);
 int sscanf(const char *s, const char *fmt, ...);
 char *getenv(const char *name);
 size_t strlen(const char *s);
+int strcmp(const char *a, const char *b);
+int printf(const char *fmt, ...);
+void free(void *p);
+char *strdup(const char *s);
 void *dlopen(const char *path, int mode);
 void *dlsym(void *handle, const char *name);
 #define RTLD_NOW 0x2
