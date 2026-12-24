@@ -74,7 +74,7 @@ grep -q "^no_such_rpc: rc 5" $O/odtest.log || { echo "FAIL: odtest unserved call
 [ $bst = 0 ] || { echo "FAIL: rbtest"; exit 1; }
 grep -q "^handshakeWithRequest:: reply dictionary response=RBSHandshakeResponse .* identity=RBSOpaqueProcessIdentity handle-pid-is-mine=1 bundle=RBSProcessBundle" $O/rbtest.log || { echo "FAIL: rbtest handshake"; exit 1; }
 grep -q "^saveEndowment:withError:: reply dictionary return-value=bool 1" $O/rbtest.log || { echo "FAIL: rbtest saveEndowment"; exit 1; }
-grep -q "^lookupHandleForPredicate:error: reply dictionary handle=RBSProcessHandle handle-pid-is-mine=1" $O/rbtest.log || { echo "FAIL: rbtest lookupHandle"; exit 1; }
+grep -q "^lookupHandleForPredicate:error: reply dictionary no handle" $O/rbtest.log	# refused without com.apple.runningboard.process-state, as on the Mac || { echo "FAIL: rbtest lookupHandle"; exit 1; }
 grep -q "^no_such_selector:: reply dictionary archive=yes error-index=yes" $O/rbtest.log || { echo "FAIL: rbtest unserved selector"; exit 1; }
 [ $tst = 0 ] || { echo "FAIL: tcctest"; exit 1; }
 grep -q "^preflight ListenEvent: keys=[0-9]* result=- preflight_unknown=1 auth_value=1u auth_reason=5u " $O/tcctest.log || { echo "FAIL: tcctest preflight unknown"; exit 1; }

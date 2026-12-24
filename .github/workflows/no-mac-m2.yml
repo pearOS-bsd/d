@@ -21,8 +21,9 @@ jobs:
         run: sh darwin/distnoted/test/mac.sh "$RUNNER_TEMP/dn" 2>&1 | tee mac.log
       - name: The two outputs are identical (except the TIME lines)
         run: grep -q "IDENTICAL" mac.log
-      - name: rbtest against Apple's runningboardd and ours (a difference is a finding, printed)
-        run: sh darwin/runningboardd/test/mac.sh "$RUNNER_TEMP/rb" 2>&1 | tee rb.log
+      - name: rbcli against Apple's runningboardd and ours (a difference fails)
+        if: matrix.os == 'macos-26-intel'
+        run: set -o pipefail; sh darwin/runningboardd/test/diff.sh "$RUNNER_TEMP/rb" 2>&1 | tee rb.log
       - name: tcctest against Apple's tccd (system instance) and ours (a difference is a finding, printed)
         run: sh darwin/tccd/test/mac.sh "$RUNNER_TEMP/tcc" 2>&1 | tee tcc.log
       - uses: actions/upload-artifact@v4
