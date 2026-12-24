@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Alexandru Balan
  *
  * opendirectoryd for pearOS: the two pipe services of the Mac's opendirectoryd that libsystem_info (Libinfo) asks for the
- * accounts, wire compatible with macOS 26.7.2:
+ * accounts, and the part of its API service that checks a password (od_api.c), wire compatible with macOS 26.7.2:
  *   com.apple.system.opendirectoryd.libinfo     getpwuid getpwnam getpwuuid getpwent getgrgid getgrnam getgruuid getgrent
  *                                               getgrouplist (also initgroups and getgroups of a user) and the other *ent lists
  *   com.apple.system.opendirectoryd.membership  mbr_identifier_translate (mbr_uid_to_uuid, mbr_uuid_to_id, mbr_user_name_to_uuid ...),
@@ -19,8 +19,8 @@
  * xpc_pipe_routine returns at once with EIO (5), as on the Mac); no request is ever left waiting.
  * Protocol and evidence: research/docs/OPENDIRECTORY-DISTNOTED-WIRE.md.  No Apple header or file is used.
  *
- * opendirectoryd                 both services (the job of launchd/com.apple.opendirectoryd.plist)
- * opendirectoryd libinfo=NAME membership=NAME passwd=PATH group=PATH master=PATH    other names / files (tests on a Mac)
+ * opendirectoryd                 all services (the job of launchd/com.apple.opendirectoryd.plist)
+ * opendirectoryd libinfo=NAME membership=NAME api=NAME passwd=PATH group=PATH master=PATH    other names / files (tests on a Mac)
  * opendirectoryd -v ...          log every request on stderr
  */
 typedef void *xpc_object_t;
@@ -645,6 +645,8 @@ membership(xpc_object_t m, xpc_object_t r, const char *rn)
 	return (1);
 }
 
+#include "od_api.c"
+
 /* ---- the services ---- */
 
 static void
@@ -655,6 +657,7 @@ handle(xpc_object_t peer, xpc_object_t m, int mbr)
 	int served;
 
 	if (xpc_get_type(m) != (void *)&_xpc_type_dictionary) return;		/* the end of a connection */
+	if (mbr == 2) { api(peer, m); return; }
 	rn = xpc_dictionary_get_string(m, "rpc_name");
 	if ((r = xpc_dictionary_create_reply(m)) == 0) return;			/* a message that wants no answer */
 	served = rn != 0 && (mbr ? membership(m, r, rn) : libinfo(m, r, rn));
@@ -667,7 +670,7 @@ handle(xpc_object_t peer, xpc_object_t m, int mbr)
 }
 
 static void
-serve(const char *name, dq q, int mbr)
+serve(const char *name, dq q, int mbr)	/* 0 libinfo, 1 membership, 2 api */
 {
 	xpc_object_t svc = xpc_connection_create_mach_service(name, q, 1 /* XPC_CONNECTION_MACH_SERVICE_LISTENER */);
 
@@ -685,7 +688,7 @@ int
 main(int argc, char **argv)
 {
 	dq q = dispatch_queue_create("com.apple.opendirectoryd", 0);
-	const char *li = "com.apple.system.opendirectoryd.libinfo", *mb = "com.apple.system.opendirectoryd.membership";
+	const char *li = "com.apple.system.opendirectoryd.libinfo", *mb = "com.apple.system.opendirectoryd.membership", *ap = "com.apple.system.opendirectoryd.api";
 	int i;
 
 	for (i = 1; i < argc; i++) {
@@ -694,12 +697,14 @@ main(int argc, char **argv)
 		if (streq(a, "-v")) verbose = 1;
 		else if (prefix(a, "libinfo=")) li = a + 8;
 		else if (prefix(a, "membership=")) mb = a + 11;
+		else if (prefix(a, "api=")) ap = a + 4;
 		else if (prefix(a, "passwd=")) passwd_path = a + 7;
 		else if (prefix(a, "group=")) group_path = a + 6;
 		else if (prefix(a, "master=")) master_path = a + 7;
 	}
 	serve(li, q, 0);
 	serve(mb, q, 1);
+	serve(ap, q, 2);
 	dispatch_main();
 	return (0);
 }
