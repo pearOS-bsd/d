@@ -39,3 +39,15 @@ jobs:
           sh -n darwin/launchd/test/many-jobs.sh
           grep -q 'define.JSTATIC.128' darwin/launchd/launchd.c
           grep -q 'given\[300\]' darwin/launchd/launchd.c
+  pid1:
+    # launchd as process 1 (native FreeBSD program): builds and the dry run (boot tasks, job lists)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: '14.3'
+          usesh: true
+          run: |
+            make -C darwin/launchd/pid1 launchd
+            sh darwin/launchd/pid1/test/dryrun.sh darwin/launchd/pid1/launchd
