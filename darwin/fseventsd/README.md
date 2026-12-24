@@ -15,8 +15,11 @@ Apple's real `FSEvents.framework` client (CoreServices) talks to it unchanged.  
 6. **Access**: a client with `com.apple.private.vfs.authorized-access`, or root, gets everything; any other client only what its uid and groups can stat (ENOENT: the parent is readable, or the watched root is the client's), as Apple's. Mount and Unmount bypass the check.
 7. **Directory `.fseventsd`**: mode 0700 and Apple's ACL (`everyone allow readextattr`). Logs close at 4 MB; there is no age rotation. Once a day, only on a volume very low on space (`HFSIOC_GET_VERY_LOW_DISK`) and at most every 7 days: the logs are deleted, the UUID changes, `fseventsd-config` records the old UUID and last id. An unreadable UUID removes the old logs.
 8. **Unmount**: DiskArbitration unmount approval writes the volume's log and approves (Apple's `UnmountPending`; clients see no event). `SIGTERM` writes the log too.
+9. **History against the volume** (at the first use of a volume): `HFSIOC_GET_MOUNT_TIME` / `HFSIOC_GET_LAST_MTIME` against the ctime of `fseventsd-uuid`, which is touched when the daemon lets go of a volume. A volume written while nobody logged, or a daemon that was away, gets empty logs and a new UUID. A volume that answers neither request keeps no history across mounts.
+10. **Slow clients**: at most 32 events a message; a client holds at most 456 waiting events (8191 with `FullHistory`); what does not fit, or what a client does not take for 10 s, is dropped and the client gets one `UserDropped` event.
+11. **Replay** reads no further in a page than a `.fseventsd/sl-compat` record. **Sandbox**: clients that are filtered are also asked with `sandbox_check_by_audit_token(file-read-metadata)`.
 
-Gaps, all outside the daemon (darwinator): extended ACLs are accepted but not stored; `link()` in one directory sends no directory change; removing the last name of a multi-link file sends other flags; native FreeBSD programs make no events; `pearOS` diskarbitrationd refused the unmount of a memory disk in the test (the approval ran).
+Outside the daemon: native FreeBSD programs make no events.
 
 ## Build and run
     sh build.sh OUT        # FreeBSD VM: clang + ld64.lld; CI: CC=clang LD64=ld64.lld   -> OUT/fseventsd, OUT/fsfeed
@@ -27,4 +30,4 @@ Gaps, all outside the daemon (darwinator): extended ACLs are accepted but not st
 ## Test
 `test/fsprobe.c` is a client of Apple's real framework (build it on a Mac); `test/scenarios.sh` runs five scenarios (live events, replay since an id, directory level, uuid / current id, purge / before-time).  The same file runs against Apple's daemon on a Mac and against ours on the lab VM
 (`test/vm-run.sh`); `test/expected-apple.txt` / `expected-pearos-real-kernel.txt` are the two outputs of 2026-12-20 (identical; run with the real `/dev/fsevents` of darwinator `feat/fsevents-kernel`, no stand-in; Apple's own output varies by one split event from run to run).  `test/ops.sh` (hard links, rename after a gap, directories) is compared the same way: `expected-ops-*.txt`, the differences left are the kernel's (see the doc).
-`test/access.sh` compares what a non-root client sees (same set on both systems); `test/daunmount.c` asks DiskArbitration to unmount a volume, `test/datest.c` runs only the daemon's approval thread (used on the Mac against Apple's diskarbitrationd).
+`test/unit.c` checks sl-compat, the client queue and the history check without taking the service (Mac and pearOS).  `test/access.sh` compares what a non-root client sees (same set on both systems); `test/daunmount.c` asks DiskArbitration to unmount a volume, `test/datest.c` runs only the daemon's approval thread (used on the Mac against Apple's diskarbitrationd).
