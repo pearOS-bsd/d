@@ -10,7 +10,9 @@
  * TCCAccessPreflightWithAuditToken, the tcc_server SPI): every message carries "function" = "TCCAccessRequest",
  * "service", "preflight", "target_token" (null or the 32-byte audit token of another process), "TCCD_MSG_ID".
  * The reply has Apple's keys: result, auth_value, auth_reason, auth_version, prompt_type, preflight_unknown,
- * auth_error_code, auth_error_string.  Every other function gets the empty dictionary that Apple's tccd gives to a
+ * auth_error_code, auth_error_string.  The management functions of tccutil and System Settings (TCCAccessSetInternal,
+ * TCCAccessResetInternal, TCCAccessCopyInformation, TCCAccessCopyInformationForBundle) write and read TCC.db for a client that
+ * has Apple's com.apple.private.tcc.manager entitlements (captured with tests in test/mgmt.c).  Every other function gets the empty dictionary that Apple's tccd gives to a
  * client it does not serve.  No message that asks for a reply is left without one.
  * Protocol, evidence and the policy: research/docs/TCC-WIRE.md.  No Apple header or file is used (plain C, the
  * functions of libSystem are declared here).
@@ -45,6 +47,16 @@ extern void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char 
 extern void xpc_release(xpc_object_t o);
 extern void *xpc_get_type(xpc_object_t o);
 extern const struct _xpc_type_s _xpc_type_dictionary;
+extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long v);
+extern void xpc_dictionary_set_data(xpc_object_t d, const char *k, const void *p, size_t n);
+extern void xpc_dictionary_set_value(xpc_object_t d, const char *k, xpc_object_t v);
+extern xpc_object_t xpc_dictionary_create(const char *const *k, const xpc_object_t *v, size_t n);
+extern xpc_object_t xpc_array_create(const xpc_object_t *o, size_t n);
+extern void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
+extern void *dlopen(const char *path, int mode);
+extern void *dlsym(void *h, const char *name);
+extern unsigned int notify_post(const char *name);
+extern int mkdir(const char *path, int mode);
 extern dq dispatch_queue_create(const char *label, void *attr);
 extern void dispatch_main(void);
 extern long write(int fd, const void *buf, size_t n);
@@ -65,6 +77,14 @@ extern int sqlite3_bind_text(sqlite3_stmt *st, int i, const char *v, int n, void
 extern int sqlite3_step(sqlite3_stmt *st) __attribute__((weak_import));
 extern int sqlite3_column_int(sqlite3_stmt *st, int i) __attribute__((weak_import));
 extern int sqlite3_finalize(sqlite3_stmt *st) __attribute__((weak_import));
+extern int sqlite3_exec(sqlite3 *db, const char *sql, void *cb, void *arg, char **err) __attribute__((weak_import));
+extern int sqlite3_bind_int(sqlite3_stmt *st, int i, int v) __attribute__((weak_import));
+extern int sqlite3_bind_blob(sqlite3_stmt *st, int i, const void *v, int n, void (*d)(void *)) __attribute__((weak_import));
+extern const unsigned char *sqlite3_column_text(sqlite3_stmt *st, int i) __attribute__((weak_import));
+extern const void *sqlite3_column_blob(sqlite3_stmt *st, int i) __attribute__((weak_import));
+extern int sqlite3_column_bytes(sqlite3_stmt *st, int i) __attribute__((weak_import));
+extern long long sqlite3_column_int64(sqlite3_stmt *st, int i) __attribute__((weak_import));
+extern int sqlite3_busy_timeout(sqlite3 *db, int ms) __attribute__((weak_import));
 extern int sqlite3_close(sqlite3 *db) __attribute__((weak_import));
 extern const char *sqlite3_errmsg(sqlite3 *db) __attribute__((weak_import));
 
@@ -217,44 +237,389 @@ entitled(const struct subject *s, const char *key, const char *service)
 	return ((p = find(p, v)) != 0 && p < e);
 }
 
+/* A boolean entitlement of the signature ("<key>K</key> <true/>") */
+static int
+entitled_bool(const struct subject *s, const char *key)
+{
+	const char *p;
+
+	if (s->ents == 0 || (p = find(s->ents, key)) == 0) return (0);
+	p += slen(key);
+	if (find(p, "</key>") != p) return (0);
+	p += 6;
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+	return (find(p, "<true/>") == p);
+}
+
+/* May the client manage this service?  As Apple's tccd (measured on macOS 26.7.2, test/mgmt.c): com.apple.private.tcc.manager allows every
+ * management call; else com.apple.private.tcc.manager.access.{read,modify,delete} (an array of services, kTCCServiceAll for every one)
+ * allows the information, set and reset calls respectively. */
+static int
+may_manage(const struct subject *s, const char *key, const char *service)
+{
+	return (entitled_bool(s, "com.apple.private.tcc.manager") || entitled(s, key, "kTCCServiceAll") || (service != 0 && entitled(s, key, service)));
+}
+
 /* ---- TCC.db: Apple's file (SQLite, table access) ---- */
 
-static const char *dbpath;	/* -check ... DB: a database file instead of Apple's place */
+static const char *dbpath;	/* -check ... DB or TCCD_DB: a database file instead of Apple's place */
+
+static size_t
+cat(char *d, size_t i, size_t max, const char *s)
+{
+	while (*s && i + 1 < max) d[i++] = *s++;
+	d[i] = 0;
+	return (i);
+}
+
+static int
+db_path(char *path, size_t max, int sysinst, int create)
+{
+	const char *home = "", *rel = "/Library/Application Support/com.apple.TCC/TCC.db", *override = dbpath ? dbpath : getenv("TCCD_DB");
+	size_t i;
+
+	if (override != 0) { cat(path, 0, max, override); return (1); }
+	if (!sysinst && ((home = getenv("HOME")) == 0 || slen(home) > 900)) return (0);
+	i = cat(path, 0, max, home);
+	cat(path, i, max, rel);
+	if (create) {				/* /Library/Application Support and com.apple.TCC below the home: made when they are not there */
+		size_t j;
+
+		for (j = slen(home) + 1; path[j]; j++)
+			if (path[j] == '/') { path[j] = 0; mkdir(path, 0755); path[j] = '/'; }
+	}
+	return (1);
+}
+
+/* The schema of TCC.db of macOS 26.7.2 (admin version 32), as `sqlite3 TCC.db .dump` prints it */
+static const char schema[] =
+	"CREATE TABLE IF NOT EXISTS admin (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);"
+	"INSERT OR IGNORE INTO admin VALUES('version',32);"
+	"CREATE TABLE IF NOT EXISTS policies (id INTEGER NOT NULL PRIMARY KEY, bundle_id TEXT NOT NULL, uuid TEXT NOT NULL, display TEXT NOT NULL, UNIQUE (bundle_id, uuid));"
+	"CREATE TABLE IF NOT EXISTS active_policy (client TEXT NOT NULL, client_type INTEGER NOT NULL, policy_id INTEGER NOT NULL, PRIMARY KEY (client, client_type), FOREIGN KEY (policy_id) REFERENCES policies(id) ON DELETE CASCADE ON UPDATE CASCADE);"
+	"CREATE TABLE IF NOT EXISTS access (service TEXT NOT NULL, client TEXT NOT NULL, client_type INTEGER NOT NULL, auth_value INTEGER NOT NULL, auth_reason INTEGER NOT NULL, auth_version INTEGER NOT NULL, csreq BLOB, policy_id INTEGER, indirect_object_identifier_type INTEGER, indirect_object_identifier TEXT NOT NULL DEFAULT 'UNUSED', indirect_object_code_identity BLOB, flags INTEGER, last_modified INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), pid INTEGER, pid_version INTEGER, boot_uuid TEXT NOT NULL DEFAULT 'UNUSED', last_reminded INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), PRIMARY KEY (service, client, client_type, indirect_object_identifier), FOREIGN KEY (policy_id) REFERENCES policies(id) ON DELETE CASCADE ON UPDATE CASCADE);"
+	"CREATE TABLE IF NOT EXISTS access_overrides (service TEXT NOT NULL PRIMARY KEY);"
+	"CREATE TABLE IF NOT EXISTS expired (service TEXT NOT NULL, client TEXT NOT NULL, client_type INTEGER NOT NULL, csreq BLOB, last_modified INTEGER NOT NULL, expired_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), PRIMARY KEY (service, client, client_type));"
+	"CREATE TABLE IF NOT EXISTS integrity_flag (key TEXT PRIMARY KEY NOT NULL, value INTEGER NOT NULL);"
+	"INSERT OR IGNORE INTO integrity_flag VALUES('integrity_flag',0);"
+	"CREATE INDEX IF NOT EXISTS active_policy_id ON active_policy(policy_id);";
+
+static sqlite3 *
+db_open(int sysinst, int write_)
+{
+	char path[1100];
+	sqlite3 *db = 0;
+
+	if (sqlite3_open_v2 == 0 || !db_path(path, sizeof(path), sysinst, write_)) return (0);
+	if (sqlite3_open_v2(path, &db, write_ ? 6 /* READWRITE | CREATE */ : 1 /* READONLY */, 0) != 0) { if (db) sqlite3_close(db); return (0); }
+	sqlite3_busy_timeout(db, 2000);
+	if (write_ && sqlite3_exec(db, schema, 0, 0, 0) != 0) { out("tccd: "); out(path); out(": "); out(sqlite3_errmsg(db)); out("\n"); sqlite3_close(db); return (0); }
+	return (db);
+}
+
+static sqlite3_stmt *
+db_prepare(sqlite3 *db, const char *sql, const char *a, const char *b, const char *c)
+{
+	sqlite3_stmt *st = 0;
+
+	if (sqlite3_prepare_v2(db, sql, -1, &st, 0) != 0) { out("tccd: sqlite: "); out(sqlite3_errmsg(db)); out("\n"); return (0); }
+	if (a) sqlite3_bind_text(st, 1, a, -1, 0);
+	if (b) sqlite3_bind_text(st, 2, b, -1, 0);
+	if (c) sqlite3_bind_text(st, 3, c, -1, 0);
+	return (st);
+}
+
+/* ---- code requirements (csreq column): Apple's Security.framework, loaded when a row or a client needs it ---- */
+
+typedef const void *cf;
+static cf (*cfstr)(cf, const char *, unsigned int), (*cfurl)(cf, const unsigned char *, long, unsigned char), (*cfdata)(cf, const void *, long);
+static const unsigned char *(*cfdataptr)(cf);
+static long (*cfdatalen)(cf), (*cfarraycount)(cf);
+static cf (*cfarrayat)(cf, long), (*cfurlstr)(cf);
+static int (*cfcstr)(cf, char *, long, unsigned int);
+static void (*cfrelease)(cf);
+static int (*seccode)(cf, unsigned int, cf *), (*secdr)(cf, unsigned int, cf *), (*secdata)(cf, unsigned int, cf *), (*secstring)(cf, unsigned int, cf *),
+    (*secreq)(cf, unsigned int, cf *), (*seccheck)(cf, unsigned int, cf);
+static cf (*lsurls)(cf, cf *);
+
+static int
+frameworks(void)
+{
+	static int state;
+	void *c, *s, *l;
+
+	if (state) return (state > 0);
+	state = -1;
+	c = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 2);
+	s = dlopen("/System/Library/Frameworks/Security.framework/Security", 2);
+	l = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", 2);
+	if (c == 0 || s == 0) return (0);
+	cfstr = dlsym(c, "CFStringCreateWithCString"); cfurl = dlsym(c, "CFURLCreateFromFileSystemRepresentation"); cfdata = dlsym(c, "CFDataCreate");
+	cfdataptr = dlsym(c, "CFDataGetBytePtr"); cfdatalen = dlsym(c, "CFDataGetLength"); cfarraycount = dlsym(c, "CFArrayGetCount");
+	cfarrayat = dlsym(c, "CFArrayGetValueAtIndex"); cfurlstr = dlsym(c, "CFURLGetString"); cfcstr = dlsym(c, "CFStringGetCString"); cfrelease = dlsym(c, "CFRelease");
+	seccode = dlsym(s, "SecStaticCodeCreateWithPath"); secdr = dlsym(s, "SecCodeCopyDesignatedRequirement"); secdata = dlsym(s, "SecRequirementCopyData");
+	secstring = dlsym(s, "SecRequirementCopyString"); secreq = dlsym(s, "SecRequirementCreateWithData"); seccheck = dlsym(s, "SecStaticCodeCheckValidity");
+	if (l) lsurls = dlsym(l, "LSCopyApplicationURLsForBundleIdentifier");
+	state = 1;
+	return (1);
+}
+
+/* The designated requirement of the program at path, as the blob of the csreq column (malloc'd; 0 for unsigned code) */
+static unsigned char *
+requirement_of(const char *path, long *len)
+{
+	cf url, code = 0, req = 0, data = 0;
+	unsigned char *r = 0;
+
+	*len = 0;
+	if (!frameworks() || (url = cfurl(0, (const unsigned char *)path, (long)slen(path), 0)) == 0) return (0);
+	if (seccode(url, 0, &code) == 0 && secdr(code, 0, &req) == 0 && secdata(req, 0, &data) == 0 && (r = malloc((size_t)cfdatalen(data))) != 0) {
+		long i;
+
+		*len = cfdatalen(data);
+		for (i = 0; i < *len; i++) r[i] = cfdataptr(data)[i];
+	}
+	if (data) cfrelease(data);
+	if (req) cfrelease(req);
+	if (code) cfrelease(code);
+	cfrelease(url);
+	return (r);
+}
+
+/* Does the program at path satisfy the csreq blob of a row?  (no Security.framework: the row stands, as before) */
+static int
+requirement_holds(const char *path, const void *blob, long len)
+{
+	cf url, data, req = 0, code = 0;
+	int ok = 0;
+
+	if (!frameworks() || path[0] == 0) return (1);
+	if ((url = cfurl(0, (const unsigned char *)path, (long)slen(path), 0)) == 0) return (0);
+	data = cfdata(0, blob, len);
+	if (secreq(data, 0, &req) == 0 && seccode(url, 0, &code) == 0) ok = seccheck(code, 0, req) == 0;
+	if (code) cfrelease(code);
+	if (req) cfrelease(req);
+	cfrelease(data);
+	cfrelease(url);
+	return (ok);
+}
+
+/* The file URL of the application with this bundle identifier (LaunchServices), for the information replies */
+static int
+bundle_url(const char *ident, char *buf, long max)
+{
+	cf id, urls;
+	int ok = 0;
+
+	if (!frameworks() || lsurls == 0) return (0);
+	id = cfstr(0, ident, 0x08000100 /* UTF-8 */);
+	if ((urls = lsurls(id, 0)) != 0) {
+		if (cfarraycount(urls) > 0) ok = cfcstr(cfurlstr(cfarrayat(urls, 0)), buf, max, 0x08000100);
+		cfrelease(urls);
+	}
+	cfrelease(id);
+	return (ok);
+}
 
 static int
 db_lookup(const struct subject *s, const char *service, int sysinst, int *value, int *reason)
 {
-	char path[1100];
-	const char *home, *rel = "/Library/Application Support/com.apple.TCC/TCC.db";
-	sqlite3 *db = 0;
-	sqlite3_stmt *st = 0;
-	size_t i = 0, j;
-	int found = 0;
+	sqlite3 *db;
+	sqlite3_stmt *st;
+	int found = 0, rc;
 
-	if (sqlite3_open_v2 == 0) return (0);
-	if (!sysinst) {
-		if ((home = getenv("HOME")) == 0 || slen(home) > 1000) return (0);
-		for (j = 0; home[j]; j++) path[i++] = home[j];
+	if ((db = db_open(sysinst, 0)) == 0) return (0);
+	st = db_prepare(db, "SELECT auth_value, auth_reason, csreq FROM access WHERE service = ?1 AND indirect_object_identifier = 'UNUSED' AND "
+	    "((client_type = 0 AND client = ?2) OR (client_type = 1 AND client = ?3)) ORDER BY client_type", service, s->ident, s->path);
+	while (st != 0 && !found && (rc = sqlite3_step(st)) != 101 /* SQLITE_DONE */) {
+		const void *blob;
+		int n;
+
+		if (rc != 100 /* SQLITE_ROW */) { out("tccd: sqlite error "); outn(rc); out("\n"); break; }
+		blob = sqlite3_column_blob(st, 2);
+		n = sqlite3_column_bytes(st, 2);
+		if (blob != 0 && n > 0 && !requirement_holds(s->path, blob, n)) { out("tccd: "); out(s->path); out(": does not satisfy the code requirement of its row\n"); continue; }
+		*value = sqlite3_column_int(st, 0); *reason = sqlite3_column_int(st, 1); found = 1;
 	}
-	for (j = 0; rel[j]; j++) path[i++] = rel[j];
-	path[i] = 0;
-	if (dbpath) { for (i = 0; dbpath[i] && i < 1099; i++) path[i] = dbpath[i]; path[i] = 0; }
-	if (sqlite3_open_v2(path, &db, 1 /* SQLITE_OPEN_READONLY */, 0) != 0) { if (db) sqlite3_close(db); return (0); }
-	if (sqlite3_prepare_v2(db, "SELECT auth_value, auth_reason FROM access WHERE service = ?1 AND indirect_object_identifier = 'UNUSED' AND "
-	    "((client_type = 0 AND client = ?2) OR (client_type = 1 AND client = ?3)) ORDER BY client_type LIMIT 1", -1, &st, 0) != 0) {
-		out("tccd: "); out(path); out(": "); out(sqlite3_errmsg(db)); out("\n");
-	} else {
-		sqlite3_bind_text(st, 1, service, -1, 0);
-		sqlite3_bind_text(st, 2, s->ident, -1, 0);
-		sqlite3_bind_text(st, 3, s->path, -1, 0);
-		int rc = sqlite3_step(st);
+	if (st) sqlite3_finalize(st);
+	sqlite3_close(db);
+	return (found);
+}
 
-		if (rc == 100 /* SQLITE_ROW */) { *value = sqlite3_column_int(st, 0); *reason = sqlite3_column_int(st, 1); found = 1; }
-		else if (rc != 101 /* SQLITE_DONE */) { out("tccd: "); out(path); out(": sqlite error "); outn(rc); out("\n"); }
+/* ---- management: set, reset, information (tccutil, System Settings > Privacy & Security) ---- */
+
+/* TCCAccessSetInternal: a row with auth_reason 4 (System Set), as Apple's tccd writes it for a manager: bundle clients without a csreq,
+ * path clients with the designated requirement of the program */
+static int
+db_set(const char *service, const char *client, int type, int granted, const void *csreq, long cslen, int sysinst)
+{
+	sqlite3 *db;
+	sqlite3_stmt *st;
+	unsigned char *own = 0;
+	int ok = 0;
+
+	if (csreq == 0 && type == 1 && (own = requirement_of(client, &cslen)) != 0) csreq = own;
+	if ((db = db_open(sysinst, 1)) != 0) {
+		st = db_prepare(db, "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier_type, flags) "
+		    "VALUES (?1, ?2, ?3, ?4, 4, 1, ?5, 0, 0)", service, client, 0);
+		if (st) {
+			sqlite3_bind_int(st, 3, type);
+			sqlite3_bind_int(st, 4, granted ? AUTH_ALLOWED : AUTH_DENIED);
+			if (csreq) sqlite3_bind_blob(st, 5, csreq, (int)cslen, 0);
+			ok = sqlite3_step(st) == 101;
+			sqlite3_finalize(st);
+		}
+		sqlite3_close(db);
+	}
+	free(own);
+	return (ok);
+}
+
+/* TCCAccessResetInternal: the rows of a service (kTCCServiceAll: every one), of one client or of all */
+static int
+db_reset(const char *service, const char *client, int type, int sysinst)
+{
+	sqlite3 *db;
+	sqlite3_stmt *st;
+	int ok = 0, all = streq(service, "kTCCServiceAll");
+
+	if ((db = db_open(sysinst, 1)) == 0) return (0);
+	st = db_prepare(db, client ? "DELETE FROM access WHERE (?1 = 'kTCCServiceAll' OR service = ?1) AND client = ?2 AND client_type = ?3" :
+	    "DELETE FROM access WHERE ?1 = 'kTCCServiceAll' OR service = ?1", all ? "kTCCServiceAll" : service, client, 0);
+	if (st) {
+		if (client) sqlite3_bind_int(st, 3, type);
+		ok = sqlite3_step(st) == 101;
 		sqlite3_finalize(st);
 	}
 	sqlite3_close(db);
-	return (found);
+	return (ok);
+}
+
+static void
+set_common(xpc_object_t d, sqlite3_stmt *st, int first)
+{
+	/* columns first.. : auth_value, auth_reason, auth_version, last_modified */
+	int v = sqlite3_column_int(st, first);
+
+	xpc_dictionary_set_bool(d, "has_prompted_for_allow", 0);
+	xpc_dictionary_set_uint64(d, "auth_value", (unsigned long)v);
+	xpc_dictionary_set_uint64(d, "auth_reason", (unsigned long)sqlite3_column_int(st, first + 1));
+	xpc_dictionary_set_uint64(d, "auth_version", (unsigned long)sqlite3_column_int(st, first + 2));
+	xpc_dictionary_set_int64(d, "last_modified", (long)sqlite3_column_int64(st, first + 3));
+	xpc_dictionary_set_bool(d, "granted", v == AUTH_ALLOWED || v == 3);
+	xpc_dictionary_set_bool(d, "TCCD_MSG_ALLOW_STANDARD_USER_TO_SET_SYSTEM_SERVICE", 0);
+}
+
+/* TCCAccessCopyInformation: "clients", one dictionary per row of the service */
+static void
+info_service(xpc_object_t r, const char *service, int sysinst)
+{
+	xpc_object_t list = xpc_array_create(0, 0);
+	sqlite3 *db = db_open(sysinst, 0);
+	sqlite3_stmt *st = db ? db_prepare(db, "SELECT client, client_type, csreq, auth_value, auth_reason, auth_version, last_modified FROM access "
+	    "WHERE service = ?1 AND indirect_object_identifier = 'UNUSED'", service, 0, 0) : 0;
+
+	while (st != 0 && sqlite3_step(st) == 100) {
+		const char *client = (const char *)sqlite3_column_text(st, 0);
+		int type = sqlite3_column_int(st, 1), n;
+		const void *blob = sqlite3_column_blob(st, 2);
+		xpc_object_t d = xpc_dictionary_create(0, 0, 0), id = xpc_dictionary_create(0, 0, 0);
+		char url[1100];
+
+		n = sqlite3_column_bytes(st, 2);
+		if (client == 0) client = "";
+		set_common(d, st, 3);
+		xpc_dictionary_set_uint64(d, "session_pid", 0);
+		xpc_dictionary_set_uint64(d, "session_pid_version", 0);
+		xpc_dictionary_set_string(d, "session_boot_UUID", "UNUSED");
+		xpc_dictionary_set_uint64(id, "TCCD_MSG_IDENTITY_TYPE_KEY", (unsigned long)type);
+		xpc_dictionary_set_string(id, "TCCD_MSG_IDENTITY_ID_KEY", client);
+		xpc_dictionary_set_uint64(id, "TCCD_MSG_IDENTITY_VERIFIER_TYPE_KEY", blob != 0 && n > 0);
+		if (blob != 0 && n > 0) {
+			cf data, req = 0, str = 0;
+			char text[1024];
+
+			xpc_dictionary_set_data(d, "code_requirement", blob, (size_t)n);
+			if (frameworks()) {
+				data = cfdata(0, blob, n);
+				if (secreq(data, 0, &req) == 0 && secstring(req, 0, &str) == 0 && cfcstr(str, text, sizeof(text), 0x08000100))
+					xpc_dictionary_set_data(id, "TCCD_MSG_IDENTITY_VERIFIER_CODE_REQUIREMENT_KEY", text, slen(text) + 1);
+				if (str) cfrelease(str);
+				if (req) cfrelease(req);
+				cfrelease(data);
+			}
+		}
+		if (type == 1) xpc_dictionary_set_string(d, "path", client);
+		else {
+			xpc_dictionary_set_string(d, "bundle_id", client);
+			if (bundle_url(client, url, sizeof(url))) xpc_dictionary_set_string(d, "bundle", url);
+		}
+		xpc_dictionary_set_value(d, "TCC_MSG_REQUEST_AUTHORIZATION_SUBJECT_IDENTITY_DICTIONARY_KEY", id);
+		xpc_array_append_value(list, d);
+		xpc_release(id);
+		xpc_release(d);
+	}
+	if (st) sqlite3_finalize(st);
+	if (db) sqlite3_close(db);
+	xpc_dictionary_set_value(r, "clients", list);
+	xpc_release(list);
+}
+
+/* TCCAccessCopyInformationForBundle: "services", one dictionary per row of the client */
+static void
+info_client(xpc_object_t r, const char *client, int type, int sysinst)
+{
+	xpc_object_t list = xpc_array_create(0, 0);
+	sqlite3 *db = db_open(sysinst, 0);
+	sqlite3_stmt *st = db ? db_prepare(db, "SELECT service, auth_value, auth_reason, auth_version, last_modified FROM access "
+	    "WHERE client = ?1 AND client_type = ?2 AND indirect_object_identifier = 'UNUSED'", client, 0, 0) : 0;
+
+	if (st) sqlite3_bind_int(st, 2, type);
+	while (st != 0 && sqlite3_step(st) == 100) {
+		const char *service = (const char *)sqlite3_column_text(st, 0);
+		xpc_object_t d = xpc_dictionary_create(0, 0, 0);
+
+		set_common(d, st, 1);
+		xpc_dictionary_set_string(d, "service", service ? service : "");
+		xpc_array_append_value(list, d);
+		xpc_release(d);
+	}
+	if (st) sqlite3_finalize(st);
+	if (db) sqlite3_close(db);
+	xpc_dictionary_set_value(r, "services", list);
+	xpc_release(list);
+}
+
+/* The management functions.  A client without the entitlement, or an unknown service, gets the empty dictionary, as from Apple's tccd */
+static void
+manage(xpc_object_t peer, xpc_object_t m, xpc_object_t r, const char *fn, int sysinst)
+{
+	const char *service = xpc_dictionary_get_string(m, "service"), *client = xpc_dictionary_get_string(m, "client"), *ctype = xpc_dictionary_get_string(m, "client_type");
+	int type = ctype != 0 && streq(ctype, "path"), all = service != 0 && streq(service, "kTCCServiceAll"), ok = 0;
+	const char *key;
+	struct subject req;
+
+	if (streq(fn, "TCCAccessSetInternal")) key = "com.apple.private.tcc.manager.access.modify";
+	else if (streq(fn, "TCCAccessResetInternal")) key = "com.apple.private.tcc.manager.access.delete";
+	else key = "com.apple.private.tcc.manager.access.read";
+	subject_get(&req, xpc_connection_get_pid(peer));
+	if (!may_manage(&req, key, service)) { out("tccd: "); out(fn); out(": "); out(req.path); out(" is not a manager\n"); }
+	else if (streq(fn, "TCCAccessCopyInformationForBundle")) {
+		if (client) info_client(r, client, type, sysinst);
+	} else if (service == 0 || (!all && service_find(service) == 0)) {
+		out("tccd: "); out(fn); out(": invalid service\n");
+	} else if (streq(fn, "TCCAccessCopyInformation")) {
+		info_service(r, service, sysinst);
+	} else if (streq(fn, "TCCAccessSetInternal")) {
+		size_t cl = 0;
+		const void *csreq = xpc_dictionary_get_data(m, "code_requirement", &cl);
+
+		if (client != 0 && !all && (ok = db_set(service, client, type, xpc_dictionary_get_bool(m, "granted"), csreq, (long)cl, sysinst))) xpc_dictionary_set_bool(r, "result", 1);
+	} else if ((ok = db_reset(service, client, type, sysinst)))
+		xpc_dictionary_set_bool(r, "result", 1);
+	if (ok) notify_post("com.apple.tcc.access.changed");
+	out("tccd: "); out(fn); out(" "); out(service ? service : "-"); out(" "); out(client ? client : "-"); out(ok ? ": done\n" : "\n");
+	free(req.ents);
 }
 
 /* ---- the answers ---- */
@@ -347,6 +712,8 @@ handle(xpc_object_t peer, xpc_object_t m, int sysinst)
 	if ((r = xpc_dictionary_create_reply(m)) == 0) return;			/* a message that wants no answer */
 	fn = xpc_dictionary_get_string(m, "function");
 	if (fn != 0 && streq(fn, "TCCAccessRequest")) access_request(peer, m, r, sysinst);
+	else if (fn != 0 && (streq(fn, "TCCAccessSetInternal") || streq(fn, "TCCAccessResetInternal") || streq(fn, "TCCAccessCopyInformation") || streq(fn, "TCCAccessCopyInformationForBundle")))
+		manage(peer, m, r, fn, sysinst);
 	else { out("tccd: function "); out(fn ? fn : "(none)"); out(": empty answer\n"); }	/* Apple's answer to a function that the client may not call */
 	xpc_connection_send_message(peer, r);
 	xpc_release(r);
