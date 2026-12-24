@@ -5,10 +5,12 @@
  *    the Mac VM): RBSOSServiceProcessIdentity {_jobLabel, _type 2, _auid, _pid 0} for a process that launchd started as a job (FrontBoard then allows
  *    the reconnection of scenes: -[RBSProcessHandle hasConsistentLaunchdJob]), RBSOpaqueProcessIdentity {"anon<name>(uid)"} for any other one.  The
  *    audit token is the caller's, as a keyed archive of BSAuditToken.  The job of a pid comes from launchd's pid files (/var/run/pearos-jobs/<label>.pid).
- *  - lookupHandleForPredicate:error: the handle of a pid (lookup_handle); executeLaunchRequest:error: for an existing process, and for a new application, which it starts (launch_request).
- *  - void_*: an empty reply; acquireAssertionWithDescriptor:error: the RBSAssertionIdentifier for an assertion of the domain com.apple.webkit (WebKit's own, granted
- *    on the Mac to any client), else the Mac's refusal for a client without the roles entitlement; anything else: the error reply of the Mac
- *    (RBSServiceErrorDomain 501, "The server has no implementation for this message").
+ *  - every other selector of RBSServiceLocalProtocol, with the Mac's entitlement checks and errors: handles and states by predicate, process state
+ *    monitors, death subscriptions, assertions (their list, their end with the target), terminate requests, exit contexts, task name ports, state
+ *    capture; executeLaunchRequest:error: for an existing process and for a new application, which it starts (launch_request).
+ *  - anything else: the error reply of the Mac (RBSServiceErrorDomain 501, "The server has no implementation for this message").
+ * Not done: an assertion changes nothing in the scheduler (no jetsam band, CPU role, App Nap or suspension), and the rules of the assertion domains
+ * (/System/Library/RunningBoard) are not read.  See README.md.
  * Our own code (BSD-2-Clause).  Freestanding: libSystem of the Mac at run time. */
 typedef void *xpc_object_t;
 typedef void *dq;
@@ -18,7 +20,7 @@ extern void xpc_connection_set_event_handler(xpc_object_t c, void (^h)(xpc_objec
 extern void xpc_connection_resume(xpc_object_t c);
 extern void xpc_connection_cancel(xpc_object_t c);
 extern void xpc_release(xpc_object_t o);
-extern void xpc_retain(xpc_object_t o);
+extern xpc_object_t xpc_retain(xpc_object_t o);
 extern void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char *v);
 extern void xpc_connection_send_message(xpc_object_t c, xpc_object_t m);
 extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t m);
@@ -72,14 +74,39 @@ extern void *malloc(unsigned long n);
 extern const char *xpc_string_get_string_ptr(xpc_object_t o);
 extern int xpc_dictionary_apply(xpc_object_t d, int (^applier)(const char *key, xpc_object_t value));
 
+extern void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
+extern xpc_object_t xpc_string_create(const char *s);
+extern void xpc_connection_set_target_queue(xpc_object_t c, dq q);
+extern xpc_object_t xpc_connection_copy_entitlement_value(xpc_object_t c, const char *name);
+extern _Bool xpc_bool_get_value(xpc_object_t b);
+extern xpc_object_t xpc_create_from_plist(const void *data, unsigned long len);
+extern unsigned long xpc_dictionary_get_uint64(xpc_object_t d, const char *k);
+extern long xpc_int64_get_value(xpc_object_t o);
+extern xpc_object_t xpc_copy(xpc_object_t o);
+extern xpc_object_t xpc_date_create(long ns);
+extern void xpc_dictionary_set_double(xpc_object_t d, const char *k, double v);
+extern xpc_object_t xpc_mach_send_create(unsigned int port);
+extern int task_name_for_pid(unsigned int task, int pid, unsigned int *port);
+extern unsigned int mach_task_self_;
+extern const struct _xpc_type_s _xpc_type_array, _xpc_type_int64, _xpc_type_bool;
+extern int proc_listallpids(void *buf, int size);
+extern int csops(int pid, unsigned int ops, void *addr, unsigned long size);
+extern int kill(int pid, int sig);
+extern int getpid(void);
+extern void *dispatch_source_create(const void *type, unsigned long handle, unsigned long mask, dq q);
+extern void dispatch_source_set_event_handler(void *s, void (^h)(void));
+extern void dispatch_source_cancel(void *s);
+extern void dispatch_resume(void *s);
+extern void dispatch_release(void *s);
+extern const char _dispatch_source_type_proc;
+extern unsigned long dispatch_time(unsigned long when, long delta);
+extern void dispatch_after(unsigned long when, dq q, void (^b)(void));
+
 static void out(const char *s) { unsigned long n = 0; while (s[n]) n++; write(2, s, n); }
 static int streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static unsigned long slen(const char *s) { unsigned long n = 0; while (s[n]) n++; return n; }
 
 static const unsigned char rbs_archive[278] = {0x62,0x70,0x6c,0x69,0x73,0x74,0x30,0x30,0xd4,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x0a,0x58,0x24,0x76,0x65,0x72,0x73,0x69,0x6f,0x6e,0x59,0x24,0x61,0x72,0x63,0x68,0x69,0x76,0x65,0x72,0x54,0x24,0x74,0x6f,0x70,0x58,0x24,0x6f,0x62,0x6a,0x65,0x63,0x74,0x73,0x12,0x00,0x01,0x86,0xa0,0x5f,0x10,0x0f,0x4e,0x53,0x4b,0x65,0x79,0x65,0x64,0x41,0x72,0x63,0x68,0x69,0x76,0x65,0x72,0xd1,0x08,0x09,0x55,0x33,0x35,0x37,0x37,0x30,0x80,0x01,0xa4,0x0b,0x0c,0x11,0x12,0x55,0x24,0x6e,0x75,0x6c,0x6c,0xd2,0x0d,0x0e,0x0f,0x10,0x56,0x24,0x63,0x6c,0x61,0x73,0x73,0x5b,0x5f,0x61,0x75,0x64,0x69,0x74,0x54,0x6f,0x6b,0x65,0x6e,0x80,0x03,0x80,0x02,0x4f,0x10,0x20,0xf5,0x01,0x00,0x00,0xf5,0x01,0x00,0x00,0x14,0x00,0x00,0x00,0xf5,0x01,0x00,0x00,0x14,0x00,0x00,0x00,0x2e,0x4e,0x00,0x00,0xc0,0x87,0x01,0x00,0x61,0xcb,0x00,0x00,0xd2,0x13,0x14,0x15,0x16,0x5a,0x24,0x63,0x6c,0x61,0x73,0x73,0x6e,0x61,0x6d,0x65,0x58,0x24,0x63,0x6c,0x61,0x73,0x73,0x65,0x73,0x5c,0x42,0x53,0x41,0x75,0x64,0x69,0x74,0x54,0x6f,0x6b,0x65,0x6e,0xa2,0x17,0x18,0x5c,0x42,0x53,0x41,0x75,0x64,0x69,0x74,0x54,0x6f,0x6b,0x65,0x6e,0x58,0x4e,0x53,0x4f,0x62,0x6a,0x65,0x63,0x74,0x08,0x11,0x1a,0x24,0x29,0x32,0x37,0x49,0x4c,0x52,0x54,0x59,0x5f,0x64,0x6b,0x77,0x79,0x7b,0x9e,0xa3,0xae,0xb7,0xc4,0xc7,0xd4,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x19,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xdd};
-static const unsigned char rbs_noimpl[470] = {0x62,0x70,0x6c,0x69,0x73,0x74,0x30,0x30,0xd4,0x01,0x02,0x03,0x04,0x05,0x06,0x25,0x28,0x59,0x24,0x61,0x72,0x63,0x68,0x69,0x76,0x65,0x72,0x58,0x24,0x6f,0x62,0x6a,0x65,0x63,0x74,0x73,0x54,0x24,0x74,0x6f,0x70,0x58,0x24,0x76,0x65,0x72,0x73,0x69,0x6f,0x6e,0x5f,0x10,0x0f,0x4e,0x53,0x4b,0x65,0x79,0x65,0x64,0x41,0x72,0x63,0x68,0x69,0x76,0x65,0x72,0xa8,0x07,0x08,0x11,0x12,0x1a,0x1b,0x1c,0x22,0x55,0x24,0x6e,0x75,0x6c,0x6c,0xd4,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,0x10,0x56,0x24,0x63,0x6c,0x61,0x73,0x73,0x56,0x4e,0x53,0x43,0x6f,0x64,0x65,0x58,0x4e,0x53,0x44,0x6f,0x6d,0x61,0x69,0x6e,0x5a,0x4e,0x53,0x55,0x73,0x65,0x72,0x49,0x6e,0x66,0x6f,0x80,0x07,0x11,0x01,0xf5,0x80,0x02,0x80,0x03,0x5f,0x10,0x15,0x52,0x42,0x53,0x53,0x65,0x72,0x76,0x69,0x63,0x65,0x45,0x72,0x72,0x6f,0x72,0x44,0x6f,0x6d,0x61,0x69,0x6e,0xd3,0x09,0x13,0x14,0x15,0x16,0x18,0x57,0x4e,0x53,0x2e,0x6b,0x65,0x79,0x73,0x5a,0x4e,0x53,0x2e,0x6f,0x62,0x6a,0x65,0x63,0x74,0x73,0x80,0x06,0xa1,0x17,0x80,0x04,0xa1,0x19,0x80,0x05,0x5f,0x10,0x18,0x4e,0x53,0x4c,0x6f,0x63,0x61,0x6c,0x69,0x7a,0x65,0x64,0x46,0x61,0x69,0x6c,0x75,0x72,0x65,0x52,0x65,0x61,0x73,0x6f,0x6e,0x5f,0x10,0x31,0x54,0x68,0x65,0x20,0x73,0x65,0x72,0x76,0x65,0x72,0x20,0x68,0x61,0x73,0x20,0x6e,0x6f,0x20,0x69,0x6d,0x70,0x6c,0x65,0x6d,0x65,0x6e,0x74,0x61,0x74,0x69,0x6f,0x6e,0x20,0x66,0x6f,0x72,0x20,0x74,0x68,0x69,0x73,0x20,0x6d,0x65,0x73,0x73,0x61,0x67,0x65,0xd2,0x1d,0x1e,0x1f,0x20,0x58,0x24,0x63,0x6c,0x61,0x73,0x73,0x65,0x73,0x5a,0x24,0x63,0x6c,0x61,0x73,0x73,0x6e,0x61,0x6d,0x65,0xa2,0x20,0x21,0x5c,0x4e,0x53,0x44,0x69,0x63,0x74,0x69,0x6f,0x6e,0x61,0x72,0x79,0x58,0x4e,0x53,0x4f,0x62,0x6a,0x65,0x63,0x74,0xd2,0x1d,0x1e,0x23,0x24,0xa2,0x24,0x21,0x57,0x4e,0x53,0x45,0x72,0x72,0x6f,0x72,0xd1,0x26,0x27,0x55,0x33,0x36,0x31,0x39,0x31,0x80,0x01,0x12,0x00,0x01,0x86,0xa0,0x00,0x08,0x00,0x11,0x00,0x1b,0x00,0x24,0x00,0x29,0x00,0x32,0x00,0x44,0x00,0x4d,0x00,0x53,0x00,0x5c,0x00,0x63,0x00,0x6a,0x00,0x73,0x00,0x7e,0x00,0x80,0x00,0x83,0x00,0x85,0x00,0x87,0x00,0x9f,0x00,0xa6,0x00,0xae,0x00,0xb9,0x00,0xbb,0x00,0xbd,0x00,0xbf,0x00,0xc1,0x00,0xc3,0x00,0xde,0x01,0x12,0x01,0x17,0x01,0x20,0x01,0x2b,0x01,0x2e,0x01,0x3b,0x01,0x44,0x01,0x49,0x01,0x4c,0x01,0x54,0x01,0x57,0x01,0x5d,0x01,0x5f,0x00,0x00,0x00,0x00,0x00,0x00,0x02,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x29,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0x64};	/* NSError RBSServiceErrorDomain 501 "The server has no implementation for this message": what the Mac's daemon answers for a selector it does not know (captured with test/rbtest.c on macOS 15 and 26); top key = bsx_index 36191 */
-static const unsigned char rbs_error[492] = {0x62,0x70,0x6c,0x69,0x73,0x74,0x30,0x30,0xd4,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x0a,0x58,0x24,0x76,0x65,0x72,0x73,0x69,0x6f,0x6e,0x59,0x24,0x61,0x72,0x63,0x68,0x69,0x76,0x65,0x72,0x54,0x24,0x74,0x6f,0x70,0x58,0x24,0x6f,0x62,0x6a,0x65,0x63,0x74,0x73,0x12,0x00,0x01,0x86,0xa0,0x5f,0x10,0x0f,0x4e,0x53,0x4b,0x65,0x79,0x65,0x64,0x41,0x72,0x63,0x68,0x69,0x76,0x65,0x72,0xd1,0x08,0x09,0x55,0x33,0x36,0x31,0x39,0x30,0x80,0x01,0xa8,0x0b,0x0c,0x15,0x16,0x1e,0x1f,0x20,0x26,0x55,0x24,0x6e,0x75,0x6c,0x6c,0xd4,0x0d,0x0e,0x0f,0x10,0x11,0x12,0x13,0x14,0x56,0x4e,0x53,0x43,0x6f,0x64,0x65,0x5a,0x4e,0x53,0x55,0x73,0x65,0x72,0x49,0x6e,0x66,0x6f,0x58,0x4e,0x53,0x44,0x6f,0x6d,0x61,0x69,0x6e,0x56,0x24,0x63,0x6c,0x61,0x73,0x73,0x10,0x01,0x80,0x03,0x80,0x02,0x80,0x07,0x5f,0x10,0x15,0x52,0x42,0x53,0x53,0x65,0x72,0x76,0x69,0x63,0x65,0x45,0x72,0x72,0x6f,0x72,0x44,0x6f,0x6d,0x61,0x69,0x6e,0xd3,0x17,0x18,0x10,0x19,0x1b,0x1d,0x57,0x4e,0x53,0x2e,0x6b,0x65,0x79,0x73,0x5a,0x4e,0x53,0x2e,0x6f,0x62,0x6a,0x65,0x63,0x74,0x73,0xa1,0x1a,0x80,0x04,0xa1,0x1c,0x80,0x05,0x80,0x06,0x5f,0x10,0x18,0x4e,0x53,0x4c,0x6f,0x63,0x61,0x6c,0x69,0x7a,0x65,0x64,0x46,0x61,0x69,0x6c,0x75,0x72,0x65,0x52,0x65,0x61,0x73,0x6f,0x6e,0x5f,0x10,0x48,0x6f,0x72,0x69,0x67,0x69,0x6e,0x61,0x74,0x6f,0x72,0x20,0x64,0x6f,0x65,0x73,0x6e,0x27,0x74,0x20,0x68,0x61,0x76,0x65,0x20,0x65,0x6e,0x74,0x69,0x74,0x6c,0x65,0x6d,0x65,0x6e,0x74,0x20,0x63,0x6f,0x6d,0x2e,0x61,0x70,0x70,0x6c,0x65,0x2e,0x70,0x72,0x69,0x76,0x61,0x74,0x65,0x2e,0x72,0x75,0x6e,0x6e,0x69,0x6e,0x67,0x62,0x6f,0x61,0x72,0x64,0x2e,0x72,0x6f,0x6c,0x65,0x73,0xd2,0x21,0x22,0x23,0x24,0x5a,0x24,0x63,0x6c,0x61,0x73,0x73,0x6e,0x61,0x6d,0x65,0x58,0x24,0x63,0x6c,0x61,0x73,0x73,0x65,0x73,0x5c,0x4e,0x53,0x44,0x69,0x63,0x74,0x69,0x6f,0x6e,0x61,0x72,0x79,0xa2,0x23,0x25,0x58,0x4e,0x53,0x4f,0x62,0x6a,0x65,0x63,0x74,0xd2,0x21,0x22,0x27,0x28,0x57,0x4e,0x53,0x45,0x72,0x72,0x6f,0x72,0xa2,0x27,0x25,0x00,0x08,0x00,0x11,0x00,0x1a,0x00,0x24,0x00,0x29,0x00,0x32,0x00,0x37,0x00,0x49,0x00,0x4c,0x00,0x52,0x00,0x54,0x00,0x5d,0x00,0x63,0x00,0x6c,0x00,0x73,0x00,0x7e,0x00,0x87,0x00,0x8e,0x00,0x90,0x00,0x92,0x00,0x94,0x00,0x96,0x00,0xae,0x00,0xb5,0x00,0xbd,0x00,0xc8,0x00,0xca,0x00,0xcc,0x00,0xce,0x00,0xd0,0x00,0xd2,0x00,0xed,0x01,0x38,0x01,0x3d,0x01,0x48,0x01,0x51,0x01,0x5e,0x01,0x61,0x01,0x6a,0x01,0x6f,0x01,0x77,0x00,0x00,0x00,0x00,0x00,0x00,0x02,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x29,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0x7a};
-
 /* the label of the launchd job whose process is pid (launchd writes /var/run/pearos-jobs/<label>.pid; daemon(8) -p writes it for the jobs of a user) */
 static int
 job_of(int pid, char *label, unsigned long max)
@@ -107,6 +134,62 @@ job_of(int pid, char *label, unsigned long max)
 	}
 	closedir(d);
 	return found;
+}
+
+/* the .app (or .xpc, .appex) bundle of an executable <dir>/Contents/MacOS/<name>: _path and _identifier of RBSProcessBundle, as the Mac's daemon sends them */
+static int
+bundle_of(const char *exe, char *dir, unsigned long max, char *ident, unsigned long imax)
+{
+	static unsigned char buf[262144];
+	char plist[1100];
+	unsigned long i, at = 0, k;
+	xpc_object_t p;
+	const char *v;
+	long n;
+	int fd;
+
+	for (i = 0; exe[i]; i++)
+		if (exe[i] == '/' && !__builtin_strncmp(exe + i, "/Contents/MacOS/", 16)) at = i;
+	if (!at || at >= max || at + 32 >= sizeof plist) return 0;
+	for (k = 0; k < at; k++) dir[k] = plist[k] = exe[k];
+	dir[at] = 0;
+	for (i = 0; "/Contents/Info.plist"[i]; i++) plist[k++] = "/Contents/Info.plist"[i];
+	plist[k] = 0;
+	ident[0] = 0;
+	if ((fd = open(plist, 0)) < 0) return 0;
+	n = read(fd, buf, sizeof buf); close(fd);
+	if (n <= 0 || !(p = xpc_create_from_plist(buf, (unsigned long)n))) return 0;
+	if (xpc_get_type(p) == (void *)&_xpc_type_dictionary && (v = xpc_dictionary_get_string(p, "CFBundleIdentifier")) != 0) {
+		for (i = 0; v[i] && i + 1 < imax; i++) ident[i] = v[i];
+		ident[i] = 0;
+	}
+	xpc_release(p);
+	return 1;
+}
+
+static void
+add_bundle(xpc_object_t bu, const char *exe)
+{
+	char dir[1024], ident[256];
+
+	if (!bundle_of(exe, dir, sizeof dir, ident, sizeof ident)) return;
+	xpc_dictionary_set_string(bu, "_path", dir);
+	if (ident[0]) xpc_dictionary_set_string(bu, "_identifier", ident);
+}
+
+/* the key of a process' handle (_data): bit 62, the pid, the start time; kept so that a dead process still has its key */
+static struct { int pid; unsigned long key; xpc_object_t handle; } keys[1024];	/* the handle made last: a dead process is still asked for */
+static int alive(int pid);
+
+static unsigned long
+handle_key(int pid)
+{
+	unsigned int bi[34];
+	int i = pid & 1023;
+
+	if ((keys[i].pid != pid || alive(pid)) && proc_pidinfo(pid, 3, 0, bi, sizeof bi) >= 136) { keys[i].pid = pid; keys[i].key = (1UL << 62) | ((unsigned long)pid << 32) | bi[30]; }
+	else if (keys[i].pid != pid) return (1UL << 62) | ((unsigned long)pid << 32);
+	return keys[i].key;
 }
 
 /* the RBSProcessHandle of pid (BSXPC coding, as the Mac's daemon sends it in a handshake): tok is its audit token */
@@ -152,9 +235,11 @@ make_handle(int pid, unsigned int uid, const unsigned int *tok)
 	xpc_dictionary_set_value(ch, "bsx_archive", xpc_data_create(ar, 278));
 	xpc_dictionary_set_string(at, "bsx_index", "35770");			/* the key of the token in the archive */
 	xpc_dictionary_set_value(ch, "_bsAuditToken", at);
-	xpc_dictionary_set_uint64(ch, "_data", ((unsigned long)pid << 32) | (time(0) & 0xffffffffUL));
+	/* bit 62: -[RBSProcessHandle initWithRBSXPCCoder:] makes the instance only with it (else the handle is "inert"); the pid in bits 32..61 serves lookupHandleForKey: */
+	xpc_dictionary_set_uint64(ch, "_data", handle_key(pid));
 	xpc_dictionary_set_string(bu, "bsx_class", "RBSProcessBundle");
-	if (path[0]) { xpc_dictionary_set_string(bu, "_executablePath", path); xpc_dictionary_set_string(ch, "_executablePath", path); }
+	add_bundle(bu, path);
+	if (xpc_dictionary_get_value(bu, "_path")) { xpc_dictionary_set_string(bu, "_executablePath", path); xpc_dictionary_set_string(ch, "_executablePath", path); }	/* as the Mac: paths only for a bundle */
 	xpc_dictionary_set_value(ch, "_bundle", bu);
 	xpc_dictionary_set_value(h, "_codedHandle", ch);
 	xpc_dictionary_set_string(h, "bsx_class", "RBSProcessHandle");
@@ -185,11 +270,24 @@ handle_of_pid(xpc_object_t peer, int pid)
 {
 	unsigned int bi[34], tok[8], mine[8], q;
 
-	if (pid <= 0 || proc_pidinfo(pid, 3, 0, bi, sizeof bi) < 136) return 0;	/* PROC_PIDTBSDINFO: uid at 20, gid 24, ruid 28, rgid 32 */
+	if (pid <= 0 || !alive(pid) || proc_pidinfo(pid, 3, 0, bi, sizeof bi) < 136) return 0;	/* PROC_PIDTBSDINFO: uid at 20, gid 24, ruid 28, rgid 32 */
 	for (q = 0; q < 8; q++) mine[q] = 0;
 	xpc_connection_get_audit_token(peer, mine);
 	tok[0] = 0xffffffffu; tok[1] = bi[5]; tok[2] = bi[6]; tok[3] = bi[7]; tok[4] = bi[8]; tok[5] = (unsigned int)pid; tok[6] = mine[6]; tok[7] = 1;
-	return make_handle(pid, bi[5], tok);
+	{
+		xpc_object_t h = make_handle(pid, bi[5], tok);
+
+		if (keys[pid & 1023].handle) xpc_release(keys[pid & 1023].handle);
+		keys[pid & 1023].handle = xpc_retain(h);
+		return h;
+	}
+}
+
+/* the handle of a process that may have ended: 0 when none was ever made */
+static xpc_object_t
+last_handle(int pid)
+{
+	return keys[pid & 1023].pid == pid && keys[pid & 1023].handle ? xpc_retain(keys[pid & 1023].handle) : 0;
 }
 
 /* "a" "=" "b" in memory of its own */
@@ -299,22 +397,546 @@ launch_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r)
 		xpc_dictionary_set_value(r, "return-value", h);
 }
 
-/* lookupHandleForPredicate:error: {rbs_argument_0: RBSProcessPredicate {_predicate: RBSProcessIdentifierPredicate {_identifier: RBSProcessIdentifier {_pid}}}}
- * (what FrontBoard in ControlCenter asks for the process of a client scene): the handle of that process as "return-value"; none when there is no such process.
- * Its audit token is built the way darwinator builds the token of a task (src/mach_ipc.c: auid -1, euid, egid, ruid, rgid, pid, asid, pidversion 1) from
- * proc_pidinfo PROC_PIDTBSDINFO; the asid of another process is not known here: the caller's is used.  The Mac's daemon answers it only for a client with
- * com.apple.runningboard.process-state (the refusal was captured on the Mac VM); every client of pearOS is answered. */
-static void
-lookup_handle(xpc_object_t peer, xpc_object_t m, xpc_object_t r)
+/* ---- state of the daemon (all of it is touched on the queue gq only) ---- */
+static dq gq;
+#define DICT(o) ((o) && xpc_get_type(o) == (void *)&_xpc_type_dictionary)
+enum { NASSERT = 1024, NMON = 256, NWATCH = 256, NEXIT = 256, NPIDS = 4096 };
+static struct assertion { xpc_object_t peer, desc; long count; int client, target, invalidating; } as[NASSERT];
+static struct monitor { xpc_object_t peer, config; long ident; int seen[64], nseen; } mon[NMON];
+static struct watch { xpc_object_t peer; int pid; } wat[NWATCH];
+static struct exited { int pid; xpc_object_t context; } ex[NEXIT];
+static void *src[NPIDS]; static int srcpid[NPIDS];
+static unsigned int nexit;
+
+static unsigned long
+put(char *o, unsigned long k, unsigned long max, const char *s)
 {
-	xpc_object_t a = xpc_dictionary_get_value(m, "rbs_argument_0"), pr = a ? xpc_dictionary_get_value(a, "_predicate") : 0, id = pr ? xpc_dictionary_get_value(pr, "_identifier") : 0;
-	const char *cls = pr ? xpc_dictionary_get_string(pr, "bsx_class") : 0;
+	while (*s && k + 1 < max) o[k++] = *s++;
+	o[k] = 0;
+	return k;
+}
+
+/* as XML text of a keyed archive: & < > escaped */
+static unsigned long
+put_xml(char *o, unsigned long k, unsigned long max, const char *s)
+{
+	char one[2] = { 0, 0 };
+
+	for (; *s; s++) {
+		one[0] = *s;
+		k = put(o, k, max, *s == '&' ? "&amp;" : *s == '<' ? "&lt;" : *s == '>' ? "&gt;" : one);
+	}
+	return k;
+}
+
+static unsigned long
+put_num(char *o, unsigned long k, unsigned long max, unsigned long v)
+{
+	char b[24]; int i = 23;
+
+	b[i] = 0;
+	do { b[--i] = (char)('0' + v % 10); v /= 10; } while (v);
+	return put(o, k, max, b + i);
+}
+
+/* ---- the errors of the Mac's daemon: {bsx_archive: keyed archive of NSError, __RBSXPCError__: {bsx_index: its key}} ----
+ * NSKeyedUnarchiver reads XML property lists as well as binary ones; a UID is <dict><key>CF$UID</key><integer>n</integer></dict> */
+struct kv { const char *k, *s; int b; const struct err *e; };		/* a string, or (s == 0, e == 0) the boolean b, or the underlying error e */
+struct err { const char *domain; long code; const struct kv *info; int n; int argidx; };
+
+struct ar { char o[8192]; unsigned long k; char obj[6144]; unsigned long ok; int nobj; };
+#define A(x) (a->ok = put(a->obj, a->ok, sizeof a->obj, x))
+static void uid_ref(struct ar *a, int n) { A("<dict><key>CF$UID</key><integer>"); a->ok = put_num(a->obj, a->ok, sizeof a->obj, (unsigned long)n); A("</integer></dict>"); }
+
+/* appends the objects of one NSError; the error itself is object number "at" (the objects are listed in the order of their numbers) */
+static void
+ar_error(struct ar *a, const struct err *e)
+{
+	/* at: error, at+1: domain, at+2: userInfo, at+3: NSError class, at+4: NSDictionary class, then per entry key and value, then the underlying error */
+	int at = a->nobj, i, keys = at + 5, vals = keys + e->n, under = vals + e->n;
+
+	A("<dict><key>$class</key>"); uid_ref(a, at + 3); A("<key>NSCode</key><integer>"); a->ok = put_num(a->obj, a->ok, sizeof a->obj, (unsigned long)e->code);
+	A("</integer><key>NSDomain</key>"); uid_ref(a, at + 1); A("<key>NSUserInfo</key>"); uid_ref(a, at + 2); A("</dict>");
+	A("<string>"); A(e->domain); A("</string>");
+	A("<dict><key>$class</key>"); uid_ref(a, at + 4); A("<key>NS.keys</key><array>");
+	for (i = 0; i < e->n; i++) uid_ref(a, keys + i);
+	A("</array><key>NS.objects</key><array>");
+	for (i = 0; i < e->n; i++) uid_ref(a, e->info[i].e ? under : vals + i);
+	A("</array></dict>");
+	A("<dict><key>$classname</key><string>NSError</string><key>$classes</key><array><string>NSError</string><string>NSObject</string></array></dict>");
+	A("<dict><key>$classname</key><string>NSDictionary</string><key>$classes</key><array><string>NSDictionary</string><string>NSObject</string></array></dict>");
+	for (i = 0; i < e->n; i++) { A("<string>"); A(e->info[i].k); A("</string>"); }
+	for (i = 0; i < e->n; i++) {
+		if (e->info[i].s) { A("<string>"); a->ok = put_xml(a->obj, a->ok, sizeof a->obj, e->info[i].s); A("</string>"); }
+		else if (e->info[i].e) A("<string></string>");
+		else if (!__builtin_strcmp(e->info[i].k, "argument-index")) { A("<integer>"); a->ok = put_num(a->obj, a->ok, sizeof a->obj, (unsigned long)e->info[i].b); A("</integer>"); }
+		else A(e->info[i].b ? "<true/>" : "<false/>");
+	}
+	a->nobj = under;
+	for (i = 0; i < e->n; i++) if (e->info[i].e) ar_error(a, e->info[i].e);
+}
+
+static void
+reply_error(xpc_object_t r, const struct err *e)
+{
+	static struct ar a;
+	xpc_object_t ix = xpc_dictionary_create(0, 0, 0);
+
+	a.k = 0; a.ok = 0; a.nobj = 1;
+	ar_error(&a, e);
+	a.k = put(a.o, a.k, sizeof a.o, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>$archiver</key><string>NSKeyedArchiver</string>"
+		"<key>$version</key><integer>100000</integer><key>$top</key><dict><key>1</key><dict><key>CF$UID</key><integer>1</integer></dict></dict><key>$objects</key><array><string>$null</string>");
+	a.k = put(a.o, a.k, sizeof a.o, a.obj);
+	a.k = put(a.o, a.k, sizeof a.o, "</array></dict></plist>");
+	xpc_dictionary_set_value(r, "bsx_archive", xpc_data_create(a.o, a.k));
+	xpc_dictionary_set_string(ix, "bsx_index", "1");
+	xpc_dictionary_set_value(r, "__RBSXPCError__", ix);
+}
+
+static void
+reply_plain(xpc_object_t r, const char *domain, long code, const char *reason)
+{
+	struct kv i[] = { { "NSLocalizedFailureReason", reason, 0, 0 } };
+	struct err e = { domain, code, i, 1, 0 };
+
+	reply_error(r, &e);
+}
+
+static void
+reply_nil_argument(xpc_object_t r, const char *method, int index)
+{
+	struct kv u[] = { { "method-name", method, 0, 0 }, { "NSLocalizedFailureReason", "nil argument when nonnil expected", 0, 0 }, { "argument-index", 0, index, 0 } };
+	struct err under = { "RBSXPCCodingErrorDomain", 1, u, 3, 0 };
+	struct kv t[] = { { "NSUnderlyingError", 0, 0, &under } };
+	struct err e = { "RBSServiceErrorDomain", 3, t, 1, 0 };
+
+	reply_error(r, &e);
+}
+
+static int
+entitled(xpc_object_t peer, const char *name)
+{
+	xpc_object_t v = xpc_connection_copy_entitlement_value(peer, name);
+	int yes = v && xpc_get_type(v) == (void *)&_xpc_type_bool && xpc_bool_get_value(v);
+
+	if (v) xpc_release(v);
+	return yes;
+}
+
+static int
+pid_entitled(int pid, const char *name)
+{
+	static unsigned char blob[65536];
+	xpc_object_t p, v;
+	unsigned int len;
+	int yes = 0;
+
+	if (pid <= 0 || csops(pid, 7, blob, sizeof blob) != 0) return 0;
+	len = (unsigned int)blob[4] << 24 | blob[5] << 16 | blob[6] << 8 | blob[7];
+	if (len <= 8 || len > sizeof blob || !(p = xpc_create_from_plist(blob + 8, len - 8))) return 0;
+	if (xpc_get_type(p) == (void *)&_xpc_type_dictionary && (v = xpc_dictionary_get_value(p, name)) != 0)
+		yes = xpc_get_type(v) == (void *)&_xpc_type_bool && xpc_bool_get_value(v);
+	xpc_release(p);
+	return yes;
+}
+
+/* 1 when the client has the entitlement; else the refusal of the Mac's daemon is put in r */
+static int
+need(xpc_object_t peer, xpc_object_t r, const char *name, int permanent)
+{
+	struct kv i[] = { { "RBSEntitlement", name, 0, 0 }, { "NSLocalizedFailureReason", "Client not entitled", 0, 0 }, { "RBSPermanent", 0, permanent, 0 } };
+	struct err e = { "RBSServiceErrorDomain", 1, i, 3, 0 };
+
+	if (entitled(peer, name)) return 1;
+	reply_error(r, &e);
+	return 0;
+}
+
+/* ---- processes ---- */
+static int
+alive(int pid)
+{
+	unsigned int bi[34];
+
+	return pid > 0 && proc_pidinfo(pid, 3, 0, bi, sizeof bi) >= 136 && bi[1] != 5 /* SZOMB */;
+}
+
+static int
+instance_pid(xpc_object_t a)
+{
+	xpc_object_t id;
 	int pid;
 
-	if (!id || !cls || !streq(cls, "RBSProcessIdentifierPredicate")) { out("runningboardd: lookupHandleForPredicate: a predicate that is not a pid\n"); return; }
-	pid = (int)xpc_dictionary_get_int64(id, "_pid");
-	{ char nb[16]; int nn = 0, v = pid; char o[16]; int k = 0; do { nb[nn++] = (char)('0' + v % 10); v /= 10; } while (v && nn < 15); while (nn) o[k++] = nb[--nn]; o[k] = 0; out("runningboardd: handle of pid "); out(o); out("\n"); }
-	{ xpc_object_t h = handle_of_pid(peer, pid); if (h) xpc_dictionary_set_value(r, "return-value", h); }
+	if (!DICT(a)) return 0;
+	if ((pid = (int)xpc_dictionary_get_int64(a, "pid")) > 0 || (pid = (int)xpc_dictionary_get_int64(a, "_pid")) > 0) return pid;
+	id = xpc_dictionary_get_value(a, "_identity");
+	return DICT(id) ? (int)xpc_dictionary_get_int64(id, "_pid") : 0;
+}
+
+/* does the process match an RBSProcessPredicateImpl (the classes of RunningBoardServices, as the clients code them) */
+static int
+matches(int pid, xpc_object_t p, int depth)
+{
+	const char *c, *s;
+	char path[1024], label[256], dir[1024], ident[256];
+	unsigned int bi[34];
+	xpc_object_t a, x;
+	unsigned long i, n;
+
+	if (!DICT(p) || depth > 8 || !(c = xpc_dictionary_get_string(p, "bsx_class"))) return 0;
+	if ((x = xpc_dictionary_get_value(p, "_predicate")) && streq(c, "RBSProcessPredicate")) return matches(pid, x, depth + 1);
+	if (streq(c, "RBSNotPredicate")) return !matches(pid, xpc_dictionary_get_value(p, "_predicate"), depth + 1);
+	if (streq(c, "RBSCompoundAnyPredicate") || streq(c, "RBSCompoundAllPredicate")) {
+		int all = c[11] == 'l';	/* RBSCompoundAll / RBSCompoundAny */
+
+		all = streq(c, "RBSCompoundAllPredicate");
+		a = xpc_dictionary_get_value(p, "_predicates");
+		n = a && xpc_get_type(a) == (void *)&_xpc_type_array ? xpc_array_get_count(a) : 0;
+		for (i = 0; i < n; i++)
+			if (matches(pid, xpc_array_get_value(a, i), depth + 1) != all) return !all;
+		return all;
+	}
+	if (streq(c, "RBSProcessIdentifierPredicate")) { x = xpc_dictionary_get_value(p, "_identifier"); return DICT(x) && (int)xpc_dictionary_get_int64(x, "_pid") == pid; }
+	if (streq(c, "RBSProcessIdentifiersPredicate")) {
+		a = xpc_dictionary_get_value(p, "_identifiers");
+		n = a && xpc_get_type(a) == (void *)&_xpc_type_array ? xpc_array_get_count(a) : 0;
+		for (i = 0; i < n; i++) { x = xpc_array_get_value(a, i); if (DICT(x) && (int)xpc_dictionary_get_int64(x, "_pid") == pid) return 1; }
+		return 0;
+	}
+	if (streq(c, "RBSProcessHandlePredicateImpl")) return (int)xpc_dictionary_get_int64(p, "_pid") == pid;
+	if (streq(c, "RBSProcessIdentityPredicate")) {		/* a job is named by its label, any other process by its pid */
+		x = xpc_dictionary_get_value(p, "_identity");
+		if (!DICT(x)) return 0;
+		if ((s = xpc_dictionary_get_string(x, "_jobLabel")) != 0) return job_of(pid, label, sizeof label) && streq(label, s);
+		return (int)xpc_dictionary_get_int64(x, "_pid") == pid;
+	}
+	if (streq(c, "RBSProcessLaunchdJobLabelPredicate")) return (s = xpc_dictionary_get_string(p, "_identifier")) && job_of(pid, label, sizeof label) && streq(label, s);
+	if (streq(c, "RBSProcessEUIDPredicate") || streq(c, "RBSProcessAUIDPredicate"))
+		return proc_pidinfo(pid, 3, 0, bi, sizeof bi) >= 136 && bi[5] == (unsigned int)xpc_dictionary_get_uint64(p, "_identifier");
+	if (proc_pidpath(pid, path, sizeof path) <= 0) return 0;
+	/* the paths of a process are those of its bundle: the Mac's daemon matches no path of a plain executable */
+	if (streq(c, "RBSProcessExecPathStartsWithPredicate")) {
+		if (!bundle_of(path, dir, sizeof dir, ident, sizeof ident)) return 0;
+		if (!(s = xpc_dictionary_get_string(p, "_identifier"))) return 0;
+		for (i = 0; s[i]; i++) if (path[i] != s[i]) return 0;
+		return 1;
+	}
+	if (streq(c, "RBSProcessBundleIdentifierPredicate") || streq(c, "RBSProcessBundleIdentifiersPredicate")) {
+		if (!bundle_of(path, dir, sizeof dir, ident, sizeof ident) || !ident[0]) return 0;
+		if ((s = xpc_dictionary_get_string(p, "_identifier")) != 0) return streq(s, ident);
+		a = xpc_dictionary_get_value(p, "_identifiers");
+		n = a && xpc_get_type(a) == (void *)&_xpc_type_array ? xpc_array_get_count(a) : 0;
+		for (i = 0; i < n; i++) if ((s = xpc_string_get_string_ptr(xpc_array_get_value(a, i))) && streq(s, ident)) return 1;
+	}
+	return 0;
+}
+
+static int
+matching(xpc_object_t pred, int *out_pids, int max)
+{
+	static int all[NPIDS];
+	int n = proc_listallpids(all, sizeof all), i, k = 0;
+
+	for (i = 0; i < n && i < NPIDS && k < max; i++)
+		if (all[i] > 0 && alive(all[i]) && matches(all[i], pred, 0)) out_pids[k++] = all[i];
+	return k;
+}
+
+static int managed[256]; static unsigned int nmanaged;	/* processes that have had an assertion */
+static int was_managed(int pid) { int i; for (i = 0; i < 256; i++) if (managed[i] == pid) return 1; return 0; }
+
+/* ---- RBSProcessState ---- values of the descriptor: 1 the base fields, the others add the termination resistance, tags and assertions */
+static xpc_object_t
+make_state(xpc_object_t peer, int pid, unsigned long values, int dead)
+{
+	xpc_object_t st = xpc_dictionary_create(0, 0, 0), c = xpc_dictionary_create(0, 0, 0), h, list = xpc_array_create(0, 0), tags = xpc_array_create(0, 0);
+	int i, held = 0, webkit = 0;
+
+	h = dead ? 0 : handle_of_pid(peer, pid);
+	if (!h) h = last_handle(pid);
+	if (!h && !dead) return 0;		/* gone between the enumeration and here */
+	if (!h) {
+		h = xpc_dictionary_create(0, 0, 0);
+		xpc_dictionary_set_string(h, "bsx_class", "RBSProcessHandle");
+		xpc_dictionary_set_uint64(h, "&", handle_key(pid));
+	}
+	xpc_dictionary_set_value(c, "_process", h);
+	xpc_dictionary_set_value(c, "_lastStateChangeTimestamp", xpc_date_create((long)time(0) * 1000000000L));
+	xpc_dictionary_set_int64(c, "_debugState", was_managed(pid));
+	xpc_dictionary_set_int64(c, "_taskState", dead ? 1 : 2);
+	xpc_dictionary_set_int64(c, "_appNapState", 501);
+	if (values & ~1UL) {
+		for (i = 0; i < NASSERT; i++) {
+			xpc_object_t attrs, a, inf;
+			unsigned long j, n;
+
+			if (!as[i].desc || as[i].target != pid) continue;
+			held++;
+			attrs = xpc_dictionary_get_value(as[i].desc, "attributes");
+			n = attrs && xpc_get_type(attrs) == (void *)&_xpc_type_array ? xpc_array_get_count(attrs) : 0;
+			for (j = 0; j < n; j++) {
+				const char *dom, *name, *e;
+				char full[320];
+				unsigned long k;
+
+				a = xpc_array_get_value(attrs, j);
+				if (!DICT(a) || !(dom = xpc_dictionary_get_string(a, "domain")) || !(name = xpc_dictionary_get_string(a, "name"))) continue;
+				if (streq(dom, "com.apple.webkit")) webkit = 1;
+				k = put(full, 0, sizeof full, dom); k = put(full, k, sizeof full, ":"); put(full, k, sizeof full, name);
+				inf = xpc_dictionary_create(0, 0, 0);
+				xpc_dictionary_set_string(inf, "bsx_class", "RBSProcessAssertionInfo");
+				xpc_dictionary_set_uint64(inf, "t", 2);
+				xpc_dictionary_set_uint64(inf, "r", 13);
+				xpc_dictionary_set_string(inf, "n", "Domain");
+				xpc_dictionary_set_string(inf, "d", full);
+				e = xpc_dictionary_get_string(as[i].desc, "explanation");
+				xpc_dictionary_set_string(inf, "e", e ? e : "");
+				xpc_array_append_value(list, inf);
+			}
+		}
+		if (was_managed(pid)) xpc_dictionary_set_int64(c, "_terminationResistance", 20);
+		if (webkit) xpc_array_append_value(tags, xpc_string_create("SupportsBackgroundAudio"));
+		if (webkit) xpc_dictionary_set_value(c, "_tags", tags);
+		if (held) xpc_dictionary_set_value(c, "_primitiveAssertions", list);
+	}
+	xpc_dictionary_set_string(st, "bsx_class", "RBSProcessState");
+	xpc_dictionary_set_value(st, "_codedState", c);
+	return st;
+}
+
+/* a message of the daemon to a client */
+static void
+push(xpc_object_t peer, const char *sel, xpc_object_t a0, xpc_object_t a1)
+{
+	xpc_object_t m = xpc_dictionary_create(0, 0, 0);
+
+	xpc_dictionary_set_string(m, "rbs_selector", sel);
+	xpc_dictionary_set_value(m, "rbs_argument_0", a0);
+	if (a1) xpc_dictionary_set_value(m, "rbs_argument_1", a1);
+	xpc_connection_send_message(peer, m);
+	xpc_release(m);
+}
+
+static void watch_exit(int pid);
+
+static unsigned long
+config_values(xpc_object_t config)
+{
+	xpc_object_t d = xpc_dictionary_get_value(config, "_stateDescriptor");
+
+	return DICT(d) ? xpc_dictionary_get_uint64(d, "_values") : 1;
+}
+
+static int
+monitor_matches(xpc_object_t config, int pid)
+{
+	xpc_object_t a = xpc_dictionary_get_value(config, "_predicates");
+	unsigned long i, n = a && xpc_get_type(a) == (void *)&_xpc_type_array ? xpc_array_get_count(a) : 0;
+
+	for (i = 0; i < n; i++) if (matches(pid, xpc_array_get_value(a, i), 0)) return 1;
+	return 0;
+}
+
+static void
+push_state(struct monitor *m, int pid, int dead)
+{
+	xpc_object_t l = xpc_array_create(0, 0);
+
+	xpc_object_t st = make_state(m->peer, pid, config_values(m->config), dead);
+
+	if (!st) { xpc_release(l); return; }
+	xpc_array_append_value(l, st);
+	push(m->peer, "async_observedProcessStatesDidChange:completion:", l, 0);
+}
+
+static int
+seen(struct monitor *m, int pid)
+{
+	int i;
+
+	for (i = 0; i < m->nseen; i++) if (m->seen[i] == pid) return i + 1;
+	return 0;
+}
+
+/* report the processes that match and were not reported yet */
+static void
+scan(struct monitor *m)
+{
+	static int all[NPIDS];
+	int n = proc_listallpids(all, sizeof all), i;
+
+	for (i = 0; i < n && i < NPIDS && m->nseen < 64; i++)
+		if (all[i] > 0 && !seen(m, all[i]) && alive(all[i]) && monitor_matches(m->config, all[i])) {
+			m->seen[m->nseen++] = all[i];
+			watch_exit(all[i]);
+			push_state(m, all[i], 0);
+		}
+}
+
+static void
+notify_state(int pid)
+{
+	int i;
+
+	for (i = 0; i < NMON; i++) if (mon[i].peer && seen(&mon[i], pid)) push_state(&mon[i], pid, 0);
+}
+
+/* launchd starts processes without telling this daemon: look for new ones once a second while somebody monitors */
+static void
+tick(void)
+{
+	static int armed;
+	int i, any = 0;
+
+	if (armed) return;
+	for (i = 0; i < NMON; i++) any |= mon[i].peer != 0;
+	if (!any) return;
+	armed = 1;
+	dispatch_after(dispatch_time(0, 1000000000L), gq, ^{
+		int j;
+
+		armed = 0;
+		for (j = 0; j < NMON; j++) if (mon[j].peer) scan(&mon[j]);
+		tick();
+	});
+}
+
+/* ---- assertions ---- */
+static xpc_object_t
+assertion_id(const struct assertion *a)
+{
+	xpc_object_t id = xpc_dictionary_create(0, 0, 0);
+
+	xpc_dictionary_set_string(id, "bsx_class", "RBSAssertionIdentifier");
+	xpc_dictionary_set_int64(id, "clientPid", a->client);
+	xpc_dictionary_set_int64(id, "serverPid", getpid());
+	xpc_dictionary_set_int64(id, "count", a->count);
+	return id;
+}
+
+static void
+drop_assertion(struct assertion *a)
+{
+	int target = a->target;
+
+	xpc_release(a->desc);
+	a->desc = 0; a->peer = 0;
+	notify_state(target);
+}
+
+static struct assertion *
+find_assertion(xpc_object_t id)
+{
+	int i;
+
+	for (i = 0; i < NASSERT; i++)
+		if (as[i].desc && as[i].count == xpc_dictionary_get_int64(id, "count") && as[i].client == (int)xpc_dictionary_get_int64(id, "clientPid")) return &as[i];
+	return 0;
+}
+
+/* ---- exits ---- */
+static xpc_object_t
+exit_context(int pid, xpc_object_t termination)
+{
+	int i;
+	xpc_object_t c;
+
+	for (i = 0; i < NEXIT; i++)
+		if (ex[i].context && ex[i].pid == pid) {
+			if (termination) xpc_dictionary_set_value(ex[i].context, "_terminationContext", termination);
+			return ex[i].context;
+		}
+	i = nexit++ % NEXIT;
+	if (ex[i].context) xpc_release(ex[i].context);
+	c = xpc_dictionary_create(0, 0, 0);
+	xpc_dictionary_set_string(c, "bsx_class", "RBSProcessExitContext");
+	xpc_dictionary_set_int64(c, "_type", 0);
+	xpc_dictionary_set_int64(c, "_legacyCode", 0);
+	xpc_dictionary_set_value(c, "_timestamp", xpc_date_create((long)time(0) * 1000000000L));
+	if (termination) xpc_dictionary_set_value(c, "_terminationContext", termination);
+	ex[i].pid = pid; ex[i].context = c;
+	return c;
+}
+
+static void
+exited(int pid)
+{
+	xpc_object_t ctx = exit_context(pid, 0);
+	int i;
+
+	for (i = 0; i < NASSERT; i++)
+		if (as[i].desc && as[i].target == pid) {		/* the assertions on a dead process end: its client hears it */
+			xpc_object_t l = xpc_array_create(0, 0);
+
+			xpc_array_append_value(l, assertion_id(&as[i]));
+			{
+				char why[160];
+				unsigned long k = put(why, 0, sizeof why, "Assertions were invalidated, count = 1.");
+
+				k = put_num(why, k, sizeof why, (unsigned long)getpid()); k = put(why, k, sizeof why, "-");
+				k = put_num(why, k, sizeof why, (unsigned long)as[i].client); k = put(why, k, sizeof why, "-");
+				k = put_num(why, k, sizeof why, (unsigned long)as[i].count); put(why, k, sizeof why, ": invalidation reason: 1");
+				xpc_object_t m = xpc_dictionary_create(0, 0, 0);
+				xpc_object_t ix;
+
+				reply_plain(m, "RBSAssertionErrorDomain", 1, why);	/* bsx_archive of the error; its reference is the second argument */
+				ix = xpc_dictionary_get_value(m, "__RBSXPCError__");
+				xpc_dictionary_set_value(m, "rbs_argument_1", ix);
+				xpc_dictionary_set_string(m, "rbs_selector", "async_assertionsDidInvalidate:withError:");
+				xpc_dictionary_set_value(m, "rbs_argument_0", l);
+				xpc_dictionary_set_value(m, "__RBSXPCError__", 0);
+				xpc_connection_send_message(as[i].peer, m);
+				xpc_release(m);
+			}
+			drop_assertion(&as[i]);
+		}
+	for (i = 0; i < NWATCH; i++)
+		if (wat[i].peer && wat[i].pid == pid) {
+			xpc_object_t id = xpc_dictionary_create(0, 0, 0);
+
+			xpc_dictionary_set_string(id, "bsx_class", "RBSProcessIdentifier");
+			xpc_dictionary_set_int64(id, "_pid", pid);
+			push(wat[i].peer, "async_processDidExit:withContext:", id, ctx);
+			wat[i].peer = 0;
+		}
+	for (i = 0; i < NMON; i++) {
+		int at;
+
+		if (!mon[i].peer || !(at = seen(&mon[i], pid))) continue;
+		mon[i].seen[at - 1] = mon[i].seen[--mon[i].nseen];
+		push_state(&mon[i], pid, 1);
+	}
+}
+
+static void
+watch_exit(int pid)
+{
+	int i, f = -1;
+	void *s;
+
+	for (i = 0; i < NPIDS; i++) {
+		if (src[i] && srcpid[i] == pid) return;
+		if (!src[i] && f < 0) f = i;
+	}
+	if (f < 0 || !(s = dispatch_source_create(&_dispatch_source_type_proc, (unsigned long)pid, 0x80000000UL /* DISPATCH_PROC_EXIT */, gq))) return;
+	src[f] = s; srcpid[f] = pid;
+	dispatch_source_set_event_handler(s, ^{
+		dispatch_source_cancel(s);
+		src[f] = 0;
+		exited(pid);
+		dispatch_release(s);
+	});
+	dispatch_resume(s);
+}
+
+static void
+peer_gone(xpc_object_t peer)
+{
+	int i;
+
+	for (i = 0; i < NMON; i++) if (mon[i].peer == peer) { mon[i].peer = 0; xpc_release(mon[i].config); }
+	for (i = 0; i < NWATCH; i++) if (wat[i].peer == peer) wat[i].peer = 0;
+	for (i = 0; i < NASSERT; i++) if (as[i].desc && as[i].peer == peer) drop_assertion(&as[i]);
 }
 
 /* an RBSAssertionDescriptor whose attributes are all RBSDomainAttribute of the domain com.apple.webkit */
@@ -337,58 +959,247 @@ webkit_only_assertion(xpc_object_t desc)
 	return 1;
 }
 
+/* ---- the selectors ---- */
+static void
+acquire(xpc_object_t peer, xpc_object_t a, xpc_object_t r)
+{
+	xpc_object_t t, p;
+	int i, pid;
+	static long count;
+
+	if (!DICT(a)) { reply_nil_argument(r, "acquireAssertionWithDescriptor:error:", 0); return; }
+	t = xpc_dictionary_get_value(a, "target");
+	p = DICT(t) ? xpc_dictionary_get_value(t, "processIdentifier") : 0;
+	pid = DICT(p) ? (int)xpc_dictionary_get_int64(p, "_pid") : 0;
+	if (pid > 0 && !alive(pid)) {
+		char why[96];
+		unsigned long k = put(why, 0, sizeof why, "Specified target process ");
+
+		k = put_num(why, k, sizeof why, (unsigned long)pid); put(why, k, sizeof why, " does not exist");
+		reply_plain(r, "RBSAssertionErrorDomain", 2, why);
+		return;
+	}
+	/* the domain com.apple.webkit: the originator or the target has com.apple.runningboard.assertions.webkit (WebKit's processes have it, so a plain
+	 * program with a WKWebView is granted); everything else needs the roles entitlement */
+	if (!entitled(peer, "com.apple.private.runningboard.roles")) {
+		if (!webkit_only_assertion(a)) { reply_plain(r, "RBSServiceErrorDomain", 1, "Originator doesn't have entitlement com.apple.private.runningboard.roles"); return; }
+		if (!entitled(peer, "com.apple.runningboard.assertions.webkit") && !pid_entitled(pid, "com.apple.runningboard.assertions.webkit")) {
+			reply_plain(r, "RBSServiceErrorDomain", 1, "(target is not running or doesn't have entitlement com.apple.runningboard.assertions.webkit AND originator doesn't have entitlement com.apple.runningboard.assertions.webkit)");
+			return;
+		}
+	}
+	for (i = 0; i < NASSERT && as[i].desc; i++) ;
+	if (i == NASSERT) { reply_plain(r, "RBSServiceErrorDomain", 2, "Too many assertions"); return; }
+	if (pid > 0 && !was_managed(pid)) managed[nmanaged++ % 256] = pid;
+	as[i].peer = peer; as[i].desc = xpc_retain(a); as[i].client = xpc_connection_get_pid(peer); as[i].target = pid; as[i].count = ++count; as[i].invalidating = 0;
+	if (pid > 0) watch_exit(pid);
+	xpc_dictionary_set_value(r, "return-value", assertion_id(&as[i]));
+	notify_state(pid);
+}
+
+static void
+terminate(xpc_object_t peer, xpc_object_t m, xpc_object_t r)
+{
+	xpc_object_t a = xpc_dictionary_get_value(m, "rbs_argument_0"), pred, ctx;
+	static int pids[256];
+	int n, i, me = xpc_connection_get_pid(peer);
+	unsigned int uid = xpc_connection_get_euid(peer), bi[34];
+
+	if (!need(peer, r, "com.apple.runningboard.terminateprocess", 1)) return;
+	if (!DICT(a) || !(pred = xpc_dictionary_get_value(a, "_predicate"))) { reply_nil_argument(r, "executeTerminateRequest:identifier:error:", 0); return; }
+	ctx = xpc_dictionary_get_value(a, "_context");
+	n = matching(pred, pids, 256);
+	if (n == 0) {
+		xpc_dictionary_set_value(r, "return-value", xpc_bool_create(0));
+		reply_plain(r, "RBSRequestErrorDomain", 3, "No such process found");
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		/* a client ends processes of its own user only, never the daemon or launchd */
+		if (pids[i] <= 1 || pids[i] == getpid() || (uid && (proc_pidinfo(pids[i], 3, 0, bi, sizeof bi) < 136 || bi[5] != uid))) continue;
+		if (pids[i] == me) continue;
+		exit_context(pids[i], DICT(ctx) ? ctx : 0);
+		watch_exit(pids[i]);
+		kill(pids[i], 9);
+	}
+	xpc_dictionary_set_value(r, "return-value", xpc_bool_create(1));
+}
+
 static void
 serve(xpc_object_t peer, xpc_object_t m)
 {
 	const char *sel = xpc_dictionary_get_string(m, "rbs_selector");
-	xpc_object_t r = xpc_dictionary_create_reply(m);
+	xpc_object_t a = xpc_dictionary_get_value(m, "rbs_argument_0"), r = xpc_dictionary_create_reply(m), v;
+	int i, n, pid;
 
+	if (!sel) sel = "";
+	/* messages without a reply */
+	if (streq(sel, "async_invalidateAssertionWithIdentifier:")) {
+		struct assertion *x = DICT(a) ? find_assertion(a) : 0;
+
+		if (x) x->invalidating = 1;
+	} else if (streq(sel, "async_unsubscribeFromProcessStateChangesWithIdentifier:")) {
+		for (i = 0; i < NMON; i++)
+			if (mon[i].peer == peer && a && mon[i].ident == xpc_int64_get_value(a)) { mon[i].peer = 0; xpc_release(mon[i].config); }
+	}
 	if (!r) return;
-	if (sel && streq(sel, "handshakeWithRequest:")) { handshake(peer, r); xpc_connection_send_message(peer, r); xpc_release(r); return; }
-	if (sel && streq(sel, "saveEndowment:withError:")) {		/* FrontBoard saves a process's endowment for its scenes; -[RBSConnection saveEndowment:withError:] reads "return-value" as an NSNumber (boolValue) */
-		xpc_dictionary_set_value(r, "return-value", xpc_bool_create(1));
-		xpc_connection_send_message(peer, r); xpc_release(r);
-		return;
-	}
-	if (sel && streq(sel, "executeLaunchRequest:error:")) { launch_request(peer, m, r); xpc_connection_send_message(peer, r); xpc_release(r); return; }
-	if (sel && streq(sel, "lookupHandleForPredicate:error:")) { lookup_handle(peer, m, r); xpc_connection_send_message(peer, r); xpc_release(r); return; }
-	if (sel && sel[0] == 'v' && sel[1] == 'o' && sel[2] == 'i' && sel[3] == 'd' && sel[4] == '_') { xpc_connection_send_message(peer, r); xpc_release(r); return; }
-	if (sel && streq(sel, "acquireAssertionWithDescriptor:error:") && webkit_only_assertion(xpc_dictionary_get_value(m, "rbs_argument_0"))) {
-		/* An assertion of the domain "com.apple.webkit" (WebKit's UI process holds "WebProcess Foreground Assertion", "GPUProcess Foreground Assertion", "NetworkProcess ...", "Jetsam Boost"
-		 * on its processes: the Foreground / Background / BoostedJetsam attributes) is granted to a client without the roles entitlement on the Mac (measured on the Mac VM with an unsigned
-		 * program: DYLD_INSERT_LIBRARIES tests/webkit/calayerhost/xpclog.c): the reply is {"return-value": RBSAssertionIdentifier{clientPid, serverPid, count}}, count = the number of assertions
-		 * the daemon has granted (177, 178 ... on the Mac).  Refused here the page's process was throttled again and again ("ProcessThrottler::assertionWasInvalidated"), its layer trees frozen,
-		 * and nothing of the page ever reached the UI process. */
-		static long count;
-		xpc_object_t id = xpc_dictionary_create(0, 0, 0);
+	if (streq(sel, "handshakeWithRequest:")) { handshake(peer, r); watch_exit(xpc_connection_get_pid(peer)); }
+	else if (streq(sel, "saveEndowment:withError:")) xpc_dictionary_set_value(r, "return-value", xpc_bool_create(1));
+	else if (streq(sel, "executeLaunchRequest:error:")) {
+		launch_request(peer, m, r);
+		for (i = 0; i < NMON; i++) if (mon[i].peer) scan(&mon[i]);
+	} else if (streq(sel, "lookupHandleForPredicate:error:")) {
+		static int pids[2];
 
-		xpc_dictionary_set_string(id, "bsx_class", "RBSAssertionIdentifier");
-		xpc_dictionary_set_int64(id, "clientPid", xpc_connection_get_pid(peer));
-		xpc_dictionary_set_int64(id, "serverPid", getpid());
-		xpc_dictionary_set_int64(id, "count", ++count);
-		xpc_dictionary_set_value(r, "return-value", id);
-		xpc_connection_send_message(peer, r); xpc_release(r);
-		return;
-	}
-	if (sel && streq(sel, "acquireAssertionWithDescriptor:error:")) {
-		xpc_object_t er = xpc_dictionary_create(0, 0, 0);
+		if (!need(peer, r, "com.apple.runningboard.process-state", 0)) ;
+		else if (!DICT(a)) reply_nil_argument(r, sel, 0);
+		else if ((n = matching(a, pids, 2)) == 1 && (v = handle_of_pid(peer, pids[0]))) xpc_dictionary_set_value(r, "return-value", v);
+		else if (n == 0) reply_plain(r, "RBSRequestErrorDomain", 3, "Process is no longer running");
+	} else if (streq(sel, "lookupHandleForKey:error:")) {
+		if (!a || xpc_get_type(a) != (void *)&_xpc_type_int64) reply_nil_argument(r, sel, 0);
+		else {
+			pid = (int)(((unsigned long)xpc_int64_get_value(a) >> 32) & 0x3fffffffUL);
+			if ((v = handle_of_pid(peer, pid)) || (v = last_handle(pid))) xpc_dictionary_set_value(r, "return-value", v);
+		}
+	} else if (streq(sel, "lookupProcessName:error:")) {
+		char path[1024], *base = path, *q;
 
-		xpc_dictionary_set_value(r, "bsx_archive", xpc_data_create(rbs_error, 492));
-		xpc_dictionary_set_string(er, "bsx_index", "36190");
-		xpc_dictionary_set_value(r, "__RBSXPCError__", er);
-		xpc_connection_send_message(peer, r); xpc_release(r);
-		return;
-	}
-	out("runningboardd: not served: "); out(sel ? sel : "(no selector)"); out("\n");
-	{ char *d = xpc_copy_description(m); if (d) { out(d); out("\n"); free(d); } }
-	{	/* the Mac's daemon does not end the connection: it answers an error (RBSServiceErrorDomain 501) */
-		xpc_object_t er = xpc_dictionary_create(0, 0, 0);
+		if (!entitled(peer, "com.apple.runningboard.process-state")) ;
+		else if (!a || xpc_get_type(a) != (void *)&_xpc_type_int64) reply_nil_argument(r, sel, 0);
+		else if (proc_pidpath((int)xpc_int64_get_value(a), path, sizeof path) > 0) {
+			for (q = path; *q; q++) if (*q == '/') base = q + 1;
+			xpc_dictionary_set_string(r, "return-value", base);
+		}
+	} else if (streq(sel, "statesForPredicate:descriptor:error:")) {
+		static int pids[NPIDS];
+		xpc_object_t d = xpc_dictionary_get_value(m, "rbs_argument_1");
 
-		xpc_dictionary_set_value(r, "bsx_archive", xpc_data_create(rbs_noimpl, 470));
-		xpc_dictionary_set_string(er, "bsx_index", "36191");
-		xpc_dictionary_set_value(r, "__RBSXPCError__", er);
-		xpc_connection_send_message(peer, r); xpc_release(r);
+		if (!need(peer, r, "com.apple.runningboard.process-state", 0)) ;
+		else if (!DICT(a)) reply_nil_argument(r, sel, 0);
+		else {
+			v = xpc_array_create(0, 0);
+			n = matching(a, pids, NPIDS);
+			for (i = 0; i < n; i++) {
+				xpc_object_t st = make_state(peer, pids[i], DICT(d) ? xpc_dictionary_get_uint64(d, "_values") : 1, 0);
+
+				if (st) xpc_array_append_value(v, st);
+			}
+			xpc_dictionary_set_value(r, "return-value", v);
+		}
+	} else if (streq(sel, "void_subscribeToProcessStateChangesWithConfiguration:error:")) {
+		if (!need(peer, r, "com.apple.runningboard.process-state", 0)) ;
+		else if (!DICT(a)) reply_nil_argument(r, sel, 0);
+		else {
+			long ident = xpc_dictionary_get_int64(a, "_identifier");
+
+			for (i = 0; i < NMON; i++) if (mon[i].peer == peer && mon[i].ident == ident) { mon[i].peer = 0; xpc_release(mon[i].config); }
+			for (i = 0; i < NMON && mon[i].peer; i++) ;
+			if (i < NMON) {
+				mon[i].peer = peer; mon[i].config = xpc_retain(a); mon[i].ident = ident; mon[i].nseen = 0;
+				xpc_connection_send_message(peer, r); xpc_release(r);
+				scan(&mon[i]);
+				tick();
+				return;
+			}
+		}
+	} else if (streq(sel, "subscribeToProcessDeath:error:")) {
+		pid = DICT(a) ? (int)xpc_dictionary_get_int64(a, "_pid") : 0;
+		for (i = 0; i < NWATCH && wat[i].peer; i++) ;
+		if (i < NWATCH && pid > 0) {
+			wat[i].peer = peer; wat[i].pid = pid;
+			if (alive(pid)) watch_exit(pid);
+			else { xpc_connection_send_message(peer, r); xpc_release(r); exited(pid); return; }
+		}
+	} else if (streq(sel, "acquireAssertionWithDescriptor:error:")) acquire(peer, a, r);
+	else if (streq(sel, "void_invalidateAssertionWithIdentifier:error:")) {
+		struct assertion *x = DICT(a) ? find_assertion(a) : 0;
+
+		if (x) drop_assertion(x);
+		else reply_plain(r, "RBSRequestErrorDomain", 5, "Assertion invalidation request failed");
+	} else if (streq(sel, "assertionDescriptorsWithFlattenedAttributes:error:")) {
+		if (need(peer, r, "com.apple.runningboard.listallassertions", 1)) {
+			v = xpc_array_create(0, 0);
+			for (i = 0; i < NASSERT; i++) {
+				xpc_object_t c;
+
+				if (!as[i].desc) continue;
+				c = xpc_copy(as[i].desc);
+				xpc_dictionary_set_value(c, "identifier", assertion_id(&as[i]));
+				xpc_array_append_value(v, c);
+			}
+			xpc_dictionary_set_value(r, "return-value", v);
+		}
+	} else if (streq(sel, "executeTerminateRequest:identifier:error:")) terminate(peer, m, r);
+	else if (streq(sel, "limitationsForInstance:error:")) {
+		if (!instance_pid(a)) reply_nil_argument(r, sel, 0);
+		else {
+			v = xpc_dictionary_create(0, 0, 0);
+			xpc_dictionary_set_string(v, "bsx_class", "RBSProcessLimitations");
+			xpc_dictionary_set_double(v, "_runTime", 0.0);
+			xpc_dictionary_set_value(r, "return-value", v);
+		}
+	} else if (streq(sel, "lastExitContextForInstance:error:")) {
+		if (!(pid = instance_pid(a))) reply_nil_argument(r, sel, 0);
+		else {
+			for (i = 0; i < NEXIT && !(ex[i].context && ex[i].pid == pid); i++) ;
+			if (i < NEXIT) v = xpc_retain(ex[i].context);
+			else {
+				v = xpc_dictionary_create(0, 0, 0);
+				xpc_dictionary_set_string(v, "bsx_class", "RBSProcessExitContext");
+				xpc_dictionary_set_int64(v, "_type", 0);
+				xpc_dictionary_set_int64(v, "_legacyCode", 0);
+			}
+			xpc_dictionary_set_value(r, "return-value", v);
+		}
+	} else if (streq(sel, "isIdentityAnAngel:withError:")) {
+		const char *c = DICT(a) ? xpc_dictionary_get_string(a, "bsx_class") : 0;
+
+		if (!c) reply_nil_argument(r, sel, 0);
+		else {
+			xpc_dictionary_set_value(r, "return-value", xpc_bool_create(0));
+			if (streq(c, "RBSOpaqueProcessIdentity")) reply_plain(r, "RBSRequestErrorDomain", 1, "Information request not supported for this identity");
+		}
+	} else if (streq(sel, "lookupPortForIdentifier:error:")) {
+		unsigned int tok[8], bi[34], port = 0;
+
+		pid = DICT(a) ? (int)xpc_dictionary_get_int64(a, "_pid") : 0;
+		if (!need(peer, r, "com.apple.runningboard.process-state", 0)) ;
+		else if (proc_pidinfo(pid, 3, 0, bi, sizeof bi) >= 136 && task_name_for_pid(mach_task_self_, pid, &port) == 0 && port) {
+			xpc_object_t at = xpc_dictionary_create(0, 0, 0), po = xpc_dictionary_create(0, 0, 0);
+
+			tok[0] = 0xffffffffu; tok[1] = bi[5]; tok[2] = bi[6]; tok[3] = bi[7]; tok[4] = bi[8]; tok[5] = (unsigned int)pid; tok[6] = 0; tok[7] = 1;
+			v = xpc_dictionary_create(0, 0, 0);
+			xpc_dictionary_set_string(v, "bsx_class", "RBSMachPortTaskNameRight");
+			xpc_dictionary_set_int64(v, "_pid", pid);
+			xpc_dictionary_set_string(at, "bsx_class", "RBSAuditToken");
+			xpc_dictionary_set_value(at, "_auditToken", xpc_data_create(tok, 32));
+			xpc_dictionary_set_value(v, "_auditToken", at);
+			xpc_dictionary_set_string(po, "bsx_class", "RBSMachPort");
+			xpc_dictionary_set_value(po, "_port", xpc_mach_send_create(port));
+			xpc_dictionary_set_value(v, "_port", po);
+			xpc_dictionary_set_value(r, "return-value", v);
+		}
+	} else if (streq(sel, "identifiersForStateCaptureSubsystemsWithError:")) {
+		static const char *const sub[] = { "domain", "throttleBestEffort", "coalitions", "bundles", "processMonitor", "originatorpids", "power", "entitlements", "assertion", "process", "connection" };
+
+		if (need(peer, r, "com.apple.runningboard.statecapture", 1)) {
+			v = xpc_array_create(0, 0);
+			for (i = 0; i < 11; i++) xpc_array_append_value(v, xpc_string_create(sub[i]));
+			xpc_dictionary_set_value(r, "return-value", v);
+		}
+	} else if (streq(sel, "captureStateForSubsystem:error:")) {
+		if (need(peer, r, "com.apple.runningboard.statecapture", 1)) xpc_dictionary_set_string(r, "return-value", "");
+	} else if (streq(sel, "busyExtensionInstancesFromSet:error:")) reply_nil_argument(r, sel, 0);	/* what the Mac answers a set of processes that are not extensions */
+	else if (streq(sel, "hostProcessForInstance:error:") || streq(sel, "infoPlistResultForInstance:forKeys:error:")) {
+		if (!instance_pid(a)) reply_nil_argument(r, sel, sel[0] == 'i');		/* an empty reply for a process that is no extension */
+	} else if (streq(sel, "preventLaunchPredicatesWithError:") || (sel[0] == 'v' && sel[1] == 'o' && sel[2] == 'i' && sel[3] == 'd' && sel[4] == '_')) ;
+	else if (!streq(sel, "async_invalidateAssertionWithIdentifier:") && !streq(sel, "async_unsubscribeFromProcessStateChangesWithIdentifier:")) {
+		out("runningboardd: not served: "); out(sel); out("\n");
+		{ char *d = xpc_copy_description(m); if (d) { out(d); out("\n"); free(d); } }
+		reply_plain(r, "RBSServiceErrorDomain", 501, "The server has no implementation for this message");
 	}
+	xpc_connection_send_message(peer, r);
+	xpc_release(r);
 }
 
 static void
@@ -399,9 +1210,10 @@ listen_on(const char *name, dq q)
 	xpc_connection_set_event_handler(l, ^(xpc_object_t peer) {
 		if (xpc_get_type(peer) != (void *)&_xpc_type_connection) return;
 		xpc_retain(peer);
+		xpc_connection_set_target_queue(peer, gq);
 		xpc_connection_set_event_handler(peer, ^(xpc_object_t m) {
 			if (xpc_get_type(m) == (void *)&_xpc_type_dictionary) serve(peer, m);
-			else xpc_release(peer);
+			else { peer_gone(peer); xpc_release(peer); }
 		});
 		xpc_connection_resume(peer);
 	});
@@ -412,6 +1224,8 @@ int
 main(int argc, char **argv)
 {
 	dq q = dispatch_queue_create("com.apple.runningboard", 0);
+
+	gq = q;
 
 	signal(20 /* SIGCHLD */, (void (*)(int))1 /* SIG_IGN: the applications it starts leave no zombies */);
 
