@@ -27,6 +27,8 @@ scenario() {
 	echo "## NSPasteboard general: a lazy owner (data on demand) and a reader in another process"
 	"$n" lazy general & sleep 1; "$n" get general; wait
 	echo "## the owner is gone: the promised data"; "$n" get general
+	# every CFPasteboard call (CoreFoundation's tests/parity/pasteboard.c, built by the workflow): promises, resolve, batching, error codes
+	[ -n "$PBTEST" ] && { echo "## CFPasteboard"; "$PBTEST" 2>/dev/null; echo "status $?"; }
 }
 say "domain"; launchctl print $D 2>&1 | head -3 | tee -a "$E"
 say "Apple's job before"; job
