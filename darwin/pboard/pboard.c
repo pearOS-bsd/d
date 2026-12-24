@@ -23,6 +23,15 @@ extern int dprintf(int fd, const char *fmt, ...);
 
 #define XPC_CONNECTION_MACH_SERVICE_LISTENER 1
 
+extern void xpc_connection_send_message_with_reply(xpc_object_t c, xpc_object_t m, dq q, void (^h)(xpc_object_t));
+static dq server_queue;
+
+void
+pb_ask_peer(xpc_object_t conn, xpc_object_t msg, void (*done)(void *, xpc_object_t), void *ctx)
+{
+	xpc_connection_send_message_with_reply(conn, msg, server_queue, ^(xpc_object_t r) { done(ctx, r); });
+}
+
 int
 main(int argc, char **argv)
 {
@@ -37,6 +46,7 @@ main(int argc, char **argv)
 		if (a[0] == '-' && a[1] == 'v') pb_set_verbose(1);
 		else if (a[0] == 'n' && a[1] == 'a' && a[2] == 'm' && a[3] == 'e' && a[4] == '=') name = a + 5;
 	}
+	server_queue = q;
 	l = xpc_connection_create_mach_service(name, q, XPC_CONNECTION_MACH_SERVICE_LISTENER);
 	xpc_connection_set_event_handler(l, ^(xpc_object_t c) {
 		if (xpc_get_type(c) != &_xpc_type_connection) return;

@@ -98,17 +98,20 @@ typedef struct waiter { xpc_object_t msg; unsigned long gen; struct waiter *next
 
 typedef struct store {
 	char *name;
-	unsigned char uuid[16];
 	unsigned long generation, change;
 	xpc_object_t owner;		/* the connection that began the current generation */
 	_Bool owner_pending;		/* has-entries seen, register-entries not yet */
 	entry *e; size_t n, cap;
-	xpc_object_t *users; size_t nusers;	/* connections that created or used the store (they get invalidations) */
+	unsigned char owner_uuid[16];	/* the instance of the owner that began the generation */
+	/* the CFPasteboardRefs that look at the store (they get invalidations): each create is given its own uuid, which every later message of that
+	 * ref carries and every message to it names (Apple's server: _CFPasteboardClientInstanceID) */
+	struct user { xpc_object_t conn; unsigned char uuid[16]; } *users; size_t nusers;
 	waiter *wait;
 	struct store *next;
 } store;
 
 static store *stores;
+static void ask_flush(store *s, void (*done)(void *, xpc_object_t), void *ctx);
 static client *clients;
 
 /* the change count is a random number: Apple gives a new one to every generation (measured, pbwire) */
@@ -130,8 +133,6 @@ store_find(const char *name, _Bool make)
 	if (!make) return 0;
 	s = calloc(1, sizeof *s);
 	s->name = strdup(name);
-	arc4random_buf(s->uuid, 16);
-	s->uuid[6] = (s->uuid[6] & 0x0f) | 0x40; s->uuid[8] = (s->uuid[8] & 0x3f) | 0x80;	/* a version 4 UUID */
 	s->generation = 0; s->change = new_change();	/* Apple (measured): a fresh store is at generation 0 with a random change count */
 	s->next = stores; stores = s;
 	return s;
@@ -152,25 +153,45 @@ store_clear(store *s)
 	s->n = 0;
 }
 static void
-store_user(store *s, xpc_object_t c)
+random_uuid(unsigned char *u)
 {
-	size_t i;
-
-	for (i = 0; i < s->nusers; i++) if (s->users[i] == c) return;
-	s->users = realloc(s->users, (s->nusers + 1) * sizeof *s->users);
-	s->users[s->nusers++] = xpc_retain(c);
+	arc4random_buf(u, 16);
+	u[6] = (u[6] & 0x0f) | 0x40; u[8] = (u[8] & 0x3f) | 0x80;	/* a version 4 UUID */
+}
+static _Bool
+same_uuid(const unsigned char *a, const unsigned char *b)
+{
+	return a && b && !memcmp(a, b, 16);
 }
 static void
-store_unuse(store *s, xpc_object_t c)
+store_user(store *s, xpc_object_t c, const unsigned char *u)
 {
 	size_t i;
 
-	for (i = 0; i < s->nusers; i++) if (s->users[i] == c) {
+	for (i = 0; i < s->nusers; i++) if (s->users[i].conn == c && (!u || same_uuid(s->users[i].uuid, u))) return;
+	s->users = realloc(s->users, (s->nusers + 1) * sizeof *s->users);
+	s->users[s->nusers].conn = xpc_retain(c);
+	if (u) memcpy(s->users[s->nusers].uuid, u, 16); else random_uuid(s->users[s->nusers].uuid);
+	s->nusers++;
+}
+/* the CFPasteboardRef `u` of this connection is gone (release); u = 0: the connection is */
+static void
+store_unuse(store *s, xpc_object_t c, const unsigned char *u)
+{
+	size_t i, left = 0;
+
+	for (i = 0; i < s->nusers;) {
+		if (s->users[i].conn != c || (u && !same_uuid(s->users[i].uuid, u))) { left += s->users[i].conn == c; i++; continue; }
 		xpc_release(c);
 		s->users[i] = s->users[--s->nusers];
-		break;
 	}
-	if (s->owner == c) { xpc_release(c); s->owner = 0; s->owner_pending = 0; }
+	if (s->owner == c && !left) { xpc_release(c); s->owner = 0; s->owner_pending = 0; }
+}
+static void
+store_owner(store *s, xpc_object_t c, const unsigned char *u)
+{
+	if (s->owner != c) { if (s->owner) xpc_release(s->owner); s->owner = xpc_retain(c); }
+	if (u) memcpy(s->owner_uuid, u, 16);
 }
 
 static entry *
@@ -224,31 +245,32 @@ store_put(store *s, xpc_object_t d)
 }
 
 static void
-tell(xpc_object_t conn, store *s, const char *cmd, unsigned long gen)
+tell(xpc_object_t conn, const unsigned char *uuid, store *s, const char *cmd, unsigned long gen)
 {
 	xpc_object_t m = xpc_dictionary_create(0, 0, 0);
 
 	xpc_dictionary_set_string(m, K_MSG, cmd);
 	if (strcmp(cmd, "com.apple.pboard.invalidate-cache") && strcmp(cmd, "com.apple.pboard.invalidate-entries")) xpc_dictionary_set_string(m, K_NAME, s->name);	/* Apple's invalidations carry only message, uuid, generation (+ nonowner) (measured) */
 	if (!strcmp(cmd, "com.apple.pboard.invalidate-entries")) xpc_dictionary_set_bool(m, "com.apple.pboard.nonowner", 0);
-	xpc_dictionary_set_uuid(m, K_UUID, s->uuid);
-	xpc_dictionary_set_uint64(m, K_GEN, gen);
+	xpc_dictionary_set_uuid(m, K_UUID, uuid);
+	if (!strcmp(cmd, "com.apple.pboard.flush-entries")) xpc_dictionary_set_int64(m, K_GEN, gen);	/* the client reads this one as int64 */
+	else xpc_dictionary_set_uint64(m, K_GEN, gen);
 	xpc_connection_send_message(conn, m);
 	xpc_release(m);
 }
 static void
-entries_changed(store *s, xpc_object_t except)
+entries_changed(store *s, xpc_object_t from, const unsigned char *except)
 {
 	size_t i;
 
-	for (i = 0; i < s->nusers; i++) if (s->users[i] != except) tell(s->users[i], s, "com.apple.pboard.invalidate-entries", s->generation);
+	for (i = 0; i < s->nusers; i++) if (s->users[i].conn != from || (except && !same_uuid(s->users[i].uuid, except))) tell(s->users[i].conn, s->users[i].uuid, s, "com.apple.pboard.invalidate-entries", s->generation);
 }
 static void
-invalidate_others(store *s, xpc_object_t except, _Bool always)
+invalidate_all(store *s)
 {
 	size_t i;
 
-	for (i = 0; i < s->nusers; i++) if (s->users[i] != except || always) tell(s->users[i], s, "com.apple.pboard.invalidate-cache", s->generation);
+	for (i = 0; i < s->nusers; i++) tell(s->users[i].conn, s->users[i].uuid, s, "com.apple.pboard.invalidate-cache", s->generation);
 }
 
 static xpc_object_t
@@ -281,6 +303,9 @@ fill_entries(xpc_object_t r, store *s, _Bool with_data)
 }
 
 static void handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed);
+
+/* a promise whose owner was asked for the data: the reader's request waits for the owner's reply */
+typedef struct asked { xpc_object_t msg; store *s; unsigned long gen; long id; char *flavor; } asked;
 /* Apple's server invalidates the connection of a malformed request (the client's reply is an XPC error) */
 static void pb_drop(xpc_object_t conn) { xpc_connection_cancel(conn); }
 
@@ -301,7 +326,7 @@ defer(store *s, xpc_object_t msg, const entry *promise)
 		xpc_dictionary_set_uuid(m, "com.apple.pboard.entry-uuid", promise->uuid);
 		xpc_connection_send_message(s->owner, m);
 		xpc_release(m);
-	} else if (s->owner) tell(s->owner, s, "com.apple.pboard.flush-entries", s->generation);
+	} else if (s->owner) tell(s->owner, s->owner_uuid, s, "com.apple.pboard.flush-entries", s->generation);
 	LOG("%s: request waits for the owner's entries\n", s->name);
 }
 static void
@@ -321,26 +346,170 @@ run_waiters(store *s)
 }
 
 static void
+fulfilled(void *ctx, xpc_object_t reply)
+{
+	asked *k = ctx;
+	entry *e = k->gen == k->s->generation ? store_entry(k->s, k->id, k->flavor) : 0;
+	xpc_object_t r = reply_for(k->msg);
+
+	(void)reply;	/* what counts is whether the data is here now: the register-entries came before the reply */
+	if (!r) ;
+	else if (!e) xpc_dictionary_set_int64(r, K_ERR, -6);
+	else if (!e->data) xpc_dictionary_set_int64(r, K_ERR, -11);
+	else {
+		xpc_object_t d = entry_to_xpc(e, 1);
+
+		xpc_dictionary_set_value(r, K_ENT, d);
+		xpc_release(d);
+	}
+	send_reply(r);
+	xpc_release(k->msg);
+	free(k->flavor);
+	free(k);
+}
+
+/* resolve-pboard-promises / resolve-all-promises: an owner that has only announced its entries (has-entries) is asked to register them first
+ * (flush-entries, which it answers when it has), then for every promise; the caller is answered when all have replied */
+typedef struct group { xpc_object_t msg; int left; } group;
+static void
+group_done(void *ctx, xpc_object_t reply)
+{
+	group *g = ctx;
+
+	(void)reply;
+	if (--g->left) return;
+	send_reply(reply_for(g->msg));
+	xpc_release(g->msg);
+	free(g);
+}
+static _Bool
+has_promises(const store *s)
+{
+	size_t i;
+
+	for (i = 0; i < s->n; i++) if (s->e[i].promise && !s->e[i].data && s->e[i].has_uuid) return 1;
+	return 0;
+}
+static void
+ask_promises(store *s, group *g)
+{
+	size_t i;
+
+	if (!s->owner) return;
+	for (i = 0; i < s->n; i++) {
+		entry *e = &s->e[i];
+		xpc_object_t m;
+
+		if (!e->promise || e->data || !e->has_uuid) continue;
+		m = xpc_dictionary_create(0, 0, 0);
+		xpc_dictionary_set_string(m, K_MSG, "com.apple.pboard.fulfill-promise");
+		xpc_dictionary_set_uuid(m, "com.apple.pboard.entry-uuid", e->uuid);
+		g->left++;
+		pb_ask_peer(s->owner, m, group_done, g);
+		xpc_release(m);
+	}
+}
+typedef struct flushing { group *g; store *s; } flushing;
+static void
+flushed(void *ctx, xpc_object_t reply)
+{
+	flushing *f = ctx;
+
+	ask_promises(f->s, f->g);
+	group_done(f->g, reply);
+	free(f);
+}
+static void
+resolve_store(store *s, group *g)
+{
+	if (s->owner && s->owner_pending) {
+		flushing *f = calloc(1, sizeof *f);
+
+		f->g = g; f->s = s;
+		g->left++;
+		ask_flush(s, flushed, f);
+	} else ask_promises(s, g);
+}
+/* s = 0: every pasteboard this connection owns */
+static void
+resolve(xpc_object_t conn, xpc_object_t msg, store *s)
+{
+	group *g = calloc(1, sizeof *g);
+	store *t;
+
+	g->msg = xpc_retain(msg);
+	g->left = 1;
+	if (s) resolve_store(s, g);
+	else for (t = stores; t; t = t->next) if (t->owner == conn) resolve_store(t, g);
+	group_done(g, 0);
+}
+
+/* a request about entries the owner has only announced (has-entries): the owner is asked to register them (flush-entries, answered when it has),
+ * then the request is handled (Apple's server: flushOwnerChangesIfNecessaryInResponseToMessage) */
+typedef struct held { xpc_object_t conn, msg; } held;
+static void
+owner_flushed(void *ctx, xpc_object_t reply)
+{
+	held *h = ctx;
+
+	(void)reply;	/* also when the owner dropped the message: answer with what there is */
+	handle(h->conn, h->msg, 1);
+	xpc_release(h->conn);
+	xpc_release(h->msg);
+	free(h);
+}
+static void
+ask_flush(store *s, void (*done)(void *, xpc_object_t), void *ctx)
+{
+	xpc_object_t m = xpc_dictionary_create(0, 0, 0);
+
+	xpc_dictionary_set_string(m, K_MSG, "com.apple.pboard.flush-entries");
+	xpc_dictionary_set_string(m, K_NAME, s->name);
+	xpc_dictionary_set_uuid(m, K_UUID, s->owner_uuid);
+	xpc_dictionary_set_int64(m, K_GEN, s->generation);	/* the client reads this one as int64 */
+	pb_ask_peer(s->owner, m, done, ctx);
+	xpc_release(m);
+}
+
+static void
 handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 {
 	const char *cmd = xpc_dictionary_get_string(msg, K_MSG), *name = xpc_dictionary_get_string(msg, K_NAME);
+	const unsigned char *me = xpc_dictionary_get_uuid(msg, K_UUID);
 	store *s;
 	xpc_object_t r;
 
+	if (cmd && !strcmp(cmd, "com.apple.pboard.resolve-all-promises")) {	/* the only message about no particular pasteboard */
+		resolve(conn, msg, 0);
+		return;
+	}
 	if (!cmd || !name) { LOG("message without command or pasteboard name\n"); return; }
 	LOG("%s '%s' from pid %d\n", cmd, name, xpc_connection_get_pid(conn));
 	s = store_find(name, !strcmp(cmd, "com.apple.pboard.create"));
 	if (!s) { if (!strcmp(cmd, "com.apple.pboard.release")) return; s = store_find(name, 1); }	/* a client that outlived the daemon asks again */
-	store_user(s, conn);
-
 	if (!strcmp(cmd, "com.apple.pboard.create")) {
+		unsigned char u[16];
+
+		random_uuid(u);
+		store_user(s, conn, u);
 		r = reply_for(msg);
-		xpc_dictionary_set_uuid(r, K_UUID, s->uuid);
+		xpc_dictionary_set_uuid(r, K_UUID, u);
 		xpc_dictionary_set_uint64(r, K_GEN, s->generation);
 		xpc_dictionary_set_uint64(r, K_CHG, s->change);
 		xpc_dictionary_set_bool(r, K_OWN, s->owner == conn || s->generation == 0);	/* measured: true for the first client of a fresh store; later creators: not measured */
 		send_reply(r);
-	} else if (!strcmp(cmd, "com.apple.pboard.get-counts")) {
+		return;
+	}
+	if (strcmp(cmd, "com.apple.pboard.release")) store_user(s, conn, me);
+	if (!replayed && s->owner && s->owner_pending && s->owner != conn
+	    && (!strcmp(cmd, "com.apple.pboard.refresh-cache") || !strcmp(cmd, "com.apple.pboard.request-data"))) {
+		held *h = calloc(1, sizeof *h);
+
+		h->conn = xpc_retain(conn); h->msg = xpc_retain(msg);
+		ask_flush(s, owner_flushed, h);
+		return;
+	}
+	if (!strcmp(cmd, "com.apple.pboard.get-counts")) {
 		r = reply_for(msg);
 		xpc_dictionary_set_uint64(r, K_GEN, s->generation);
 		xpc_dictionary_set_uint64(r, K_CHG, s->change);
@@ -348,8 +517,8 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 	} else if (!strcmp(cmd, "com.apple.pboard.begin-generation")) {
 		store_clear(s);
 		s->generation++; s->change = new_change(); s->owner_pending = 0;
-		if (s->owner != conn) { if (s->owner) xpc_release(s->owner); s->owner = xpc_retain(conn); }
-		invalidate_others(s, conn, 1);	/* measured: every client, the sender too, hears it before the reply */
+		store_owner(s, conn, me);
+		invalidate_all(s);	/* measured: every client, the sender too, hears it before the reply */
 		r = reply_for(msg);
 		xpc_dictionary_set_uint64(r, K_GEN, s->generation);
 		xpc_dictionary_set_uint64(r, K_CHG, s->change);
@@ -357,9 +526,9 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		run_waiters(s);
 	} else if (!strcmp(cmd, "com.apple.pboard.has-entries")) {
 		if (xpc_dictionary_get_uint64(msg, K_GEN) == s->generation) {
-			if (s->owner != conn) { if (s->owner) xpc_release(s->owner); s->owner = xpc_retain(conn); }
+			store_owner(s, conn, me);
 			s->owner_pending = 1;
-			entries_changed(s, conn);	/* measured: the other clients hear invalidate-entries, nobody waits and the owner gets no flush request */
+			entries_changed(s, conn, me);	/* measured: the other clients hear invalidate-entries, nobody waits and the owner gets no flush request */
 		}
 	} else if (!strcmp(cmd, "com.apple.pboard.register-entries")) {
 		unsigned long gen = xpc_dictionary_get_uint64(msg, K_GEN);
@@ -371,14 +540,13 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 
 			for (i = 0; i < n; i++) { store_put(s, xpc_array_get_value(a, i)); did++; }
 			if (s->owner == conn) s->owner_pending = 0;
-			if (was_pending) entries_changed(s, conn);	/* measured: after has-entries the register-entries is announced; a plain one (also the data of a promise) is not (pbwire 3) */
+			if (was_pending) entries_changed(s, conn, me);	/* measured: after has-entries the register-entries is announced; a plain one (also the data of a promise) is not (pbwire 3) */
 		}
 		LOG("%s: registered %zu of %zu entries for generation %lu (store is at %lu)\n", name, did, n, gen, s->generation);
 		r = reply_for(msg);	/* measured: the reply is empty, also for a stale generation */
 		send_reply(r);
 		run_waiters(s);
 	} else if (!strcmp(cmd, "com.apple.pboard.refresh-cache")) {
-		/* measured: refresh-cache never waits for an owner that has not registered yet; it answers with what is there (no entries) */
 		r = reply_for(msg);
 		xpc_dictionary_set_uint64(r, K_GEN, s->generation);
 		xpc_dictionary_set_uint64(r, K_CHG, s->change);
@@ -393,16 +561,17 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		/* a promise whose data the owner has not given yet: ask the owner to flush and wait (the flush-entries push is from the decompiled
 		 * client, not measured on Apple's server) */
 		if (!replayed && e && e->promise && !e->data && s->owner && s->owner != conn && e->has_uuid) {
-			/* measured (pbwire 3): Apple's server sends the owner fulfill-promise {entry-uuid} and answers the reader -11 at once (it does not wait) */
+			/* Apple's server sends the owner fulfill-promise {entry-uuid} (measured, pbwire 3) as a message that wants a reply: the owner's
+			 * CoreFoundation registers the data and replies {success}; the reader is answered then (measured: a reader of Apple's pboard
+			 * gets the data of a live owner).  An owner that drops the message: -11. */
 			xpc_object_t m = xpc_dictionary_create(0, 0, 0);
+			asked *k = calloc(1, sizeof *k);
 
 			xpc_dictionary_set_string(m, K_MSG, "com.apple.pboard.fulfill-promise");
 			xpc_dictionary_set_uuid(m, "com.apple.pboard.entry-uuid", e->uuid);
-			xpc_connection_send_message(s->owner, m);
+			k->msg = xpc_retain(msg); k->s = s; k->gen = s->generation; k->id = e->id; k->flavor = strdup(e->flavor);
+			pb_ask_peer(s->owner, m, fulfilled, k);
 			xpc_release(m);
-			r = reply_for(msg);
-			xpc_dictionary_set_int64(r, K_ERR, -11);
-			send_reply(r);
 			return;
 		}
 		if (!replayed && e && e->promise && !e->data && s->owner && s->owner != conn) { defer(s, msg, 0); return; }
@@ -424,7 +593,7 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		r = reply_for(msg);
 		if (xpc_dictionary_get_uint64(msg, K_GEN) != s->generation) xpc_dictionary_set_int64(r, K_ERR, -6);
 		else if (ex) xpc_dictionary_set_bool(r, "com.apple.pboard.isExcluded", 0);
-		else xpc_dictionary_set_int64(r, K_ERR, -10);
+		else xpc_dictionary_set_int64(r, K_ERR, -21);	/* measured live: -21 for a client without Apple's entitlement (pbwire's in-process server, which trusts itself, says -10) */
 		send_reply(r);
 	} else if (!strcmp(cmd, "com.apple.pboard.restrict-extension") || !strcmp(cmd, "com.apple.pboard.restrict-extension-process")) {
 		/* measured: wrong (missing) generation -6; with the right one {error 0} (the key is present, value 0) whatever url / pid / entry is sent.  What
@@ -446,16 +615,23 @@ handle(xpc_object_t conn, xpc_object_t msg, _Bool replayed)
 		else if (!flavor || !store_entry(s, xpc_dictionary_get_int64(q, "identifier"), flavor)) xpc_dictionary_set_int64(r, K_ERR, -9);
 		else { s->change = new_change(); xpc_dictionary_set_uint64(r, K_CHG, s->change); }
 		send_reply(r);
+	} else if (!strcmp(cmd, "com.apple.pboard.resolve-pboard-promises")) {
+		/* Apple's client sends only the name and the uuid; a pasteboard with nothing promised: -11 (measured) */
+		if (!has_promises(s) && !s->owner_pending) {
+			r = reply_for(msg);
+			xpc_dictionary_set_int64(r, K_ERR, -11);
+			send_reply(r);
+		} else resolve(conn, msg, s);
 	} else if (!strcmp(cmd, "com.apple.pboard.barrier")) {
 		r = reply_for(msg);
 		send_reply(r);
 	} else if (!strcmp(cmd, "com.apple.pboard.release")) {
-		store_unuse(s, conn);
+		store_unuse(s, conn, me);
 	} else {
 		/* the other commands: arguments not decompiled.  What Apple's server answers to each one sent bare, on a store with entries (pbwire apple CMD,
 		 * macOS 26.7.2): a table of error numbers, or the connection is dropped (the message is malformed for it).  Full semantics are future work. */
 		static const struct { const char *cmd; int err; } bare[] = {
-			{ "resolve-all-promises", 0 }, { "unique-promise-file", 0 },
+			{ "unique-promise-file", 0 },
 			{ "resolve-pboard-promises", -11 }, 
 			{ "detect-patterns", -10 }, { "detect-values", -10 }, { "detect-metadata", -10 }, { 0, 0 } };
 		const char *c = cmd + (strlen(cmd) > 17 ? 17 : strlen(cmd));
@@ -494,7 +670,7 @@ pb_client_gone(xpc_object_t conn)
 	for (s = stores; s; s = s->next) {
 		_Bool was_owner = s->owner == conn;
 
-		store_unuse(s, conn);
+		store_unuse(s, conn, 0);
 		if (was_owner) run_waiters(s);
 	}
 	for (p = &clients; *p; p = &(*p)->next) if ((*p)->conn == conn) { client *d = *p; *p = d->next; xpc_release(d->conn); free(d); break; }

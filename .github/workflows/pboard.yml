@@ -24,7 +24,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sh darwin/pboard/test/live-macos.sh "$RUNNER_TEMP/live"
+      - uses: actions/checkout@v4
+        with: { repository: pearOS-bsd/CoreFoundation, path: cf }
+      - run: |
+          clang -w -fblocks -o "$RUNNER_TEMP/pbtest" cf/tests/parity/pasteboard.c -framework CoreFoundation
+          PBTEST="$RUNNER_TEMP/pbtest" sh darwin/pboard/test/live-macos.sh "$RUNNER_TEMP/live"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: pboard-live, path: '${{ runner.temp }}/live/*.*' }

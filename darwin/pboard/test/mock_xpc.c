@@ -42,3 +42,7 @@ xpc_object_t mx_conn(int pid) { mx *c = mk(MX_CONN); c->pid = pid; return c; }
 xpc_object_t mx_msg(xpc_object_t conn, const char *cmd, const char *name) { mx *m = mk(MX_DICT); m->conn = conn; xpc_dictionary_set_string(m, "com.apple.pboard.message", cmd); xpc_dictionary_set_string(m, "com.apple.pboard.pboardName", name); return m; }
 xpc_object_t mx_take(xpc_object_t conn) { mx *c = conn; if (!c->nout) return 0; xpc_object_t m = c->out[0]; memmove(c->out, c->out + 1, --c->nout * sizeof *c->out); return m; }
 int mx_cancelled; void xpc_connection_cancel(xpc_object_t c) { (void)c; mx_cancelled++; }
+/* a message that wants a reply: recorded like any other; the test answers it with mx_answer() */
+static void (*ask_done)(void *, xpc_object_t); static void *ask_ctx;
+void pb_ask_peer(xpc_object_t c, xpc_object_t m, void (*done)(void *, xpc_object_t), void *ctx) { xpc_connection_send_message(c, m); ask_done = done; ask_ctx = ctx; }
+void mx_answer(void) { if (ask_done) ask_done(ask_ctx, 0); ask_done = 0; }
