@@ -498,10 +498,17 @@ static void stores_reply(xpc_object_t r) {
 static ent_t *by_oid(u64 oid, u32 store) { int i; ent_t *any = NULL; for (i = hoid[hnum(oid)]; i; i = ix[i - 1].onext) { ent_t *e = &ix[i - 1]; if (!e->path || e->oid != oid) continue; if (store_token(e->vol) == store) return e; any = e; } return any; }
 #include "importers.h"
 #include "items.h"
+/* Does a fetch ask for more than the file name index holds?  Only then is an item that was not imported yet imported while the client waits: a query client (mdfind asks for kMDItemPath)
+ * must not wait for one importer per hit, which during the first minutes after a start took longer than the client waits. */
+static int needs_importer(node *attrs) {
+	static const char *const basic[] = { "kMDItemPath", "kMDItemDisplayName", "_kMDItemDisplayNameWithExtensions", "kMDItemAlternateNames", "kMDItemContentType", "kMDItemContentTypeTree", "kMDItemKind", NULL };
+	u32 k; int i; for (k = 0; attrs && k < (u32)attrs->nkid; k++) { const char *a = attrs->kid[k]->s; if (!a || !strncmp(a, "kMDItemFS", 9)) continue; for (i = 0; basic[i] && strcmp(a, basic[i]); i++) {} if (!basic[i]) return 1; }
+	return 0;
+}
 static void fetch_reply(xpc_object_t m, xpc_object_t r) {
-	unsigned long n = 0, fl = 0; const u64 *o = xpc_dictionary_get_data(m, "oids", &n); const void *fp = xpc_dictionary_get_data(m, "fetchParams", &fl); node *attrs = fp ? plist_decode(fp, fl, NULL) : NULL, *rows = n_arr(); u32 l, k, i, nw = n / 8;
-	add(rows, n_null()); ixlock();
-	for (i = 0; i < nw;) { u32 cnt = o[i] & 0xffff, store = o[i] >> 32; u32 j; for (j = 0; j < cnt && i + 1 + j < nw; j++) { int fso = (store & FS_TOKEN) != 0; ent_t *e = fso ? fsc_find(store, o[i + 1 + j]) : by_oid(o[i + 1 + j], store); node *row = n_arr(); if (e && !fso) import_entry(e);
+	unsigned long n = 0, fl = 0; int imp; const u64 *o = xpc_dictionary_get_data(m, "oids", &n); const void *fp = xpc_dictionary_get_data(m, "fetchParams", &fl); node *attrs = fp ? plist_decode(fp, fl, NULL) : NULL, *rows = n_arr(); u32 l, k, i, nw = n / 8;
+	add(rows, n_null()); imp = needs_importer(attrs); ixlock();
+	for (i = 0; i < nw;) { u32 cnt = o[i] & 0xffff, store = o[i] >> 32; u32 j; for (j = 0; j < cnt && i + 1 + j < nw; j++) { int fso = (store & FS_TOKEN) != 0; ent_t *e = fso ? fsc_find(store, o[i + 1 + j]) : by_oid(o[i + 1 + j], store); node *row = n_arr(); if (e && !fso && imp) import_entry(e);
 			for (k = 0; attrs && k < (u32)attrs->nkid; k++) { node *v = e ? (fso ? fs_value(e, attrs->kid[k]->s) : attr_value(e, attrs->kid[k]->s)) : NULL; add(row, v ? v : n_null()); } add(rows, row); }
 		i += 1 + cnt; }
 	ixunlock(); { u8 *b = plist_bytes(rows, &l); xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", b, l); free(b); }
