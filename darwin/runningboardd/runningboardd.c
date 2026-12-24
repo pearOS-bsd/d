@@ -55,6 +55,7 @@ extern char *xpc_copy_description(xpc_object_t o);
 extern void free(void *p);
 
 extern int fork(void);
+extern char *getenv(const char *name);
 extern int execve(const char *path, char *const argv[], char *const envp[]);
 extern void _exit(int status) __attribute__((noreturn));
 extern int setuid(unsigned int uid);
@@ -231,6 +232,16 @@ spawn_application(xpc_object_t peer, xpc_object_t cx)
 			if (v && n < 250) envp[n++] = join(key, "=", v);
 			return 1;
 		});
+	/* what launchd gives every job: the libraries of this session (iso: rc.d/wsbsd_macstack starts launchd, and with it this daemon, with DYLD_LIBRARY_PATH).  A request brings the
+	 * environment of the program that asks, so an application opened from the Dock, the Finder or open would load the dyld cache's libraries; a value of the request wins */
+	const char *libs = getenv("DYLD_LIBRARY_PATH");
+	int haslibs = 0;
+	for (i = 0; i < n; i++) {
+		const char *a = envp[i], *b = "DYLD_LIBRARY_PATH=";
+		while (*b && *a == *b) { a++; b++; }
+		if (!*b) haslibs = 1;
+	}
+	if (libs && !haslibs && n < 250) envp[n++] = join("DYLD_LIBRARY_PATH", "=", libs);
 	envp[n++] = join("WS_SOCKET", "=", "/var/run/WindowServer.sock");	/* pearOS: where the window server of this machine listens; a later one wins over one of the request */
 	envp[n] = 0;
 	argv[0] = (char *)path; argv[1] = 0;
