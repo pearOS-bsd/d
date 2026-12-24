@@ -24,3 +24,13 @@ jobs:
           grep -q 'libSystem.B.dylib' dylibs.txt
           $OD --macho --syms out/mdnsresponder | grep -q '_main'
           for p in darwin/mdnsresponder/launchd/*.plist; do python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb')); assert d['Label'] and 'com.apple.dnssd.service' in d['MachServices']" "$p"; done
+  client:
+    # the hand-made XPC request of test/xgai.c against the runner's own (Apple's) mDNSResponder
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ask Apple's daemon for localhost
+        run: |
+          cc darwin/mdnsresponder/test/xgai.c -o xgai
+          ./xgai com.apple.dnssd.service localhost 2 | tee out.txt
+          grep -q 'addr=127.0.0.1' out.txt

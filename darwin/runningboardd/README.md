@@ -1,0 +1,7 @@
+# runningboardd
+
+`com.apple.runningboard` for what pearOS needs today (wire: research/docs/RUNNINGBOARD-WIRE.md).
+
+Served: `handshakeWithRequest:`, `lookupHandleForPredicate:error:` (a pid), `executeLaunchRequest:error:` (an existing process, or a new application), `saveEndowment:withError:`, `acquireAssertionWithDescriptor:error:` (the `com.apple.webkit` domain; every other descriptor gets the Mac's refusal for a client without entitlement), the `void_*` messages.
+
+Not served (the selectors of `RBSServiceLocalProtocol` of macOS 26.7.2; the connection of such a request ends): `captureStateForSubsystem:`, `assertionDescriptorsByPidWithFlattenedAttributes:`, `busyExtensionInstancesFromSet:`, `executeTerminateRequest:assertion:`, `handleForKey:`, `hostProcessForInstance:`, `identifiersForStateCaptureSubsystems:`, `infoPlistResultForInstance:forKeys:`, `intendToExit:withStatus:`, `invalidateAssertion:` and `invalidateAssertionWithIdentifier:`, `isIdentityAnAngel:`, `lastExitContextForInstance:`, `limitationsForInstance:`, `portForIdentifier:`, `preventLaunchPredicatesWithError:`, `processName:`, `statesForPredicate:withDescriptor:`, `subscribeProcessStateMonitor:`, `unsubscribeProcessStateMonitor:`, `subscribeToProcessDeath:`, and the daemon's calls back to clients (process state changes, assertion expiry).  Behind them the Mac also has jetsam priorities, task suspension of background applications and CPU/GPU roles, which need kernel interfaces darwinator does not have.

@@ -4,6 +4,7 @@ The file coordination daemon of pearOS, the host that Apple's `/usr/sbin/filecoo
 
 - **`com.apple.FileCoordination` (NSFileCoordinator, NSFilePresenter, NSDocument)**: Apple's daemon is 160 KB of glue: its entry point (decompiled with Ghidra) makes an `NSXPCListener` for `com.apple.FileCoordination` on the main queue, gives it to Foundation's own `NSFileAccessArbiter` (`initWithQueue:isSubarbiter:listener:`), which is the listener's delegate and does all the work (claims, conflicts, presenters, the protocol `NSFileAccessArbiterXPCInterface`).  Ours does exactly that with the Foundation that runs on pearOS: no protocol of our own.
 - **`com.apple.ProgressReporting`**: Apple's second listener goes to Foundation's `NSProgressRegistrar` (`initWithQueue:rootFileAccessNode:`, the arbiter's `rootNode`).  Ours does the same; when a Foundation has no such class the registry below is used (and `filecoordinationd SERVICE-NAME`, or `FC_OWN_PROGRESS_ONLY=1`, serves only our registry: the tests of the Dock's Downloads stack).
+- 2026-12-24: `tests/filecoordination/fctest` passes 21/21 on the pearOS lab VM (with `fseventsd` running), as on the Mac.
 - Not here: `com.apple.FileCoordination.kernel.ipc` (host special port 30, the kernel's dataless-file "nspace" resolver; the Mac's job has it, pearOS has no such kernel part).
 - `FC_LOG=1` logs the clients of the arbiter.  Job: `launchd/com.apple.FileCoordination.plist` (root, as on the Mac; both names).  Test: `tests/filecoordination/fctest` (21 checks, run against Apple's daemon on a Mac and against this one).
 
