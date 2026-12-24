@@ -80,6 +80,10 @@ extern int dprintf(int fd, const char *fmt, ...);
 extern int notify_post(const char *name);
 extern void *malloc(size_t n);
 extern void free(void *p);
+extern void *dlopen(const char *path, int mode);
+extern void *dlsym(void *h, const char *name);
+extern int xpc_connection_get_asid(xpc_object_t c);
+extern unsigned char CFNumberGetValue(void *number, long type, void *value);
 
 #define XPC_CONNECTION_MACH_SERVICE_LISTENER 1
 #define AE_CHECK_IN 100
@@ -164,9 +168,35 @@ pending_for(xpc_object_t m)
 	return 0;
 }
 
+/* The process Launch Services gave this ASN in the caller's session (0: none).  For a process no launcher announced (700), like the Finder that the
+ * session's launchd starts at login: its ASN is not in our list, and a sender names it by that ASN ('psn '), so without this `open -a Finder` answers -600. */
+static int
+pid_of_asn(int session, unsigned long long asn)
+{
+	static void *(*create)(void *, unsigned long long);
+	static void *(*item)(int, void *, void *);
+	static void **key;
+	void *h, *a, *n;
+	int pid = 0;
+
+	if (create == 0) {
+		if ((h = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", 1)) == 0) return 0;
+		create = (void *(*)(void *, unsigned long long))dlsym(h, "_LSASNCreateWithUInt64");
+		item = (void *(*)(int, void *, void *))dlsym(h, "_LSCopyApplicationInformationItem");
+		key = (void **)dlsym(h, "_kLSPIDKey");
+	}
+	if (create == 0 || item == 0 || key == 0 || (a = create(0, asn)) == 0) return 0;
+	if ((n = item(session, a, *key)) != 0) {
+		if (!CFNumberGetValue(n, 9 /* kCFNumberIntType */, &pid)) pid = 0;
+		CFRelease(n);
+	}
+	CFRelease(a);
+	return pid;
+}
+
 /* command 300: the entries of the processes that match every given key */
 static xpc_object_t
-lookup(xpc_object_t m)
+lookup(xpc_object_t c, xpc_object_t m)
 {
 	unsigned long long asn = xpc_dictionary_get_value(m, "asn") ? xpc_dictionary_get_uint64(m, "asn") : 0;
 	unsigned long long sig = xpc_dictionary_get_value(m, "signature") ? xpc_dictionary_get_uint64(m, "signature") : 0;
@@ -175,10 +205,18 @@ lookup(xpc_object_t m)
 	xpc_object_t arr = xpc_array_create(0, 0);
 	struct client *k;
 
+	/* an ASN no check-in of ours has: the client it belongs to takes it */
+	for (k = clients; asn && k && k->asn != asn; k = k->next) ;
+	if (asn && !k) {
+		int p = pid_of_asn(xpc_connection_get_asid(c), asn);
+
+		if (verbose) dprintf(2, "appleeventsd: asn 0x%llx is pid %d\n", asn, p);
+		for (k = clients; p && k; k = k->next) if (k->pid == p && k->asn == 0) k->asn = asn;
+	}
 	for (k = clients; k; k = k->next) {
-		xpc_object_t c = k->checkin, e;
-		const char *cn = xpc_dictionary_get_string(c, "appName");
-		long long csig = xpc_dictionary_get_int64(c, "signature");
+		xpc_object_t in = k->checkin, e;
+		const char *cn = xpc_dictionary_get_string(in, "appName");
+		long long csig = xpc_dictionary_get_int64(in, "signature");
 		unsigned int port;
 
 		if (asn && k->asn != asn) continue;
@@ -186,7 +224,7 @@ lookup(xpc_object_t m)
 		if (nm && (cn == 0 || strcasecmp(nm, cn) != 0)) continue;
 		if (sig && (unsigned long long)csig != sig) continue;
 		if (pid && k->pid != pid) continue;
-		if ((port = xpc_dictionary_copy_mach_send(c, "port")) == 0) continue;
+		if ((port = xpc_dictionary_copy_mach_send(in, "port")) == 0) continue;
 		e = xpc_dictionary_create(0, 0, 0);
 		xpc_dictionary_set_uint64(e, "asn", k->asn);
 		xpc_dictionary_set_int64(e, "pid", k->pid);
@@ -195,7 +233,7 @@ lookup(xpc_object_t m)
 		if (k->bundle) xpc_dictionary_set_string(e, "bundleID", k->bundle);
 		if (cn) xpc_dictionary_set_string(e, "appName", cn);
 		xpc_dictionary_set_int64(e, "signature", csig);
-		xpc_dictionary_set_bool(e, "needsProcessAssertion", xpc_dictionary_get_bool(c, "needsProcessAssertions"));
+		xpc_dictionary_set_bool(e, "needsProcessAssertion", xpc_dictionary_get_bool(in, "needsProcessAssertions"));
 		xpc_array_append_value(arr, e);
 		xpc_release(e);
 	}
@@ -212,7 +250,7 @@ answer_waiter(struct waiter *w, int timeout)
 	for (p = &waiters; *p && *p != w; p = &(*p)->next) ;
 	if (*p == 0) return;
 	*p = w->next;
-	arr = lookup(w->req);
+	arr = lookup(w->conn, w->req);
 	if ((r = xpc_dictionary_create_reply(w->req)) != 0) {
 		xpc_dictionary_set_bool(r, "success", 1);
 		xpc_dictionary_set_value(r, "result", arr);
@@ -260,7 +298,7 @@ message(xpc_object_t c, xpc_object_t m)
 				return;
 			}
 		}
-		arr = lookup(m);
+		arr = lookup(c, m);
 
 		if ((r = xpc_dictionary_create_reply(m)) == 0) return;
 		xpc_dictionary_set_bool(r, "success", 1);
