@@ -1131,8 +1131,10 @@ static int vcb_name(struct univ *U, u8 *rec, u32 vref, int vrefnum, const char *
 
 /* ---- clients: __SCShareUniverse, __SCMapSharedSegment, the 10052 / 10054 / 10053 requests -------------------------------------------------------------------------- */
 struct conn { int used; u32 pid, uid, task, flags; struct univ *U; u64 *per; u32 per_ref; u8 *H; u64 Hc; };
-#define NCONN 64
+#define NCONN 512		/* one per live client process (more than 64 run on a desktop) */
 static struct conn conns[NCONN];
+extern int kill(int pid, int sig);
+extern int *__error(void);
 #define NUNIV 8
 static struct univ univs[NUNIV];
 
@@ -1196,7 +1198,17 @@ static struct conn *conn_find(u32 pid, u32 uid)
 	for (i = 0; i < NCONN; i++) if (conns[i].used && conns[i].pid == pid && conns[i].uid == uid) return (&conns[i]);
 	return (0);
 }
-static void conn_free(struct conn *c) { if (c->task) mach_port_deallocate(mach_task_self_, c->task); mzero(c, sizeof *c); }
+/* the slot keeps its header page and its segment table of the universe (univ_alloc has no free): the next client of that universe takes them over */
+static void conn_free(struct conn *c) { if (c->task) mach_port_deallocate(mach_task_self_, c->task); c->used = 0; c->task = 0; c->pid = 0; }
+
+/* A client that exits sends no 10053: without this the table fills up and every new program aborts in CarbonCore
+ * (_CARBONCORE__ABORTING_BECAUSE_CORESERVICESD_RETURNED_AN_ERROR).  Apple's daemon learns it from the death of the task port. */
+static void conns_reap(void)
+{
+	int i;
+
+	for (i = 0; i < NCONN; i++) if (conns[i].used && kill((int)conns[i].pid, 0) != 0 && *__error() == 3 /* ESRCH */) conn_free(&conns[i]);
+}
 
 /* __SCShareUniverse with flags 3 / 7 (64-bit pointers, native byte order): the client's header page, the client's segment table, the first mappings.  Returns the client address of the header. */
 static u64 share_universe(struct univ *U, u32 pid, u32 uid, u32 task, u32 flags)
@@ -1208,13 +1220,20 @@ static u64 share_universe(struct univ *U, u32 pid, u32 uid, u32 task, u32 flags)
 	int i;
 	u64 *h;
 
-	for (i = 0; i < NCONN; i++) if (!conns[i].used) { c = &conns[i]; break; }
+	conns_reap();
+	for (i = 0; i < NCONN; i++) if (!conns[i].used && conns[i].per && conns[i].U == U) { c = &conns[i]; break; }
+	for (i = 0; !c && i < NCONN; i++) if (!conns[i].used && !conns[i].per) c = &conns[i];
+	for (i = 0; !c && i < NCONN; i++) if (!conns[i].used) c = &conns[i];
 	if (!c) return (0);
-	if (mach_vm_allocate(mach_task_self_, &H, vm_page_size, 1) != 0 || !H) return (0);
+	H = (u64)c->H;
+	if (!H && (mach_vm_allocate(mach_task_self_, &H, vm_page_size, 1) != 0 || !H)) return (0);
+	mzero((void *)H, vm_page_size);
+	c->H = (u8 *)H;
 	h = (u64 *)H;
 	hc = share_region(task, H, 0x44, 0);
 	if (!hc) return (0);
-	per = (u64 *)univ_alloc(U, 0x800, &ref);
+	if (c->per && c->U == U) { per = c->per; ref = c->per_ref; }
+	else per = (u64 *)univ_alloc(U, 0x800, &ref);
 	if (!per) return (0);
 	mzero(per, 0x800);
 	mzero(c, sizeof *c);
