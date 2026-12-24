@@ -35,6 +35,9 @@ extern char *getenv(const char *); extern void exit(int); extern u32 arc4random(
 extern int csops(int, u32, void *, unsigned long); extern void *getpwuid(u32); extern int getgrouplist(const char *, int, int *, int *);
 extern int statfs_(const char *, void *) __asm("_statfs$INODE64"); extern int fsctl(const char *, unsigned long, void *, u32);
 extern int setxattr(const char *, const char *, const void *, unsigned long, u32, int);
+extern int utimes(const char *, const void *); extern int rmdir(const char *); extern long time(long *); extern int fstat_(int, void *) __asm("_fstat$INODE64");
+typedef struct { u32 val[8]; } audit_token_t;	/* passed by value, as libsystem_sandbox takes it */
+extern int sandbox_check_by_audit_token(audit_token_t, const char *, int, ...); extern const int SANDBOX_CHECK_NOFOLLOW, SANDBOX_CHECK_NO_REPORT;
 extern void *signal(int, void *); extern void *dlopen(const char *, int); extern void *dlsym(void *, const char *);
 extern void *acl_init(int); extern int acl_create_entry_np(void **, void **, int); extern int acl_get_flagset_np(void *, void **); extern int acl_clear_flags_np(void *); extern int acl_set_flagset_np(void *, void *);
 extern int acl_set_tag_type(void *, int); extern int acl_set_qualifier(void *, const void *); extern int acl_get_permset(void *, void **); extern int acl_clear_perms(void *); extern int acl_add_perm(void *, int);
@@ -82,13 +85,21 @@ enum { ARG_VNODE = 1, ARG_STRING, ARG_PATH, ARG_INT32, ARG_INT64, ARG_RAW, ARG_I
 #define PRUNE_S 86400		/* the XPC activity com.apple.fseventsd.daily */
 #define PRUNE_COOLDOWN_S 604800	/* 0x93a80 */
 #define RING 65536
+/* a client's queue (fseventsd 0x100011cfd / 0x100005803): 457 slots of which one stays free, 8192 with kFSEventStreamCreateFlagFullHistory; an event that does not fit is dropped and the client
+ * gets one UserDropped event.  Messages carry at most 32 events (EVENT_CHUNK) and a send waits 10 s (0x100001c0b). */
+#define QUEUE_SLOTS 0x1c9
+#define QUEUE_SLOTS_FULLHISTORY 0x2000
+#define CF_FULLHISTORY 0x80u
+#define EVENT_CHUNK 32
+#define SEND_GIVE_UP_MS 10000
+#define SEND_WAIT_MS 200	/* one thread serves all clients here: it waits this long at most, once, for a client's queue */
 #define MAXSTREAM 128
 
 static int logon;
 static char *dupstr(const char *s) { unsigned long n = strlen(s) + 1; char *p = malloc(n); if (p) memcpy(p, s, n); return p; }
 static void out(const char *s) { write(2, s, strlen(s)); }
 static void lg(const char *fmt, u64 a, u64 b) { char t[256]; if (!logon) return; snprintf(t, sizeof t, fmt, a, b); out("fseventsd: "); out(t); out("\n"); }
-static u64 now_ms(void) { u64 tv[2]; gettimeofday(tv, NULL); return tv[0] * 1000 + (tv[1] % 1000000) / 1000; }
+static u64 now_ms(void) { u64 tv[2]; gettimeofday(tv, NULL); return tv[0] * 1000 + (u32)tv[1] / 1000; }	/* tv_usec is 32 bits: the upper half of the word is not set */
 static u64 now_s(void) { u64 tv[2]; gettimeofday(tv, NULL); return tv[0]; }
 static u8 mtx[64] = { 0xa7, 0xab, 0xaa, 0x32 };	/* PTHREAD_MUTEX_INITIALIZER of libpthread: signature 0x32AAABA7 */ static void lock(void) { pthread_mutex_lock(mtx); } static void unlock(void) { pthread_mutex_unlock(mtx); }
 
@@ -159,7 +170,7 @@ static ent_t ring[RING]; static u64 nextid = 1; static u32 ringhead;			/* ring[(
 static u64 lastid(void) { return nextid - 1; }
 static u64 nexteno = 1; static u32 pagedhead;		/* entry numbers; ring entries below pagedhead were taken by the disk logger */
 
-typedef struct { u32 dev; char mnt[1024]; char uuid[37]; char dir[1100]; int ignored, nolog; u8 *page; u32 plen, pcap; u64 pmax; u64 filebytes; char curfile[1200]; u64 curmax; } vol_t;
+typedef struct { u32 dev; char mnt[1024]; char uuid[37]; char dir[1100]; int ignored, nolog, nomtime; u8 *page; u32 plen, pcap; u64 pmax; u64 filebytes; char curfile[1200]; u64 curmax; } vol_t;
 static vol_t vols[16]; static int nvols;
 
 static void rescan_mounts(void) {
@@ -188,6 +199,34 @@ static void set_acl(const char *path) {
 static void uuid_write(vol_t *v) {
 	char p[1300]; int fd; snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir); uuid_make(v->uuid); unlink(p); fd = open(p, 0x601, 0600); if (fd >= 0) { write(fd, v->uuid, 36); close(fd); }
 }
+/* Is the history on disk still the history of this volume?  (fseventsd 0x100008599, check_vol_last_mod_time.)  HFSIOC_GET_MOUNT_TIME and HFSIOC_GET_LAST_MTIME (the time the volume was last
+ * written before this mount) against the ctime of fseventsd-uuid, which the daemon touches when it lets go of a volume.  Kept: the volume was not written more than 2 minutes after that touch,
+ * and either it was mounted less than 2 minutes ago or the touch is younger than 6 s (the daemon was restarted).  Otherwise something was changed while nobody logged: the old logs are removed
+ * and the volume gets a new UUID (Apple also sends the analytics event com.apple.fseventsd.resetlogs; pearOS collects none).  A file system without the two requests keeps no history across mounts. */
+#define HFSIOC_GET_MOUNT_TIME 0x40046812UL
+#define HFSIOC_GET_LAST_MTIME 0x40046813UL
+static void uuid_write(vol_t *v);
+static void check_vol_last_mod_time(vol_t *v) {
+	char p[1300]; u8 st[144]; u16 mode; u32 mounted_at = 0, written = 0; long now, touched; int fd;
+	snprintf(p, sizeof p, "%s/.ramdisk-boot-done", v->mnt[1] ? v->mnt : "");
+	if ((fd = open(p, 0x20000000)) >= 0) { int gone = !unlink(p); close(fd); if (gone) return; }
+	snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir);
+	if ((fd = open(p, 0x20000000 /* O_NOFOLLOW_ANY */)) < 0) return;
+	if (fstat_(fd, st)) { close(fd); return; }
+	memcpy(&mode, st + 4, 2); if ((mode & 0170000) != 0100000) { close(fd); return; }
+	memcpy(&touched, st + 64, 8); now = time(NULL);
+	if (fsctl(p, HFSIOC_GET_MOUNT_TIME, &mounted_at, 0) || fsctl(p, HFSIOC_GET_LAST_MTIME, &written, 0)) v->nomtime = 1;
+	else if (((long)written <= touched || (long)written - touched < 120) && (now - (long)mounted_at < 120 || now - touched < 6)) { close(fd); return; }
+	close(fd);
+	lg("event logs out of sync with volume (written %ld, last touched %ld): destroying old logs", written, touched);
+	unlink_logs(v->dir); uuid_write(v);
+}
+/* the daemon lets go of a volume (unmount approval, shutdown; fseventsd 0x10000d8d7): the touch that check_vol_last_mod_time compares with; history that could not be checked at the next mount is removed */
+static void vol_close(vol_t *v) {
+	char p[1300]; if (!v->dir[0] || v->ignored) return;
+	snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir); utimes(p, NULL);
+	if (v->nomtime) { unlink_logs(v->dir); unlink(p); snprintf(p, sizeof p, "%s/fseventsd-config", v->dir); unlink(p); rmdir(v->dir); v->ignored = 1; }
+}
 static int vol_open(vol_t *v) {		/* creates <mnt>/.fseventsd and fseventsd-uuid as Apple's does; ignore / no_log marker files are honoured */
 	u8 st[144]; char p[1300]; int fd;
 	if (v->dir[0]) return 0;
@@ -197,7 +236,8 @@ static int vol_open(vol_t *v) {		/* creates <mnt>/.fseventsd and fseventsd-uuid 
 	if (lstat_(v->dir, st)) { if (mkdir(v->dir, 0700)) { v->ignored = 1; return -1; } set_acl(v->dir); }
 	snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir); fd = open(p, 0, 0);
 	if (fd >= 0) { long n = read(fd, v->uuid, 36); close(fd); if (n != 36) v->uuid[0] = 0; else v->uuid[36] = 0; }
-	if (!v->uuid[0]) { unlink_logs(v->dir); uuid_write(v); }	/* logs without a readable UUID are of another history ("Failed to load UUID.  Removing all old log files") */
+	if (v->uuid[0]) check_vol_last_mod_time(v);
+	else { u32 t = 0; unlink_logs(v->dir); uuid_write(v); v->nomtime = fsctl(v->mnt, HFSIOC_GET_MOUNT_TIME, &t, 0) != 0; }	/* logs without a readable UUID are of another history ("Failed to load UUID.  Removing all old log files") */
 	return 0;
 }
 static vol_t *vol_for(u32 dev, int create) {
@@ -229,17 +269,18 @@ static void page_flush(vol_t *v) {
 
 /* ---------- streams ---------- */
 typedef struct { u64 id, eno; u32 flags; char *path; } pend_t;
-typedef struct { int used; u32 d2f, priv, pid, uid, dev; u32 flags; u64 since; double latency; int np, nx; char *paths[64], *excl[64]; int filter, ngroups; int groups[64]; pend_t *pend; int npend, cpend; u64 firstms, lastsend, lastdelivered; int historydone_sent; } stream_t;
+typedef struct { int used; u32 d2f, priv, pid, uid, dev; u32 flags; u64 since; double latency; int np, nx; char *paths[64], *excl[64]; int filter, ngroups; int groups[64]; audit_token_t token; int history, live, dropped; u64 dropped_id, blocked_ms, queued_id; pend_t *pend; int npend, cpend; u64 firstms, lastsend, lastdelivered; int historydone_sent; } stream_t;
 static stream_t streams[MAXSTREAM]; static u32 pset;
 
 static const u8 ndr[8] = {0, 0, 0, 0, 1, 0, 0, 0};
 static int under(const char *p, const char *root) { unsigned long n = strlen(root); while (n > 1 && root[n - 1] == '/') n--; if (n == 1 && root[0] == '/') return 1; return !strncmp(p, root, n) && (p[n] == '/' || p[n] == 0); }
-static void send_batch(stream_t *s, pend_t *pe, int n) {
+static int send_batch(stream_t *s, pend_t *pe, int n) {
+	u32 wait = s->blocked_ms ? 0 : SEND_WAIT_MS;
 	lg("send at ms %ld (%ld events)", now_ms() % 100000, n);
 	u32 *off = malloc(4 * n + 4), *fl = malloc(4 * n + 4); u64 *ids = malloc(8 * n + 8); u64 tot = 0; int i; char *blob; u8 m[128]; u32 *w = (u32 *)m; u64 z;
 	for (i = 0; i < n; i++) tot += strlen(pe[i].path) + 1;
 	blob = malloc(tot + 1); tot = 0;
-	for (i = 0; i < n; i++) { unsigned long l = strlen(pe[i].path) + 1; off[i] = tot; memcpy(blob + tot, pe[i].path, l); tot += l; fl[i] = pe[i].flags; ids[i] = pe[i].id; if (pe[i].id > s->lastdelivered) s->lastdelivered = pe[i].id; }
+	for (i = 0; i < n; i++) { unsigned long l = strlen(pe[i].path) + 1; off[i] = tot; memcpy(blob + tot, pe[i].path, l); tot += l; fl[i] = pe[i].flags; ids[i] = pe[i].id; }
 	lg("deliver batch of %ld events (blob %ld bytes)", n, tot);
 	if (logon) for (i = 0; i < n; i++) { char t[1300]; snprintf(t, sizeof t, "   [%d] id %lu flags 0x%x off %u %s\n", i, (unsigned long)ids[i], fl[i], off[i], blob + off[i]); out(t); }
 	memset(m, 0, sizeof m);
@@ -247,23 +288,55 @@ static void send_batch(stream_t *s, pend_t *pe, int n) {
 	void *ptr[4] = { off, fl, ids, blob }; u32 sz[4] = { 4 * n, 4 * n, 8 * n, (u32)tot };
 	for (i = 0; i < 4; i++) { u32 *d = w + 7 + i * 4; z = (u64)ptr[i]; memcpy(d, &z, 8); d[2] = 0x01000100; d[3] = sz[i]; }
 	memcpy(m + 92, ndr, 8); w[25] = n; w[26] = n; w[27] = n; w[28] = n; w[29] = (u32)tot;
-	int kr = mach_msg(m, 0x11, 0x78, 0, 0, 2000, 0);
-	if (kr) { lg("send to client failed 0x%lx (%ld events)", (u64)kr, n); mach_msg_destroy(m); }
+	int kr = mach_msg(m, 0x11 /* SEND | SEND_TIMEOUT */, 0x78, 0, 0, wait, 0);	/* a short wait lets a client that is reading take the next message; one that is not is tried again by the ticker without waiting */
+	if (kr) { lg("send to client failed 0x%lx (%ld events)", (u64)kr, n);
+		if (kr == 0x10000004 || kr == 0x10000003) { if ((w[0] & 0x1f00) == 0x1100) mach_port_deallocate(mach_task_self_, w[3]); mach_msg_destroy(m); } }	/* the rights came back (0x100013cca) */
+	else for (i = 0; i < n; i++) if (pe[i].id > s->lastdelivered) s->lastdelivered = pe[i].id;
 	free(off); free(fl); free(ids); free(blob);
+	return kr;
 }
-static void stream_flush(stream_t *s) { int i; if (!s->npend) return; send_batch(s, s->pend, s->npend); for (i = 0; i < s->npend; i++) free(s->pend[i].path); s->npend = 0; s->firstms = 0; s->lastsend = now_ms(); }
-static void stream_queue(stream_t *s, u64 id, u32 flags, const char *path, u64 eno) {	/* one event per log entry (eno); without one (history, directory level) per path */
-	int i; for (i = 0; i < s->npend; i++) if (eno ? s->pend[i].eno == eno : !strcmp(s->pend[i].path, path)) { s->pend[i].flags |= flags; if (id > s->pend[i].id) s->pend[i].id = id; return; }
+static void take(stream_t *s, int n) {	/* the first n pending events are gone */
+	int i; for (i = 0; i < n; i++) { if (s->history) s->history--; else if (s->live) s->live--; free(s->pend[i].path); }
+	memmove(s->pend, s->pend + n, (u64)(s->npend - n) * sizeof *s->pend); s->npend -= n;
+}
+/* send what is queued, at most EVENT_CHUNK events a message and HistoryDone alone (the client clears its history wait only for a batch of exactly one HistoryDone event, implementation_callback_rpc);
+ * a UserDropped event (path: the first watched path, id: the first event that was lost) goes before the rest (0x10000fc10) */
+static void stream_flush(stream_t *s) {
+	if (s->dropped && s->np) {
+		pend_t d = { s->dropped_id, 0, W_USERDROP, s->paths[0] }; int kr = send_batch(s, &d, 1);
+		if (!kr) { s->dropped = 0; s->dropped_id = 0; }	/* not delivered: it stays announced, the queued events are tried anyway (client_buffer_flush 0x1000137e6) */
+	}
+	while (s->npend) {
+		int n = 0, kr;
+		while (n < s->npend && n < EVENT_CHUNK) { if (s->pend[n].flags & W_HISTORYDONE) { if (!n) n = 1; break; } n++; }
+		kr = send_batch(s, s->pend, n);
+		if (kr == 0x10000004) {	/* the client does not take its messages: after 10 s these events are lost, as for Apple's blocking send */
+			if (!s->blocked_ms) s->blocked_ms = now_ms();
+			if (now_ms() - s->blocked_ms < SEND_GIVE_UP_MS) return;
+			if (!s->dropped) { s->dropped = 1; s->dropped_id = s->pend[0].id; }
+		}
+		s->blocked_ms = 0; take(s, n); s->lastsend = now_ms();
+	}
+	s->firstms = 0;
+}
+/* one event per log entry (eno); without one (history, directory level) per path.  Nothing merges with what stands before a HistoryDone */
+static void stream_queue(stream_t *s, u64 id, u32 flags, const char *path, u64 eno) {
+	int i;
+	if (!(flags & W_HISTORYDONE)) for (i = s->npend - 1; i >= 0 && !(s->pend[i].flags & W_HISTORYDONE); i--) if (eno ? s->pend[i].eno == eno : !strcmp(s->pend[i].path, path)) { s->pend[i].flags |= flags; if (id > s->pend[i].id) s->pend[i].id = id; if (id > s->queued_id) s->queued_id = id; return; }
+	if (s->historydone_sent && s->live >= ((s->flags & CF_FULLHISTORY) ? QUEUE_SLOTS_FULLHISTORY : QUEUE_SLOTS) - 1) { if (!s->dropped) { s->dropped = 1; s->dropped_id = id; } return; }
 	if (s->npend == s->cpend) { s->cpend = s->cpend ? s->cpend * 2 : 64; s->pend = realloc(s->pend, s->cpend * sizeof *s->pend); }
 	s->pend[s->npend].id = id; s->pend[s->npend].eno = eno; s->pend[s->npend].flags = flags; s->pend[s->npend].path = dupstr(path); s->npend++; if (!s->firstms) s->firstms = now_ms();
+	if (s->historydone_sent) s->live++; else s->history++;
+	if (id > s->queued_id) s->queued_id = id;	/* what a FlushSync may wait for: never an event that was dropped */
+	if (s->live >= QUEUE_SLOTS / 2 && !s->blocked_ms) stream_flush(s);	/* a half full queue does not wait for the latency (Apple's delivery thread is woken) */
 }
 static void stream_free(stream_t *s) { int i; for (i = 0; i < s->npend; i++) free(s->pend[i].path); free(s->pend); for (i = 0; i < s->np; i++) free(s->paths[i]); for (i = 0; i < s->nx; i++) free(s->excl[i]); memset(s, 0, sizeof *s); }
 static void stream_drop(stream_t *s) { if (s->priv) mach_port_mod_refs(mach_task_self_, s->priv, 1, -1); if (s->d2f) mach_port_deallocate(mach_task_self_, s->d2f); stream_free(s); }
 
 /* ---------- who may see an event ----------
  * A client that is not root and lacks the entitlement com.apple.private.vfs.authorized-access gets only the paths it could see itself (fseventsd 0x10000b6ac: the delivery thread takes the
- * client's uid and groups, then lstat()s the path; a path that is gone needs a readable parent or a watched root owned by the client).  Apple also asks its sandbox (file-read-metadata);
- * pearOS has no sandbox.  darwinator has no per-thread uid, so the same questions are answered from the permission bits (there are no ACLs there either). */
+ * client's uid and groups, then lstat()s the path; a path that is gone needs a readable parent or a watched root owned by the client).  It also asks the sandbox (file-read-metadata,
+ * sandbox_check_by_audit_token) about the same path.  darwinator has no per-thread uid, so the same questions are answered from the permission bits (there are no ACLs there either). */
 static int entitled(u32 pid) {
 	static char buf[65536]; const char *key = "<key>com.apple.private.vfs.authorized-access</key>"; unsigned long n = strlen(key), i;
 	memset(buf, 0, sizeof buf);
@@ -289,13 +362,16 @@ static const char *on_disk(const char *p) {
 	strlcpy(d, p, sizeof d); for (i = 21; d[i] && d[i] != '/'; i++) {} d[i] = 0;
 	return stat_(d, st) ? p + 20 : p;
 }
+static int allowed(stream_t *s, const char *path) {	/* SANDBOX_FILTER_PATH | NOFOLLOW | NO_REPORT, as 0x10000ef38 */
+	return !sandbox_check_by_audit_token(s->token, "file-read-metadata", 1 | SANDBOX_CHECK_NOFOLLOW | SANDBOX_CHECK_NO_REPORT, path);
+}
 static int visible(stream_t *s, const char *path, const char *root) {
 	path = on_disk(path); root = on_disk(root);
 	u8 st[144]; char d[1100]; int r = searchable(s, path);
 	if (!r) return 0;
-	if (r > 0 && !lstat_(path, st)) return 1;
-	strlcpy(d, path, sizeof d); char *sl = strrchr(d, '/'); if (sl && sl != d) { *sl = 0; if (searchable(s, d) > 0 && !stat_(d, st) && may(s, st, 4)) return 1; }
-	return !stat_(root, st) && *(u32 *)(st + 16) == s->uid;
+	if (r > 0 && !lstat_(path, st)) return allowed(s, path);
+	strlcpy(d, path, sizeof d); char *sl = strrchr(d, '/'); if (sl && sl != d) { *sl = 0; if (searchable(s, d) > 0 && !stat_(d, st) && may(s, st, 4)) return allowed(s, d); }
+	return !stat_(root, st) && *(u32 *)(st + 16) == s->uid && allowed(s, root);
 }
 
 /* does the event (path, flags) concern stream s, and what does the stream get */
@@ -417,7 +493,8 @@ static void each_record(const char *file, rec_cb cb, void *ctx) {	/* every recor
 	u64 n, un, o = 0; u8 *g = readfile(file, &n), *d; if (!g) return; d = gunzip(g, n, &un); free(g); if (!d) return;
 	while (o + 12 <= un) { u32 len, crc, c2; memcpy(&crc, d + o + 4, 4); memcpy(&len, d + o + 8, 4); if (memcmp(d + o, "3SLD", 4) || len < 12 || o + len > un) break;
 		u8 *pg = d + o; u32 z = 0; memcpy(pg + 4, &z, 4); c2 = pagecrc(pg, len); memcpy(pg + 4, &crc, 4); if (c2 != crc) { o += len; continue; }
-		u8 *p = pg + 12, *e = pg + len; while (p < e) { char *path = (char *)p; u64 pl = strlen(path); if (p + pl + 25 > e) break; u8 *q = p + pl + 1; u64 id, ino; u32 fl, doc; memcpy(&id, q, 8); memcpy(&fl, q + 8, 4); memcpy(&ino, q + 12, 8); memcpy(&doc, q + 20, 4); cb(ctx, id, fl, ino, doc, path); p = q + 24; }
+		u8 *p = pg + 12, *e = pg + len; while (p < e) { char *path = (char *)p; u64 pl = strlen(path); if (p + pl + 25 > e) break;
+			if (!strcmp(path, ".fseventsd/sl-compat")) break;	/* Apple reads no further in this page (fseventsd 0x10000ef38) */ u8 *q = p + pl + 1; u64 id, ino; u32 fl, doc; memcpy(&id, q, 8); memcpy(&fl, q + 8, 4); memcpy(&ino, q + 12, 8); memcpy(&doc, q + 20, 4); cb(ctx, id, fl, ino, doc, path); p = q + 24; }
 		o += len; }
 	free(d);
 }
@@ -435,9 +512,8 @@ static void replay(stream_t *s) {
 		while ((de = readdir_(d))) { u64 nm; if (hexname((char *)de + 21, &nm) && nm > s->since) { char f[1400]; snprintf(f, sizeof f, "%s/%s", v->dir, (char *)de + 21); each_record(f, rep_cb, &r); } } closedir(d); if (r.maxid > last) last = r.maxid; }
 	for (k = 0; k < (int)n; k++) { ent_t *e = &ring[(ringhead - n + k) % RING]; if (e->path && e->id > s->since) { deliver_entry(s, e, 1); if (e->id > last) last = e->id; } }
 	if (s->npend > 1) qsort(s->pend, s->npend, sizeof *s->pend, cmp_pend);
-	stream_flush(s);	/* the client clears its history wait only for a batch of exactly one HistoryDone event (implementation_callback_rpc), so it goes alone */
 	stream_queue(s, last ? last : lastid(), W_HISTORYDONE, s->dev ? "/" : s->paths[0], 0);
-	s->historydone_sent = 1; stream_flush(s);
+	s->historydone_sent = 1;
 }
 
 /* ---------- pruning of old history ----------
@@ -471,7 +547,7 @@ static void *unmount_approval(void *disk, void *ctx) {
 	char path[1100]; void *d = da_desc(disk); const void *url; (void)ctx;
 	if (!d) return NULL;
 	url = da_value(d, da_key);
-	if (url && da_path(url, 1, (u8 *)path, sizeof path)) { lock(); sweep(1); unlock(); if (logon) { out("unmount pending "); out(path); out("\n"); } }
+	if (url && da_path(url, 1, (u8 *)path, sizeof path)) { int i; lock(); sweep(1); for (i = 0; i < nvols; i++) if (!strcmp(vols[i].mnt, path)) vol_close(&vols[i]); unlock(); if (logon) { out("unmount pending "); out(path); out("\n"); } }
 	da_release(d);
 	return NULL;
 }
@@ -530,14 +606,14 @@ static void *mounts_watch(void *a) {
 	if (kq < 0 || kevent(kq, &ch, 1, 0, 0, 0) < 0) { out("fseventsd: no file system events: mounts are not reported\n"); return NULL; }
 	{ struct kev sg = { 15, -6 /* EVFILT_SIGNAL */, 0x1, 0, 0, 0 }; if (!kevent(kq, &sg, 1, 0, 0, 0)) signal(15, (void *)1 /* SIG_IGN */); }	/* launchd stops the job: write the log first */
 	lg("watching volumes (%ld)", (u64)nmounted, 0);
-	for (;;) { if (kevent(kq, 0, 0, &ev, 1, 0) < 1) { usleep(100000); continue; } if (ev.filter == -6) { lock(); sweep(1); exit(0); } lg("file system event 0x%lx", ev.fflags, 0); lock(); mounts_changed(); lg("%ld volumes", (u64)nmounted, 0); unlock(); }
+	for (;;) { if (kevent(kq, 0, 0, &ev, 1, 0) < 1) { usleep(100000); continue; } if (ev.filter == -6) { int i; lock(); sweep(1); for (i = 0; i < nvols; i++) vol_close(&vols[i]); exit(0); } lg("file system event 0x%lx", ev.fflags, 0); lock(); mounts_changed(); lg("%ld volumes", (u64)nmounted, 0); unlock(); }
 	return NULL;
 }
 
 /* ---------- the Mach side ---------- */
 static u32 *reply_simple(u32 *r, u32 *q, u32 size, int kr) { u32 i; for (i = 0; i < size / 4 + 2; i++) r[i] = 0; r[0] = 0x12; r[1] = size; r[2] = q[2]; r[5] = q[5] + 100; r[7] = 1; r[8] = (u32)kr; return r; }
 static stream_t *by_priv(u32 p) { int i; for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].priv == p) return &streams[i]; return NULL; }
-static int do_register(u32 *q, u32 uid, u32 pid, u32 *rep) {
+static int do_register(u32 *q, const u32 *token, u32 uid, u32 pid, u32 *rep) {
 	u64 a1, a2, a3, a4; u32 s1, s2, s3, s4, d2f, dev, np, totlen, nx, xlen, flags; u64 latbits, since; u8 *m = (u8 *)q; int i, slot = -1, kr = 0x10000003; double lat;
 	if ((i32)q[0] >= 0 || q[6] != 5 || q[1] != 0xa0) return kr;
 	memcpy(&a1, m + 40, 8); s1 = q[13]; memcpy(&a2, m + 56, 8); s2 = q[17]; memcpy(&a3, m + 72, 8); s3 = q[21]; memcpy(&a4, m + 88, 8); s4 = q[25];
@@ -552,7 +628,7 @@ static int do_register(u32 *q, u32 uid, u32 pid, u32 *rep) {
 	  for (i = 0; i < (int)nx && i < 64; i++) { if (o3[i] >= s4) goto bad; s->excl[s->nx++] = dupstr(b4 + o3[i]); }
 	  if (mach_port_allocate(mach_task_self_, 1, &priv)) goto bad;
 	  mach_port_insert_member(mach_task_self_, priv, pset); mach_port_request_notification(mach_task_self_, priv, 70, 1, priv, 0x15, &prev); if (prev) mach_port_deallocate(mach_task_self_, prev);
-	  memcpy(&lat, &latbits, 8); s->used = 1; s->d2f = d2f; s->priv = priv; s->pid = pid; s->uid = uid; s->dev = dev; s->flags = flags; s->since = since; s->latency = lat;
+	  memcpy(&lat, &latbits, 8); s->used = 1; s->d2f = d2f; s->priv = priv; s->pid = pid; s->uid = uid; s->dev = dev; s->flags = flags; s->since = since; s->latency = lat; memcpy(&s->token, token, sizeof s->token);
 	  s->filter = uid != 0 && !entitled(pid);
 	  if (s->filter) { u8 *pw = getpwuid(uid); s->ngroups = 64; if (!pw || getgrouplist(*(char **)pw, *(int *)(pw + 20), s->groups, &s->ngroups) < 0) s->ngroups = 0; }
 	  if (since == ~0UL) s->historydone_sent = 1; else replay(s);
@@ -583,8 +659,8 @@ static void serve(void) {
 		id = buf[5]; size = buf[1]; local = buf[3]; tr = buf + ((size + 3) & ~3u) / 4; uid = tr[6]; pid = tr[10];
 		lock();
 		switch (id) {
-		case 66000: { int kr = do_register(q, uid, pid, rep); if (kr) reply_simple(rep, q, 0x24, kr); else { unlock(); mach_msg(rep, 1, 0x28, 0, 0, 0, 0); continue; } break; }
-		case 66001: { stream_t *s = by_priv(local); lg("flush rpc at ms %ld", now_ms() % 100000, 0); reply_simple(rep, q, 0x2c, 0); if (s) { stream_flush(s); memcpy(&rep[9], &s->lastdelivered, 8); } else { u64 z = 0; memcpy(&rep[9], &z, 8); } break; }
+		case 66000: { int kr = do_register(q, tr + 5, uid, pid, rep); if (kr) reply_simple(rep, q, 0x24, kr); else { unlock(); mach_msg(rep, 1, 0x28, 0, 0, 0, 0); continue; } break; }
+		case 66001: { stream_t *s = by_priv(local); lg("flush rpc at ms %ld", now_ms() % 100000, 0); reply_simple(rep, q, 0x2c, 0); if (s) { u64 upto; stream_flush(s); upto = s->npend ? s->queued_id : s->lastdelivered; memcpy(&rep[9], &upto, 8); } else { u64 z = 0; memcpy(&rep[9], &z, 8); } break; }
 		case 66002: { vol_t *v = vol_for(q[8], 1); const char *u = !v ? "NO-UUID-NO-DEV-INFO" : v->ignored ? "NO-UUID-VOLUME-IS-IGNORED" : v->uuid; reply_simple(rep, q, 0x48, 0); memset(&rep[9], 0, 36); memcpy(&rep[9], u, strlen(u) > 36 ? 36 : strlen(u)); break; }
 		case 66003: { u64 c = lastid(); reply_simple(rep, q, 0x2c, 0); memcpy(&rep[9], &c, 8); break; }
 		case 66004: { u64 t, r; memcpy(&t, &q[9], 8); last_before(q[8], t, &r); reply_simple(rep, q, 0x2c, 0); memcpy(&rep[9], &r, 8); break; }
@@ -603,7 +679,7 @@ static void *ticker(void *a) {	/* batches that are due, finished log entries, pa
 	(void)a;
 	for (;;) {
 		u64 now; int i; usleep(25000); now = now_ms(); lock();
-		for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (!s->used || !s->npend) continue; u64 lat = (u64)(s->latency * 1000.0); if ((s->flags & CF_NODEFER) ? (now - s->lastsend >= lat && now - s->firstms >= 100) || now - s->firstms >= lat : now - s->firstms >= lat) stream_flush(s); }	/* NoDefer: the first event of a quiet period leaves after 100 ms, which lets a burst of one operation travel together (Apple's daemon lags about as much behind the kernel) */
+		for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (!s->used || (!s->npend && !s->dropped)) continue; u64 lat = (u64)(s->latency * 1000.0); if (s->history || s->blocked_ms || s->dropped || ((s->flags & CF_NODEFER) ? (now - s->lastsend >= lat && now - s->firstms >= 100) || now - s->firstms >= lat : now - s->firstms >= lat)) stream_flush(s); }	/* NoDefer: the first event of a quiet period leaves after 100 ms, which lets a burst of one operation travel together (Apple's daemon lags about as much behind the kernel) */
 		sweep(0);
 		{ static u64 pruned; u64 every = getenv("FSEVENTSD_PRUNE_SECONDS") ? strtoul(getenv("FSEVENTSD_PRUNE_SECONDS"), NULL, 10) : PRUNE_S; if (!pruned) pruned = now; if (every && now - pruned >= every * 1000) { pruned = now; prune(every < PRUNE_S ? every : PRUNE_COOLDOWN_S); } }
 		unlock();

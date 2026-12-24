@@ -30,6 +30,10 @@ jobs:
           cc -o fsdump darwin/fseventsd/test/fsdump.c
           cc -w -o daunmount darwin/fseventsd/test/daunmount.c -framework DiskArbitration -framework CoreFoundation
           cc -arch x86_64 -w -o datest darwin/fseventsd/test/datest.c -lz   # the daemon is x86_64 (INODE64 names)
+      - name: Unit checks of the daemon (sl-compat, the bounded client queue and UserDropped, the history against the volume)
+        run: |
+          cc -arch x86_64 -w -o unit darwin/fseventsd/test/unit.c -lz
+          MNT=/System/Volumes/Data ./unit /private/tmp/fse-unit
       - name: Probe against Apple's fseventsd
         run: |
           mkdir -p /tmp/fw
