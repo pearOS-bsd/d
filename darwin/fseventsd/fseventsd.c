@@ -23,6 +23,7 @@ extern int unlink(const char *); extern int rename(const char *, const char *); 
 extern int usleep(unsigned int); extern int usleep(unsigned int); extern int poll(void *, u32, int); extern int gettimeofday(void *, void *); extern int getuid_(void) __asm("_getuid");
 extern int lstat_(const char *, void *) __asm("_lstat$INODE64"); extern int stat_(const char *, void *) __asm("_stat$INODE64");
 extern int getfsstat_(void *, int, int) __asm("_getfsstat$INODE64");
+extern char *realpath_(const char *, char *) __asm("_realpath$DARWIN_EXTSN");
 extern void *opendir(const char *); extern void *readdir_(void *) __asm("_readdir$INODE64"); extern int closedir(void *);
 extern void *malloc(unsigned long); extern void *calloc(unsigned long, unsigned long); extern void *realloc(void *, unsigned long); extern void free(void *);
 extern void *memmove(void *, const void *, unsigned long); extern void *memcpy(void *, const void *, unsigned long); extern void *memset(void *, int, unsigned long); extern int memcmp(const void *, const void *, unsigned long);
@@ -394,6 +395,23 @@ static const char *on_disk(const char *p) {
 	strlcpy(d, p, sizeof d); for (i = 21; d[i] && d[i] != '/'; i++) {} d[i] = 0;
 	return stat_(d, st) ? p + 20 : p;
 }
+/* a watched path is kept with its symbolic links resolved, as the kernel names the files: a stream on a link to a directory hears of the files under the
+ * directory, under their real names (seen on macOS 26.7.2: a stream on a link reports the directory's paths).  What does not exist yet keeps its name
+ * below the part that does.  A path of the data volume is resolved as the root has it (there a tmpfs covers the directory) and keeps the client's prefix. */
+static char *watched(const char *p) {
+	char d[1100], r[1100], o[2300]; long pre = strncmp(p, "/System/Volumes/Data/", 21) ? 0 : 20; const char *q = p + pre; unsigned long n, len = strlen(q);
+	if (len == 0 || len >= sizeof d || q[0] != '/') return dupstr(p);
+	strlcpy(d, q, sizeof d);
+	for (n = len; n > 1; ) {
+		d[n] = 0;
+		if (realpath_(d, r)) break;
+		while (n > 1 && d[--n] != '/') {}
+	}
+	if (n <= 1) return dupstr(p);
+	if (pre && strncmp(r, "/System/Volumes/Data/", 21)) { memcpy(o, p, pre); strlcpy(o + pre, r, sizeof o - pre); } else strlcpy(o, r, sizeof o);
+	strlcpy(o + strlen(o), q + n, sizeof o - strlen(o));
+	return dupstr(o);
+}
 static int allowed(stream_t *s, const char *path) {	/* SANDBOX_FILTER_PATH | NOFOLLOW | NO_REPORT, as 0x10000ef38 */
 	return !sandbox_check_by_audit_token(s->token, "file-read-metadata", 1 | SANDBOX_CHECK_NOFOLLOW | SANDBOX_CHECK_NO_REPORT, path);
 }
@@ -663,7 +681,7 @@ static int do_register(u32 *q, const u32 *token, u32 uid, u32 pid, u32 *rep) {
 	if (slot < 0) goto fail;
 	{ stream_t *s = &streams[slot]; u32 *o1 = (u32 *)a1, *o3 = (u32 *)a3; const char *b2 = (const char *)a2, *b4 = (const char *)a4; u32 priv = 0, prev = 0;
 	  memset(s, 0, sizeof *s);
-	  for (i = 0; i < (int)np && i < 64; i++) { if (o1[i] >= s2) goto bad; s->paths[s->np++] = dupstr(b2 + o1[i]); }
+	  for (i = 0; i < (int)np && i < 64; i++) { if (o1[i] >= s2) goto bad; s->paths[s->np++] = watched(b2 + o1[i]); }
 	  for (i = 0; i < (int)nx && i < 64; i++) { if (o3[i] >= s4) goto bad; s->excl[s->nx++] = dupstr(b4 + o3[i]); }
 	  if (mach_port_allocate(mach_task_self_, 1, &priv)) goto bad;
 	  mach_port_insert_member(mach_task_self_, priv, pset); mach_port_request_notification(mach_task_self_, priv, 70, 1, priv, 0x15, &prev); if (prev) mach_port_deallocate(mach_task_self_, prev);
