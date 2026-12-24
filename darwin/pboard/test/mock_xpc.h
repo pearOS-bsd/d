@@ -7,6 +7,7 @@ typedef struct mx { int t, rc, n, nout, pid; long i; char *s; size_t len; unsign
 xpc_object_t mx_conn(int pid);
 xpc_object_t mx_msg(xpc_object_t conn, const char *cmd, const char *name);
 xpc_object_t mx_take(xpc_object_t conn);
+void mx_answer(void);
 xpc_object_t xpc_retain(xpc_object_t o);
 void xpc_release(xpc_object_t o);
 void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char *s);

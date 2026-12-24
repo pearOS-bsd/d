@@ -86,8 +86,12 @@ int main(void)
 	CHECK(r && !strcmp(xpc_dictionary_get_string(r, P "message"), P "invalidate-entries") && !xpc_dictionary_get_value(r, P "pboardName"), "has-entries: B hears invalidate-entries (no pboardName)");
 	if (r) xpc_release(r);
 	CHECK(mx_take(A) == 0, "the owner gets nothing back");
-	r = call(B, ({ xpc_object_t q = mx_msg(B, P "refresh-cache", NAME); xpc_dictionary_set_uint64(q, P "change", 0); q; }));
-	CHECK(r && xpc_array_get_count(xpc_dictionary_get_array(r, P "entry-array")) == 0, "refresh-cache does not wait: empty entry array");
+	m = mx_msg(B, P "refresh-cache", NAME); pb_client_message(B, m); xpc_release(m);
+	r = mx_take(A); CHECK(r && !strcmp(xpc_dictionary_get_string(r, P "message"), P "flush-entries"), "refresh-cache of announced entries: the owner is asked to flush");
+	if (r) xpc_release(r);
+	CHECK(mx_take(B) == 0, "the reader waits");
+	mx_answer();	/* an owner that drops the message: the reader gets what there is */
+	r = mx_take(B); CHECK(r && xpc_array_get_count(xpc_dictionary_get_array(r, P "entry-array")) == 0, "then the refresh is answered");
 	xpc_release(r);
 	m = mx_msg(A, P "register-entries", NAME); xpc_dictionary_set_uint64(m, P "generation", gen0 + 2);
 	arr = xpc_array_create(0, 0); e = entry(1, "public.url", "file:///x", 0); xpc_array_append_value(arr, e); xpc_release(e);
@@ -109,6 +113,30 @@ int main(void)
 	CHECK(mx_take(B) == 0, "B waits");
 	pb_client_gone(A);
 	r = mx_take(B); CHECK(r && xpc_dictionary_get_value(r, P "error"), "a request does not hang when the owner dies"); if (r) xpc_release(r);
+
+	/* a promise with a uuid: the owner gets fulfill-promise, registers the data, replies, and only then the reader is answered */
+	{ static const unsigned char u[16] = { 1, 2, 3 };
+	  xpc_object_t C = mx_conn(300);
+	  unsigned long g;
+	  pb_client_new(C);
+	  r = call(C, mx_msg(C, P "begin-generation", NAME)); g = xpc_dictionary_get_uint64(r, P "generation"); xpc_release(r);
+	  m = mx_msg(C, P "register-entries", NAME); xpc_dictionary_set_uint64(m, P "generation", g);
+	  arr = xpc_array_create(0, 0); e = entry(1, "x.lazy", 0, 1); xpc_dictionary_set_uuid(e, "uuid", u); xpc_array_append_value(arr, e); xpc_release(e);
+	  xpc_dictionary_set_value(m, P "entry-array", arr); xpc_release(arr);
+	  r = call(C, m); xpc_release(r);
+	  while ((r = mx_take(B))) xpc_release(r);
+	  m = mx_msg(B, P "request-data", NAME); xpc_dictionary_set_uint64(m, P "generation", g);
+	  e = entry(1, "x.lazy", 0, 0); xpc_dictionary_set_value(m, P "entry", e); xpc_release(e);
+	  pb_client_message(B, m); xpc_release(m);
+	  r = mx_take(C); CHECK(r && !strcmp(xpc_dictionary_get_string(r, P "message"), P "fulfill-promise"), "a promise: the owner is asked to fulfill it"); if (r) xpc_release(r);
+	  CHECK(mx_take(B) == 0, "the reader waits for the owner's reply");
+	  m = mx_msg(C, P "register-entries", NAME); xpc_dictionary_set_uint64(m, P "generation", g);
+	  arr = xpc_array_create(0, 0); e = entry(1, "x.lazy", "late", 1); xpc_dictionary_set_uuid(e, "uuid", u); xpc_array_append_value(arr, e); xpc_release(e);
+	  xpc_dictionary_set_value(m, P "entry-array", arr); xpc_release(arr);
+	  r = call(C, m); xpc_release(r);
+	  mx_answer();
+	  r = mx_take(B); CHECK(r && xpc_dictionary_get_value(r, P "entry") && !xpc_dictionary_get_value(r, P "error"), "the reader gets the data"); if (r) xpc_release(r);
+	}
 
 	/* a stale register (an old generation) changes nothing */
 	{ int n0 = pb_debug_entries(NAME);

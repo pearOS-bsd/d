@@ -163,10 +163,19 @@ step(const char *title, xpc_object_t m)
 	fflush(0);
 }
 
+static dq pbwire_queue;
+void
+pb_ask_peer(xpc_object_t conn, xpc_object_t msg, void (*done)(void *, xpc_object_t), void *ctx)
+{
+	extern void xpc_connection_send_message_with_reply(xpc_object_t, xpc_object_t, dq, void (^)(xpc_object_t));
+	xpc_connection_send_message_with_reply(conn, msg, pbwire_queue, ^(xpc_object_t r) { done(ctx, r); });
+}
+
 int
 main(int argc, char **argv)
 {
 	dq q = dispatch_queue_create("pbwire", 0);
+	pbwire_queue = q;
 	unsigned char cid[16];
 	xpc_object_t m, a, e;
 	int ours = argc > 1 && argv[1][0] == 'o';
