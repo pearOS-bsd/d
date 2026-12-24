@@ -37,3 +37,5 @@ With the Mac's programs from the cache disk as launchd jobs (`launchd/`, files b
       TONES="440 660" sh run.sh OUTDIR /path/to/launchd 8 && python3 checkwav.py out.wav 440,660    # two clients, mixed
 
 * `INSERT=semaphores.dylib` takes the client's semaphore path (a Mac does: the feature flag `AudioHAL/AMCP_Allow_Client_IO_Timeout_macOS` is on there, and reads as off on the test VM); `oslogtrace.dylib` prints what the client says to `os_log` and every C++ exception it throws (pearOS has no `logd`).
+
+Recording permission, tried in a VM 2026-12-24: put `record.c` in an application bundle with `NSMicrophoneUsageDescription` (TCC asks only for those) and give the daemon a tone as its microphone with `COREAUDIOD_DSP_IN=FILE` (raw 16-bit stereo 48 kHz). The first run records silence and shows the alert of tccd; after Don't Allow it stays silent, after Allow `record 3 440` hears the 440 Hz tone and exits 0.  Not compared with a Mac (its test VM showed no windows that day).
