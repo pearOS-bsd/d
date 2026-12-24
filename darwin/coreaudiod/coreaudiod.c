@@ -185,6 +185,8 @@ description_device(const u8 *data, u32 len)
 	return (device);
 }
 
+static const u32 *request_token;	/* the audit token of the sender of the request in hand */
+
 static void
 request(u32 *m, u32 pid)
 {
@@ -266,7 +268,7 @@ request(u32 *m, u32 pid)
 	case 1010063: case 1010069: {	/* IOContext_Start_Shmem (the client's port: it asks for each cycle with a message) and ..._With_Shmem_SemaphoreTimeout (its port and two semaphores); we answer our port, the shared memory and its size */
 		int semaphores = id == 1010069;
 		u32 ctx = semaphores ? m[18] : m[12], server_port, memory, size;
-		int ret = io_start(ctx, m[7], semaphores ? m[10] : 0, semaphores ? m[13] : 0, &server_port, &memory, &size);
+		int ret = io_start(ctx, request_token, m[7], semaphores ? m[10] : 0, semaphores ? m[13] : 0, &server_port, &memory, &size);
 
 		if (log_requests)
 			logf_("coreaudiod: start %u (%s) -> 0x%x, %u bytes of memory\n", ctx, semaphores ? "semaphores" : "messages", ret, size);
@@ -387,6 +389,7 @@ main(int argc, char **argv)
 			continue;
 		}
 		/* the trailer follows the message: type, size, sequence number, security token (2 words), audit token (8 words: the 6th is the process) */
+		request_token = buf + (buf[1] + 3) / 4 + 5;
 		request(buf, buf[(buf[1] + 3) / 4 + 10]);
 	}
 }

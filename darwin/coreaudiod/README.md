@@ -12,7 +12,7 @@ With the Mac's programs from the cache disk as launchd jobs (`launchd/`, files b
 
 ## Known limits
 * The Mac's frameworks choose their vector code by `sysctlbyname("hw.optional.*")`: darwinator must answer (it does since 2026-12-14).  Without it every file whose rate is not the device's aborted the player (`AUMultiChannelMixer3.cpp: outputFrames == nFrames`, Apple's scalar resampler, which no Intel Mac runs); this was first seen with mono files and taken for a spatial-mixer problem.
-* Volume keys: `darwin/bezelservices` (no on-screen display yet).  No TCC question before recording, no `NSSound`/`NSBeep` in our AppKit, no aggregate devices or taps, the rate change does not pause running clients.
+* Volume keys: `darwin/bezelservices` (no on-screen display yet).  Recording asks TCC (`mic.c`: the client records silence until the user allows it in the alert of tccd); no `NSSound`/`NSBeep` in our AppKit, no aggregate devices or taps, the rate change does not pause running clients.
 
 ## Needs
 * darwinator with `thread_policy_get` (the client's IO thread asks for it) and the real-time `thread_policy_set`.

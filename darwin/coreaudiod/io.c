@@ -9,6 +9,7 @@
  * takes each buffer the client delivers and the engine mixes a period out of every ring, so programs with different buffer sizes play together and a late one leaves a hole only in its own sound;
  * recording, the engine puts each period it read into every ring and the client gets a buffer when there is one.  The card's queue paces the engine.  BSD-2-Clause. */
 #include "io.h"
+#include "mic.h"
 #include "objects.h"
 #include "oss.h"
 
@@ -63,6 +64,7 @@ struct context {
 	u32 head, level;		/* the ring, in frames */
 	int lost;
 	u64 woken;			/* host time of the last wake */
+	int mic, mic_run;		/* recording: TCC allowed the client (mic.c); the number of the question */
 };
 
 static struct context contexts[CONTEXTS];
@@ -321,6 +323,7 @@ engine(void *arg)
 	int device = (int)(u64)arg, input = devices[device].input, fd = -1, primed = 0, any = 0, i;
 	u32 rate = 0, p = MAX_PERIOD;
 	float mix[MAX_PERIOD * CHANNELS];
+	static const float silence[MAX_PERIOD * CHANNELS];
 	u64 start = mach_absolute_time(), clock = 0, written = 0, periods = 0, late = 0;
 
 	realtime();
@@ -380,7 +383,7 @@ engine(void *arg)
 
 				if (!c->active || c->device != device)
 					continue;
-				ring_put(c, mix, p);
+				ring_put(c, __atomic_load_n(&c->mic, __ATOMIC_ACQUIRE) ? mix : silence, p);	/* without the permission the client records silence */
 				if (poll_client(c))
 					c->lost = 0;
 				if (!c->waiting && c->level >= c->size && (!c->messages || c->asked)) {
@@ -459,7 +462,7 @@ engine(void *arg)
 }
 
 int
-io_start(u32 id, u32 client_port, u32 wake_sem, u32 done_sem, u32 *server_port, u32 *memory, u32 *size)
+io_start(u32 id, const unsigned int token[8], u32 client_port, u32 wake_sem, u32 done_sem, u32 *server_port, u32 *memory, u32 *size)
 {
 	struct context *c = find(id);
 	u64 length = MEMORY_BYTES, ring = 0;
@@ -514,6 +517,8 @@ io_start(u32 id, u32 client_port, u32 wake_sem, u32 done_sem, u32 *server_port, 
 		mach_port_allocate(mach_task_self_, 1, &c->server_port);
 		mach_port_insert_right(mach_task_self_, c->server_port, c->server_port, 20);
 	}
+	if (devices[device].input)
+		mic_ask(token, &c->mic, &c->mic_run);
 	c->active = 1;
 	*server_port = c->server_port;
 	*memory = c->entry;

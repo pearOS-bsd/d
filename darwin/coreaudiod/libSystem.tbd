@@ -5,7 +5,7 @@ install-name:    '/usr/lib/libSystem.B.dylib'
 current-version: 1351
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ dyld_stub_binder, _bootstrap_port, _mach_task_self_, _bootstrap_check_in, _mach_msg, _mach_port_allocate, _mach_port_insert_right, _mach_port_insert_member, _mach_port_deallocate, _mach_port_type,
+    symbols:         [ dyld_stub_binder, _malloc, _free, __NSConcreteGlobalBlock, _xpc_connection_create_mach_service, _xpc_connection_set_event_handler, _xpc_connection_resume, _xpc_connection_send_message_with_reply_sync, _xpc_dictionary_create, _xpc_dictionary_set_string, _xpc_dictionary_set_bool, _xpc_dictionary_set_data, _xpc_dictionary_get_bool, _xpc_get_type, _xpc_release, __xpc_type_dictionary, _bootstrap_port, _mach_task_self_, _bootstrap_check_in, _mach_msg, _mach_port_allocate, _mach_port_insert_right, _mach_port_insert_member, _mach_port_deallocate, _mach_port_type,
                        _vm_allocate, _vm_deallocate, _mach_make_memory_entry_64, _semaphore_signal, _semaphore_timedwait, _mach_absolute_time, _mach_wait_until,
                        _write, _open, _read, _close, _ioctl, _vsnprintf, _snprintf, _memcpy, _memcmp, _memset, _bzero, ___bzero, _memmove, _strcmp, _strlen, _getenv, _exit, _pthread_create, _pthread_detach, _pthread_self, _pthread_mach_thread_np, _thread_policy_set, _pthread_mutex_init, _pthread_mutex_lock, _pthread_mutex_unlock ]
 ...

@@ -23,9 +23,9 @@
  *     auth_reason 11 (Entitled);
  *  3. a row of the access table of TCC.db (Apple's SQLite file, the system one for the system instance, the user's
  *     one for the user instance) for the subject's signing identifier (client_type 0) or path (client_type 1);
- *  4. the default of the service on a Mac for a client with no row: "unknown" for a preflight (auth_value 1), denied
- *     for a request (there is no consent prompt on pearOS yet), or the fixed answer of the services that have a
- *     service policy (auth_reason 5).
+ *  4. the default of the service on a Mac for a client with no row: "unknown" for a preflight (auth_value 1); for a
+ *     request the consent alert (below) for an application with a purpose string, else denied; or the fixed answer of
+ *     the services that have a service policy (auth_reason 5).
  */
 typedef void *xpc_object_t;
 typedef void *dq;
@@ -46,6 +46,7 @@ extern void xpc_dictionary_set_bool(xpc_object_t d, const char *k, int v);
 extern void xpc_dictionary_set_uint64(xpc_object_t d, const char *k, unsigned long v);
 extern void xpc_dictionary_set_string(xpc_object_t d, const char *k, const char *v);
 extern void xpc_release(xpc_object_t o);
+extern xpc_object_t xpc_retain(xpc_object_t o);
 extern void *xpc_get_type(xpc_object_t o);
 extern const struct _xpc_type_s _xpc_type_dictionary;
 extern void xpc_dictionary_set_int64(xpc_object_t d, const char *k, long v);
@@ -99,7 +100,7 @@ extern const char *sqlite3_errmsg(sqlite3 *db) __attribute__((weak_import));
 
 /* the authorization values and reasons of TCC (the auth_value / auth_reason columns of TCC.db and the reply keys) */
 enum { AUTH_DENIED = 0, AUTH_UNKNOWN = 1, AUTH_ALLOWED = 2 };
-enum { REASON_NONE = 0, REASON_ERROR = 1, REASON_SYSTEM_SET = 4, REASON_SERVICE_POLICY = 5, REASON_PREFLIGHT_UNKNOWN = 10, REASON_ENTITLED = 11 };
+enum { REASON_NONE = 0, REASON_ERROR = 1, REASON_USER_CONSENT = 2, REASON_SYSTEM_SET = 4, REASON_SERVICE_POLICY = 5, REASON_PREFLIGHT_UNKNOWN = 10, REASON_ENTITLED = 11 };
 
 static size_t slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 static void out(const char *s) { write(2, s, slen(s)); }
@@ -693,8 +694,133 @@ reply_error(xpc_object_t r, int code, const char *text1, const char *text2)
 	if (code != 2) { xpc_dictionary_set_uint64(r, "auth_version", 1); xpc_dictionary_set_uint64(r, "prompt_type", 1); }
 }
 
-/* The decision for one subject (rules 2-4 of the header); promptpolicy: TCCD_MSG_MESSAGE_OPTION_REQUEST_PROMPT_POLICY_KEY of the tcc_server SPI (1: do not prompt) */
+/* ---- the consent prompt (tccd of macOS 26.7.2, TCCDRequestContext::presentSynchronousPromptWithHeader:message:..., decompiled; strings of TCC.framework/Localizable.loctable) ----
+ * CFUserNotificationCreate(flags 0x20 = no default button): AlertHeader = the service's REQUEST_ACCESS_SERVICE_ sentence, AlertMessage = the application's purpose string,
+ * DefaultButtonTitle "Don't Allow", AlternateButtonTitle "Allow"; the answer is stored in TCC.db with auth_reason 2 (user consent).  A service that has a purpose string
+ * key is prompted only for an application bundle that has the string; a program without one is denied, as on a Mac.  (Not done: services without a purpose string key.) */
+static const struct prompt { const char *service, *key, *header; } prompts[] = {
+	{ "kTCCServiceAddressBook", "NSContactsUsageDescription", "would like to access your Contacts." },
+	{ "kTCCServiceAudioCapture", "NSAudioCaptureUsageDescription", "would like access to record your system audio." },
+	{ "kTCCServiceBluetoothAlways", "NSBluetoothAlwaysUsageDescription", "would like to use Bluetooth." },
+	{ "kTCCServiceCalendar", "NSCalendarsUsageDescription", "would like to access your Calendar." },
+	{ "kTCCServiceCamera", "NSCameraUsageDescription", "would like to access the Camera." },
+	{ "kTCCServiceMediaLibrary", "NSAppleMusicUsageDescription", "would like to access Apple Music, your music and video activity, and your media library." },
+	{ "kTCCServiceMicrophone", "NSMicrophoneUsageDescription", "would like to access the Microphone." },
+	{ "kTCCServiceMotion", "NSMotionUsageDescription", "would like to access your Motion & Fitness Activity." },
+	{ "kTCCServicePhotos", "NSPhotoLibraryUsageDescription", "would like to access your Photo Library." },
+	{ "kTCCServicePhotosAdd", "NSPhotoLibraryAddUsageDescription", "would like to add to your Photos." },
+	{ "kTCCServiceReminders", "NSRemindersUsageDescription", "would like to access your Reminders." },
+	{ "kTCCServiceSpeechRecognition", "NSSpeechRecognitionUsageDescription", "would like to access Speech Recognition." },
+	{ 0, 0, 0 }
+};
+
+static void *
+cf_symbol(void *cfh, const char *name)
+{
+	void *p = dlsym(cfh, name);
+
+	return (p ? *(void **)p : 0);
+}
+
+/* 1: the user was asked and answered (*allowed); 0: no prompt (not an application with the purpose string, no CoreFoundation, no alert window) */
+static int
+ask_user(const struct subject *sub, const char *service, int *allowed)
+{
+	const struct prompt *p = prompts;
+	static cf (*bundle_new)(cf, cf), (*bundle_info)(cf, cf), (*dict_new)(cf, long, const void *, const void *);
+	static void (*dict_set)(cf, const void *, const void *);
+	static cf (*note_new)(cf, double, unsigned long, int *, cf);
+	static int (*note_wait)(cf, double, unsigned long *);
+	void *h;
+	char root[1100], header[640], nm[256];
+	const char *app, *next;
+	cf url, bundle, why, name, d, note;
+	unsigned long flags = 0, type_string;
+	static unsigned long (*type_of)(cf), (*string_type)(void);
+	size_t i, n;
+	int err = 0;
+
+	while (p->service && !streq(p->service, service)) p++;
+	if (p->service == 0 || !frameworks()) return (0);
+	if ((app = find(sub->path, ".app/Contents/MacOS/")) == 0) return (0);
+	while ((next = find(app + 1, ".app/Contents/MacOS/")) != 0) app = next;	/* the innermost application */
+	n = (size_t)(app + 4 - sub->path);
+	if (n >= sizeof(root)) return (0);
+	for (i = 0; i < n; i++) root[i] = sub->path[i];
+	root[n] = 0;
+	if ((h = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 2)) == 0) return (0);
+	bundle_new = dlsym(h, "CFBundleCreate"); bundle_info = dlsym(h, "CFBundleGetValueForInfoDictionaryKey");
+	dict_new = dlsym(h, "CFDictionaryCreateMutable"); dict_set = dlsym(h, "CFDictionarySetValue");
+	note_new = dlsym(h, "CFUserNotificationCreate"); note_wait = dlsym(h, "CFUserNotificationReceiveResponse");
+	type_of = dlsym(h, "CFGetTypeID"); string_type = dlsym(h, "CFStringGetTypeID");
+	if (!bundle_new || !bundle_info || !dict_new || !dict_set || !note_new || !note_wait || !type_of || !string_type) return (0);
+	if ((url = cfurl(0, (const unsigned char *)root, (long)n, 1)) == 0) return (0);
+	bundle = bundle_new(0, url);
+	cfrelease(url);
+	if (bundle == 0) return (0);
+	type_string = string_type();
+	why = bundle_info(bundle, cfstr(0, p->key, 0x08000100));
+	if (why == 0 || type_of(why) != type_string) {
+		out("tccd: "); out(sub->path); out(": no "); out(p->key); out(" in its Info.plist: denied without a prompt\n");
+		cfrelease(bundle);
+		return (0);
+	}
+	name = bundle_info(bundle, cfstr(0, "CFBundleDisplayName", 0x08000100));
+	if (name == 0 || type_of(name) != type_string) name = bundle_info(bundle, cfstr(0, "CFBundleName", 0x08000100));
+	if (name == 0 || type_of(name) != type_string || !cfcstr(name, nm, sizeof(nm), 0x08000100)) {	/* the bundle's file name without .app */
+		const char *b = root, *q;
+
+		for (q = root; *q; q++) if (*q == '/') b = q + 1;
+		for (i = 0; b[i] && b + i < root + n - 4 && i < sizeof(nm) - 1; i++) nm[i] = b[i];
+		nm[i] = 0;
+	}
+	i = cat(header, 0, sizeof(header), "\xe2\x80\x9c");
+	i = cat(header, i, sizeof(header), nm);
+	i = cat(header, i, sizeof(header), "\xe2\x80\x9d ");
+	cat(header, i, sizeof(header), p->header);
+	d = dict_new(0, 0, dlsym(h, "kCFTypeDictionaryKeyCallBacks"), dlsym(h, "kCFTypeDictionaryValueCallBacks"));
+	dict_set(d, cf_symbol(h, "kCFUserNotificationAlertHeaderKey"), cfstr(0, header, 0x08000100));
+	dict_set(d, cf_symbol(h, "kCFUserNotificationAlertMessageKey"), why);
+	dict_set(d, cf_symbol(h, "kCFUserNotificationDefaultButtonTitleKey"), cfstr(0, "Don\xe2\x80\x99t Allow", 0x08000100));
+	dict_set(d, cf_symbol(h, "kCFUserNotificationAlternateButtonTitleKey"), cfstr(0, "Allow", 0x08000100));
+	note = note_new(0, 0, 0x20 /* kCFUserNotificationNoDefaultButtonFlag */, &err, d);
+	cfrelease(d);
+	cfrelease(bundle);
+	if (note == 0 || err != 0) { out("tccd: CFUserNotificationCreate failed\n"); if (note) cfrelease(note); return (0); }
+	err = note_wait(note, 0, &flags);
+	cfrelease(note);
+	if (err != 0) { out("tccd: CFUserNotificationReceiveResponse failed\n"); return (0); }
+	if ((flags & 3) == 3) return (0);			/* dismissed without an answer: nothing is stored */
+	*allowed = (flags & 3) == 1;				/* the alternate button */
+	return (1);
+}
+
+/* The answer of the user, stored as Apple's tccd stores it */
 static void
+db_consent(const struct subject *s, const char *service, int sysinst, int allowed)
+{
+	sqlite3 *db;
+	sqlite3_stmt *st;
+	long cslen = 0;
+	unsigned char *cs = requirement_of(s->path, &cslen);
+
+	if ((db = db_open(sysinst, 1)) != 0) {
+		st = db_prepare(db, "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier_type, flags) "
+		    "VALUES (?1, ?2, ?5, ?3, 2, 1, ?4, 0, 0)", service, s->ident[0] ? s->ident : s->path, 0);	/* unsigned code: a path client */
+		if (st) {
+			sqlite3_bind_int(st, 5, s->ident[0] == 0);
+			sqlite3_bind_int(st, 3, allowed ? AUTH_ALLOWED : AUTH_DENIED);
+			if (cs) sqlite3_bind_blob(st, 4, cs, (int)cslen, 0);
+			if (sqlite3_step(st) == 101) notify_post("com.apple.tcc.access.changed");
+			sqlite3_finalize(st);
+		}
+		sqlite3_close(db);
+	}
+	free(cs);
+}
+
+/* The decision for one subject (rules 2-4 of the header); promptpolicy: TCCD_MSG_MESSAGE_OPTION_REQUEST_PROMPT_POLICY_KEY of the tcc_server SPI (1: do not prompt) */
+static int	/* 1: nothing decides: the user is to be asked */
 decide(const struct subject *sub, const char *service, const char *ent, int sysinst, int preflight, unsigned long promptpolicy, int *value, int *reason)
 {
 	if (entitled(sub, "com.apple.private.tcc.allow", service)) { *value = AUTH_ALLOWED; *reason = REASON_ENTITLED; }
@@ -702,10 +828,18 @@ decide(const struct subject *sub, const char *service, const char *ent, int sysi
 	else if (ent[1] == 'A') { *value = AUTH_ALLOWED; *reason = REASON_SERVICE_POLICY; }
 	else if (ent[1] == 'D') { *value = AUTH_DENIED; *reason = REASON_SERVICE_POLICY; }
 	else if (preflight) { *value = AUTH_UNKNOWN; *reason = sysinst ? REASON_SERVICE_POLICY : REASON_NONE; }
-	else { *value = AUTH_DENIED; *reason = promptpolicy == 1 ? REASON_PREFLIGHT_UNKNOWN : REASON_SERVICE_POLICY; }	/* no consent prompt on pearOS yet */
+	else { *value = AUTH_DENIED; *reason = promptpolicy == 1 ? REASON_PREFLIGHT_UNKNOWN : REASON_SERVICE_POLICY; return (promptpolicy != 1); }
+	return (0);
 }
 
 static void
+log_decision(const struct subject *sub, const char *service, int preflight, int value, int reason)
+{
+	out("tccd: pid "); outn(sub->pid); out(" "); out(sub->path[0] ? sub->path : "?"); out(" ("); out(sub->ident[0] ? sub->ident : "no identifier"); out(") ");
+	out(service); out(preflight ? " preflight" : " request"); out(": auth_value "); outn(value); out(" auth_reason "); outn(reason); out("\n");
+}
+
+static int	/* 1: the reply is sent later, by the prompt */
 access_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, int sysinst)
 {
 	const char *service = xpc_dictionary_get_string(m, "service"), *ent;
@@ -717,7 +851,7 @@ access_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, int sysinst)
 	if ((ent = service_find(service)) == 0) {
 		reply_error(r, 2, "Invalid Service Name: ", service ? service : "(null)");
 		out("tccd: pid "); outn(rpid); out(" "); out(service ? service : "(no service)"); out(": invalid service\n");
-		return;
+		return (0);
 	}
 	subject_get(&req, rpid);
 	sub = req;
@@ -728,16 +862,43 @@ access_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, int sysinst)
 			reply_error(r, 3, "Requestor is not entitled to check access for accessor ", req.path);
 			out("tccd: pid "); outn(rpid); out(" not entitled to check pid "); outn(spid); out("\n");
 			free(req.ents);
-			return;
+			return (0);
 		}
 		subject_get(&sub, spid);
 	}
-	decide(&sub, service, ent, sysinst, preflight, xpc_dictionary_get_uint64(m, "TCCD_MSG_MESSAGE_OPTION_REQUEST_PROMPT_POLICY_KEY"), &value, &reason);
+	if (decide(&sub, service, ent, sysinst, preflight, xpc_dictionary_get_uint64(m, "TCCD_MSG_MESSAGE_OPTION_REQUEST_PROMPT_POLICY_KEY"), &value, &reason)) {
+		/* the prompt waits for the user: on its own queue (one alert at a time), so that other requests are answered meanwhile */
+		struct pending { struct subject sub; char service[96]; } *w = malloc(sizeof(*w));
+		static dq ask;
+
+		if (w != 0) {
+			if (ask == 0) ask = dispatch_queue_create("com.apple.tccd.prompt", 0);
+			w->sub = sub; cat(w->service, 0, sizeof(w->service), service);
+			if (sub.ents != req.ents) free(req.ents);
+			xpc_retain(peer); xpc_retain(r);
+			dispatch_async(ask, ^{
+				int v, why, allowed = 0;
+
+				if (!db_lookup(&w->sub, w->service, sysinst, &v, &why)) {	/* an earlier request of the same program may have been answered */
+					if (ask_user(&w->sub, w->service, &allowed)) {
+						db_consent(&w->sub, w->service, sysinst, allowed);
+						v = allowed ? AUTH_ALLOWED : AUTH_DENIED; why = REASON_USER_CONSENT;
+					} else { v = AUTH_DENIED; why = REASON_SERVICE_POLICY; }
+				}
+				reply_auth(r, v, why, 0);
+				log_decision(&w->sub, w->service, 0, v, why);
+				xpc_connection_send_message(peer, r);
+				xpc_release(r); xpc_release(peer);
+				free(w->sub.ents); free(w);
+			});
+			return (1);
+		}
+	}
 	reply_auth(r, value, reason, preflight);
-	out("tccd: pid "); outn(spid); out(" "); out(sub.path[0] ? sub.path : "?"); out(" ("); out(sub.ident[0] ? sub.ident : "no identifier"); out(") ");
-	out(service); out(preflight ? " preflight" : " request"); out(": auth_value "); outn(value); out(" auth_reason "); outn(reason); out("\n");
+	log_decision(&sub, service, preflight, value, reason);
 	if (sub.ents != req.ents) free(sub.ents);
 	free(req.ents);
+	return (0);
 }
 
 static void
@@ -749,7 +910,7 @@ handle(xpc_object_t peer, xpc_object_t m, int sysinst)
 	if (xpc_get_type(m) != (void *)&_xpc_type_dictionary) return;		/* the end of a connection */
 	if ((r = xpc_dictionary_create_reply(m)) == 0) return;			/* a message that wants no answer */
 	fn = xpc_dictionary_get_string(m, "function");
-	if (fn != 0 && streq(fn, "TCCAccessRequest")) access_request(peer, m, r, sysinst);
+	if (fn != 0 && streq(fn, "TCCAccessRequest")) { if (access_request(peer, m, r, sysinst)) { xpc_release(r); return; } }
 	else if (fn != 0 && (streq(fn, "TCCAccessSetInternal") || streq(fn, "TCCAccessResetInternal") || streq(fn, "TCCAccessCopyInformation") || streq(fn, "TCCAccessCopyInformationForBundle")))
 		manage(peer, m, r, fn, sysinst);
 	else { out("tccd: function "); out(fn ? fn : "(none)"); out(": empty answer\n"); }	/* Apple's answer to a function that the client may not call */
@@ -792,7 +953,7 @@ main(int argc, char **argv)
 		out("sqlite: "); out(sqlite3_open_v2 != 0 ? "loaded\n" : "absent\n");
 		out("identifier: "); out(s.ident[0] ? s.ident : "(none)"); out("\nentitlements: "); outn(s.ents ? (long)slen(s.ents) : 0); out(" bytes\n");
 		if (ent == 0) { out("invalid service\n"); return (1); }
-		decide(&s, argv[3], ent, ent[0] == 's', 1, 0, &v, &r);
+		(void)decide(&s, argv[3], ent, ent[0] == 's', 1, 0, &v, &r);
 		out("preflight: auth_value "); outn(v); out(" auth_reason "); outn(r); out("\n");
 		return (0);
 	}
