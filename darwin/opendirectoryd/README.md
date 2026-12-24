@@ -18,6 +18,7 @@ Tested on the Mac VM: Apple's libsystem_info against this daemon (job `com.pearo
 
 `com.apple.system.opendirectoryd.api` (`od_api.c`) is the service of OpenDirectory.framework. Served: what `pam_opendirectory` calls (`checkpw`, authd): node create/release, record query of users by name or uid,
 authentication allowed, verify password against `/etc/master.passwd` (SHA-512 and SHA-256 crypt, FreeBSD's `upstream/freebsd-libcrypt`). Any other call is answered with error 10000.
+The framework takes the arguments of each call from `/System/Library/OpenDirectory/request-schema.plist` (without it every call fails with 4100, before anything is sent): `request-schema.plist` here has the served calls; the image installs it unless the Mac's file is there.
 Differences from the Mac: no password policy, so only an expired account (`expire` of master.passwd) is refused (5302, not measured on a Mac); `AuthenticationAuthority` is `;ShadowHash;` only.
 
 `test/mac.sh` runs `test/odapi.c` (Apple's framework) against Apple's opendirectoryd and, through `test/odrename.c`, against ours: the outputs are identical on macOS 26.7.2 (it creates and removes the user `auodtest`).
