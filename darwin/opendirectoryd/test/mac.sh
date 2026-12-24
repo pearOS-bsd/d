@@ -19,7 +19,8 @@ AU=auodtest; PW=au-Pw-1; HASH='$6$aupwsalt$KikiHHL1TnHfAtAvAIJHQMc36tY71nyesEfqd
 sudo dscl . -create /Users/$AU
 for kv in "UniqueID 701" "PrimaryGroupID 20" "UserShell /bin/sh" "NFSHomeDirectory /Users/$AU"; do sudo dscl . -create /Users/$AU $kv; done
 sudo dscl . -passwd /Users/$AU $PW
-printf 'root:*:0:0:System Administrator:/var/root:/bin/sh\n%s:*:701:20::/Users/%s:/bin/sh\n' $AU $AU > passwd
+RSH=$(dscl . -read /Users/root UserShell | awk '{print $2}')	# /bin/sh on a Mac, /bin/bash on CI's runners
+printf 'root:*:0:0:System Administrator:/var/root:%s\n%s:*:701:20::/Users/%s:/bin/sh\n' $RSH $AU $AU > passwd
 printf 'root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\n%s:%s:701:20::0:0::/Users/%s:/bin/sh\n' $AU "$HASH" $AU > master.passwd; printf 'wheel:*:0:root\n' > group
 cat > $O/$NAME.plist <<PL
 <?xml version="1.0" encoding="UTF-8"?>
