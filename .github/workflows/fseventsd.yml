@@ -28,6 +28,8 @@ jobs:
         run: |
           cc -o fsprobe darwin/fseventsd/test/fsprobe.c -framework CoreServices -framework CoreFoundation
           cc -o fsdump darwin/fseventsd/test/fsdump.c
+          cc -w -o daunmount darwin/fseventsd/test/daunmount.c -framework DiskArbitration -framework CoreFoundation
+          cc -w -o datest darwin/fseventsd/test/datest.c -lz
       - name: Probe against Apple's fseventsd
         run: |
           mkdir -p /tmp/fw

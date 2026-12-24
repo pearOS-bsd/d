@@ -32,6 +32,13 @@ extern int snprintf(char *, unsigned long, const char *, ...); extern unsigned l
 extern int pthread_create(void *, const void *, void *(*)(void *), void *);
 extern int pthread_mutex_lock(void *); extern int pthread_mutex_unlock(void *);
 extern char *getenv(const char *); extern void exit(int); extern u32 arc4random(void);
+extern int csops(int, u32, void *, unsigned long); extern void *getpwuid(u32); extern int getgrouplist(const char *, int, int *, int *);
+extern int statfs_(const char *, void *) __asm("_statfs$INODE64"); extern int fsctl(const char *, unsigned long, void *, u32);
+extern int setxattr(const char *, const char *, const void *, unsigned long, u32, int);
+extern void *signal(int, void *); extern void *dlopen(const char *, int); extern void *dlsym(void *, const char *);
+extern void *acl_init(int); extern int acl_create_entry_np(void **, void **, int); extern int acl_get_flagset_np(void *, void **); extern int acl_clear_flags_np(void *); extern int acl_set_flagset_np(void *, void *);
+extern int acl_set_tag_type(void *, int); extern int acl_set_qualifier(void *, const void *); extern int acl_get_permset(void *, void **); extern int acl_clear_perms(void *); extern int acl_add_perm(void *, int);
+extern int acl_set_file(const char *, int, void *); extern int acl_free(void *);
 
 /* ---------- constants (xnu bsd/sys/fsevents.h) ---------- */
 enum { FSE_CREATE_FILE, FSE_DELETE, FSE_STAT_CHANGED, FSE_RENAME, FSE_CONTENT_MODIFIED, FSE_EXCHANGE, FSE_FINDER_INFO_CHANGED, FSE_CREATE_DIR, FSE_CHOWN,
@@ -67,7 +74,13 @@ enum { ARG_VNODE = 1, ARG_STRING, ARG_PATH, ARG_INT32, ARG_INT64, ARG_RAW, ARG_I
 #define CF_NODEFER 0x2u
 #define CF_IGNORESELF 0x8u
 #define CF_MARKSELF 0x20u
-#define MERGE_MS 4100	/* observed on the Mac: a path's next event still carries the flags of the earlier one after 4.0 s, not after 4.1 s + a flush (test/ops.sh); not decompiled */
+/* Apple's merge rule (fseventsd 26.7.2, 0x100005269 and the disk logger created at 0x10000b500): the daemon keeps one entry per (path, inode, "ignores itself" sender) while any
+ * consumer still holds it (a client that has not been sent it, or the disk logger); a new event ORs its flags into it, and when nobody holds it any more the flags start from zero.
+ * The disk logger is a client with a latency of 30 s (30000000 us), or earlier when its queue is half full: that is the "merge window" seen on a Mac. */
+#define LOGGER_MS 30000
+#define LOGGER_HALF 2048
+#define PRUNE_S 86400		/* the XPC activity com.apple.fseventsd.daily */
+#define PRUNE_COOLDOWN_S 604800	/* 0x93a80 */
 #define RING 65536
 #define MAXSTREAM 128
 
@@ -141,9 +154,10 @@ static u8 *gzip_stored(const u8 *d, u64 n, u64 *len) {
 }
 
 /* ---------- events and the merged log (one entry per path, merged while it is younger than MERGE_MS) ---------- */
-typedef struct { u64 id, ino, ms; u32 flags, docid, pid; u32 dev; char *path; } ent_t;
+typedef struct { u64 id, ino, eno; u32 flags, docid, pid; u32 dev; char *path; } ent_t;
 static ent_t ring[RING]; static u64 nextid = 1; static u32 ringhead;			/* ring[(head-1)] is the newest */
 static u64 lastid(void) { return nextid - 1; }
+static u64 nexteno = 1; static u32 pagedhead;		/* entry numbers; ring entries below pagedhead were taken by the disk logger */
 
 typedef struct { u32 dev; char mnt[1024]; char uuid[37]; char dir[1100]; int ignored, nolog; u8 *page; u32 plen, pcap; u64 pmax; u64 filebytes; char curfile[1200]; u64 curmax; } vol_t;
 static vol_t vols[16]; static int nvols;
@@ -154,16 +168,36 @@ static void rescan_mounts(void) {
 		if (j == nvols) { if (nvols == 16) continue; if (!strcmp(mnt, "/") && getenv("FSEVENTSD_NO_ROOT_SKIP") == NULL) { int q; for (q = 0; q < n; q++) if (!strcmp((const char *)(buf + (u64)q * 2168 + 88), "/System/Volumes/Data")) break; if (q < n) continue; } if (!strcmp(fs, "devfs") || !strcmp(fs, "autofs") || !strcmp(fs, "fdescfs")) continue; memset(&vols[j], 0, sizeof vols[j]); vols[j].dev = dev; nvols++; strlcpy(vols[j].mnt, mnt, sizeof vols[j].mnt); } }
 }
 static void uuid_make(char *o) { u8 b[16]; u32 i; for (i = 0; i < 4; i++) { u32 r = arc4random(); memcpy(b + i * 4, &r, 4); } b[6] = (b[6] & 15) | 0x40; b[8] = (b[8] & 0x3f) | 0x80; snprintf(o, 37, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]); }
+static int hexname(const char *n, u64 *v);
+static void unlink_logs(const char *dir) {
+	void *d = opendir(dir); u8 *de; if (!d) return;
+	while ((de = readdir_(d))) { u64 nm; if (hexname((char *)de + 21, &nm)) { char f[1400]; snprintf(f, sizeof f, "%s/%s", dir, (char *)de + 21); unlink(f); } }
+	closedir(d);
+}
+/* the ACL Apple puts on its log directory and config file (fseventsd 0x100008e03): group:everyone allow readextattr */
+static void set_acl(const char *path) {
+	static const u8 everyone[16] = {0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0, 0, 0, 0x0c};
+	void *acl = acl_init(1), *e = NULL, *fl = NULL, *ps = NULL;
+	if (!acl) return;
+	if (acl_create_entry_np(&acl, &e, 0) || acl_get_flagset_np(e, &fl) || acl_clear_flags_np(fl) || acl_set_flagset_np(e, fl) || acl_set_tag_type(e, 1 /* ACL_EXTENDED_ALLOW */) ||
+	    acl_set_qualifier(e, everyone) || acl_get_permset(e, &ps) || acl_clear_perms(ps) || acl_get_permset(e, &ps) || acl_add_perm(ps, 1 << 9 /* ACL_READ_EXTATTRIBUTES */) ||
+	    acl_set_file(path, 0x100 /* ACL_TYPE_EXTENDED */, acl))
+		lg("ACL not set on the log directory", 0, 0);
+	acl_free(acl);
+}
+static void uuid_write(vol_t *v) {
+	char p[1300]; int fd; snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir); uuid_make(v->uuid); unlink(p); fd = open(p, 0x601, 0600); if (fd >= 0) { write(fd, v->uuid, 36); close(fd); }
+}
 static int vol_open(vol_t *v) {		/* creates <mnt>/.fseventsd and fseventsd-uuid as Apple's does; ignore / no_log marker files are honoured */
 	u8 st[144]; char p[1300]; int fd;
 	if (v->dir[0]) return 0;
 	snprintf(v->dir, sizeof v->dir, "%s%s.fseventsd", v->mnt, v->mnt[1] ? "/" : "");
 	snprintf(p, sizeof p, "%s/ignore", v->dir); if (!lstat_(p, st)) { v->ignored = 1; return 0; }
 	snprintf(p, sizeof p, "%s/no_log", v->dir); if (!lstat_(p, st)) v->nolog = 1;
-	if (lstat_(v->dir, st) && mkdir(v->dir, 0700)) { v->ignored = 1; return -1; }
+	if (lstat_(v->dir, st)) { if (mkdir(v->dir, 0700)) { v->ignored = 1; return -1; } set_acl(v->dir); }
 	snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir); fd = open(p, 0, 0);
 	if (fd >= 0) { long n = read(fd, v->uuid, 36); close(fd); if (n != 36) v->uuid[0] = 0; else v->uuid[36] = 0; }
-	if (!v->uuid[0]) { uuid_make(v->uuid); fd = open(p, 0x601, 0600); if (fd >= 0) { write(fd, v->uuid, 36); close(fd); } }
+	if (!v->uuid[0]) { unlink_logs(v->dir); uuid_write(v); }	/* logs without a readable UUID are of another history ("Failed to load UUID.  Removing all old log files") */
 	return 0;
 }
 static vol_t *vol_for(u32 dev, int create) {
@@ -194,8 +228,8 @@ static void page_flush(vol_t *v) {
 }
 
 /* ---------- streams ---------- */
-typedef struct { u64 id; u32 flags; char *path; } pend_t;
-typedef struct { int used; u32 d2f, priv, pid, uid, dev; u32 flags; u64 since; double latency; int np, nx; char *paths[64], *excl[64]; pend_t *pend; int npend, cpend; u64 firstms, lastsend, lastdelivered; int historydone_sent; } stream_t;
+typedef struct { u64 id, eno; u32 flags; char *path; } pend_t;
+typedef struct { int used; u32 d2f, priv, pid, uid, dev; u32 flags; u64 since; double latency; int np, nx; char *paths[64], *excl[64]; int filter, ngroups; int groups[64]; pend_t *pend; int npend, cpend; u64 firstms, lastsend, lastdelivered; int historydone_sent; } stream_t;
 static stream_t streams[MAXSTREAM]; static u32 pset;
 
 static const u8 ndr[8] = {0, 0, 0, 0, 1, 0, 0, 0};
@@ -218,33 +252,84 @@ static void send_batch(stream_t *s, pend_t *pe, int n) {
 	free(off); free(fl); free(ids); free(blob);
 }
 static void stream_flush(stream_t *s) { int i; if (!s->npend) return; send_batch(s, s->pend, s->npend); for (i = 0; i < s->npend; i++) free(s->pend[i].path); s->npend = 0; s->firstms = 0; s->lastsend = now_ms(); }
-static void stream_queue(stream_t *s, u64 id, u32 flags, const char *path) {
-	int i; for (i = 0; i < s->npend; i++) if (!strcmp(s->pend[i].path, path)) { s->pend[i].flags |= flags; if (id > s->pend[i].id) s->pend[i].id = id; return; }
+static void stream_queue(stream_t *s, u64 id, u32 flags, const char *path, u64 eno) {	/* one event per log entry (eno); without one (history, directory level) per path */
+	int i; for (i = 0; i < s->npend; i++) if (eno ? s->pend[i].eno == eno : !strcmp(s->pend[i].path, path)) { s->pend[i].flags |= flags; if (id > s->pend[i].id) s->pend[i].id = id; return; }
 	if (s->npend == s->cpend) { s->cpend = s->cpend ? s->cpend * 2 : 64; s->pend = realloc(s->pend, s->cpend * sizeof *s->pend); }
-	s->pend[s->npend].id = id; s->pend[s->npend].flags = flags; s->pend[s->npend].path = dupstr(path); s->npend++; if (!s->firstms) s->firstms = now_ms();
+	s->pend[s->npend].id = id; s->pend[s->npend].eno = eno; s->pend[s->npend].flags = flags; s->pend[s->npend].path = dupstr(path); s->npend++; if (!s->firstms) s->firstms = now_ms();
 }
 static void stream_free(stream_t *s) { int i; for (i = 0; i < s->npend; i++) free(s->pend[i].path); free(s->pend); for (i = 0; i < s->np; i++) free(s->paths[i]); for (i = 0; i < s->nx; i++) free(s->excl[i]); memset(s, 0, sizeof *s); }
 static void stream_drop(stream_t *s) { if (s->priv) mach_port_mod_refs(mach_task_self_, s->priv, 1, -1); if (s->d2f) mach_port_deallocate(mach_task_self_, s->d2f); stream_free(s); }
 
+/* ---------- who may see an event ----------
+ * A client that is not root and lacks the entitlement com.apple.private.vfs.authorized-access gets only the paths it could see itself (fseventsd 0x10000b6ac: the delivery thread takes the
+ * client's uid and groups, then lstat()s the path; a path that is gone needs a readable parent or a watched root owned by the client).  Apple also asks its sandbox (file-read-metadata);
+ * pearOS has no sandbox.  darwinator has no per-thread uid, so the same questions are answered from the permission bits (there are no ACLs there either). */
+static int entitled(u32 pid) {
+	static char buf[65536]; const char *key = "<key>com.apple.private.vfs.authorized-access</key>"; unsigned long n = strlen(key), i;
+	memset(buf, 0, sizeof buf);
+	if (csops((int)pid, 7 /* CS_OPS_ENTITLEMENTS_BLOB */, buf, sizeof buf - 1)) return 0;
+	for (i = 8; i + n < sizeof buf - 8; i++) if (!memcmp(buf + i, key, n)) { for (i += n; buf[i] == ' ' || buf[i] == '\n' || buf[i] == '\t'; i++) {} return !strncmp(buf + i, "<true/>", 7); }
+	return 0;
+}
+static int may(stream_t *s, const u8 *st, u32 want) {	/* struct stat (INODE64): st_mode at 4, st_uid at 16, st_gid at 20 */
+	u16 mode; u32 uid, gid; int i; memcpy(&mode, st + 4, 2); memcpy(&uid, st + 16, 4); memcpy(&gid, st + 20, 4);
+	if (uid == s->uid) return (mode >> 6 & want) == want;
+	for (i = 0; i < s->ngroups; i++) if ((u32)s->groups[i] == gid) return (mode >> 3 & want) == want;
+	return (mode & want) == want;
+}
+static int searchable(stream_t *s, const char *path) {	/* every directory above the object can be searched by the client: 1 yes, 0 no, -1 one of them is gone */
+	char d[1100]; u8 st[144]; unsigned long i; strlcpy(d, path, sizeof d);
+	for (i = 1; d[i]; i++) if (d[i] == '/') { d[i] = 0; if (stat_(d, st)) return -1; if (!may(s, st, 1)) return 0; d[i] = '/'; }
+	return 1;
+}
+/* the name under which the file system has a path of the data volume: with the prefix as on a Mac, or without it where darwinator's volume has only the firmlinked name (/tmp, /root) */
+static const char *on_disk(const char *p) {
+	u8 st[144]; char d[1100]; unsigned long i;
+	if (strncmp(p, "/System/Volumes/Data/", 21)) return p;
+	strlcpy(d, p, sizeof d); for (i = 21; d[i] && d[i] != '/'; i++) {} d[i] = 0;
+	return stat_(d, st) ? p + 20 : p;
+}
+static int visible(stream_t *s, const char *path, const char *root) {
+	path = on_disk(path); root = on_disk(root);
+	u8 st[144]; char d[1100]; int r = searchable(s, path);
+	if (!r) return 0;
+	if (r > 0 && !lstat_(path, st)) return 1;
+	strlcpy(d, path, sizeof d); char *sl = strrchr(d, '/'); if (sl && sl != d) { *sl = 0; if (searchable(s, d) > 0 && !stat_(d, st) && may(s, st, 4)) return 1; }
+	return !stat_(root, st) && *(u32 *)(st + 16) == s->uid;
+}
+
 /* does the event (path, flags) concern stream s, and what does the stream get */
 static void deliver_entry(stream_t *s, ent_t *e, int history) {
-	int i; u32 fl = e->flags; char tmp[1100]; const char *p = e->path;
-	if (s->dev) { vol_t *v = vol_for(s->dev, 1); if (!v || v->dev != e->dev) return; tmp[0] = '/'; strlcpy(tmp + 1, volrel(v, e->path), sizeof tmp - 1); p = tmp; }
+	int i; u32 fl = e->flags; char tmp[1100], root[1100]; const char *p = e->path, *mnt = "";
+	if (s->dev) { vol_t *v = vol_for(s->dev, 1); if (!v || v->dev != e->dev) return; tmp[0] = '/'; strlcpy(tmp + 1, volrel(v, e->path), sizeof tmp - 1); p = tmp; mnt = v->mnt[1] ? v->mnt : ""; }
 	for (i = 0; i < s->np; i++) if (under(p, s->paths[i])) break;
 	if (i == s->np) return;
+	snprintf(root, sizeof root, "%s%s", mnt, s->paths[i]);
 	for (i = 0; i < s->nx; i++) if (under(p, s->excl[i])) return;
 	if (!history) { if ((s->flags & CF_IGNORESELF) && e->pid == s->pid) return; }
 	if ((s->flags & CF_MARKSELF) && e->pid == s->pid) fl |= W_OWN;
-	if (!(s->flags & CF_FILEEVENTS)) {	/* directory level: the containing directory, trailing slash, no flags (observed on the Mac) */
+	int check = s->filter && !(e->flags & (W_MOUNT | W_UNMOUNT));
+	if (!(s->flags & CF_FILEEVENTS)) {	/* directory level: the containing directory, trailing slash, and only the flags Apple keeps for it (mask 0x7e23f800, fseventsd 0x100004e17) */
 		char d[1100]; strlcpy(d, p, sizeof d); char *sl = strrchr(d, '/'); if (!sl) return; sl[1] = 0;
-				stream_queue(s, e->id, 0, d); return; }
-	stream_queue(s, e->id, fl, p);
+		if (check) { char full[1100]; snprintf(full, sizeof full, "%s%s", mnt, d); unsigned long l = strlen(full); if (l > 1) full[l - 1] = 0; if (!visible(s, full, root)) return; }
+		stream_queue(s, e->id, fl & 0x7e23f800u, d, 0); return; }
+	if (check && !visible(s, e->path, root)) return;
+	stream_queue(s, e->id, fl, p, history ? 0 : e->eno);
 }
 
 static void ring_put(ent_t *e) { ent_t *r = &ring[ringhead % RING]; if (r->path) free(r->path); *r = *e; r->path = dupstr(e->path); ringhead++; }
-static ent_t *ring_find(const char *path, u64 now) {	/* newest entry of this path younger than the merge window */
-	u32 i, n = ringhead < RING ? ringhead : RING; if (n > 4096) n = 4096;
-	for (i = 1; i <= n; i++) { ent_t *r = &ring[(ringhead - i) % RING]; if (now - r->ms > MERGE_MS) break; if (r->path && !strcmp(r->path, path)) return r; }
+static int held(u32 idx, u64 eno) {	/* some consumer still has the entry: the disk logger (not paged yet) or a client that has not been sent it */
+	int i, j; if (idx >= pagedhead) return 1;
+	for (i = 0; i < MAXSTREAM; i++) if (streams[i].used) for (j = 0; j < streams[i].npend; j++) if (streams[i].pend[j].eno == eno) return 1;
+	return 0;
+}
+static int ignores_self(u32 pid) { int i; for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].pid == pid && (streams[i].flags & (CF_IGNORESELF | CF_MARKSELF))) return 1; return 0; }
+static ent_t *ring_find(const char *path, u64 ino, u32 pid, u32 *idx) {	/* the newest entry this event belongs to, if it is still held */
+	u32 i, n = ringhead < RING ? ringhead : RING; int self = ignores_self(pid); if (n > 8192) n = 8192;
+	for (i = 1; i <= n; i++) { ent_t *r = &ring[(ringhead - i) % RING];
+		if (!r->path || r->ino != ino || strcmp(r->path, path)) continue;
+		if (self ? r->pid != pid : ignores_self(r->pid)) continue;
+		*idx = ringhead - i; return held(*idx, r->eno) ? r : NULL; }
 	return NULL;
 }
 static u32 dev_for_path(const char *p) {	/* the kernel leaves dev out for an object that is gone (the last link of a deleted file): the volume whose mount point is the longest prefix of the path */
@@ -258,10 +343,17 @@ static void log_event(u32 dev, u32 pid, const char *path, u32 flags, u64 ino, u3
 	char full[1400]; vol_t *dv = vol_for(dev, 1);
 	/* the data volume of pearOS is firmlinked into / as on the Mac: the Mac's kernel names its files /System/Volumes/Data/..., the client strips the prefix again (FSEvents.framework caller_path) */
 	if (dv && !strcmp(dv->mnt, "/System/Volumes/Data") && strncmp(path, "/System/Volumes/Data/", 21)) { snprintf(full, sizeof full, "/System/Volumes/Data%s%s", path[0] == '/' ? "" : "/", path); path = full; }
-	u64 now = now_ms(); ent_t *r = ring_find(path, now); ent_t e; int i;
-	if (logon) { out("event "); out(path); lg(" type-flags 0x%lx at ms %ld", flags, now % 100000); }
-	if (r && r->dev == dev) { r->flags |= flags; r->id = nextid++; r->ms = now; r->pid = pid; if (ino) r->ino = ino; e = *r; }
-	else { memset(&e, 0, sizeof e); e.id = nextid++; e.flags = flags; e.path = (char *)path; e.dev = dev; e.pid = pid; e.ino = ino; e.docid = docid; e.ms = now; ring_put(&e); e = ring[(ringhead - 1) % RING]; }
+	if (dv) {	/* never logged nor delivered (fseventsd 0x100004e17); the daemon's own log writes would otherwise feed it for ever */
+		const char *rp = volrel(dv, path);
+		if (!strncmp(rp, ".Spotlight-V100", 15) || !strncmp(rp, ".fseventsd", 10) || !strncmp(rp, ".MobileBackups", 14) || !strncmp(rp, "Backups.backupdb", 16)) return;
+		unsigned long k; for (k = 0; rp[k]; k++) if (!strncmp(rp + k, "/.ubd/", 6)) return;
+	}
+	ent_t e; int i; u32 idx = 0; ent_t *r = ring_find(path, ino, pid, &idx);
+	if (logon) { out("event "); out(path); lg(" type-flags 0x%lx at ms %ld", flags, now_ms() % 100000); }
+	if (r && r->dev == dev && idx >= pagedhead) { r->flags |= flags; r->id = nextid++; r->pid = pid; e = *r; }
+	else { memset(&e, 0, sizeof e); e.id = nextid++; e.flags = flags; e.path = (char *)path; e.dev = dev; e.pid = pid; e.ino = ino; e.docid = docid; e.eno = nexteno++;
+		if (r && r->dev == dev) { e.flags |= r->flags; e.eno = r->eno; }	/* the logger has written it, a client still holds it */
+		ring_put(&e); e = ring[(ringhead - 1) % RING]; }
 	vol_for(dev, 1);
 	for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].historydone_sent) deliver_entry(&streams[i], &e, 0);
 }
@@ -282,10 +374,10 @@ static void handle_record(int type, u32 pid, grp_t *g, int ng) {
 	int i; if (type == FSE_ACTIVITY || type == FSE_UNMOUNT_PENDING) return;
 	if (type == FSE_EVENTS_DROPPED) {	/* the kernel's queue overflowed: every stream has to look again at what it watches */
 		u64 id = nextid++;
-		for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].historydone_sent && streams[i].np) stream_queue(&streams[i], id, W_MUSTSCAN | W_KERNDROP, streams[i].paths[0]);
+		for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].historydone_sent && streams[i].np) stream_queue(&streams[i], id, W_MUSTSCAN | W_KERNDROP, streams[i].paths[0], 0);
 		return;
 	}
-	if ((type == FSE_RENAME || type == FSE_EXCHANGE || type == FSE_CLONE) && ng >= 2) { for (i = 0; i < 2; i++) if (g[i].path[0]) log_event(g[i].dev ? g[i].dev : g[0].dev, pid, g[i].path, flags_for(type, i, g[i].mode ? g[i].mode : g[0].mode), g[i].ino, g[i].docid); return; }
+	if ((type == FSE_RENAME || type == FSE_EXCHANGE || type == FSE_CLONE) && ng >= 2) { for (i = 0; i < 2; i++) if (g[i].path[0]) log_event(g[i].dev ? g[i].dev : g[0].dev, pid, g[i].path, flags_for(type, i, g[i].mode ? g[i].mode : g[0].mode), type == FSE_RENAME ? g[0].ino : g[i].ino, g[i].docid); return; }	/* after a rename the object at the new name is the source's inode: the next event of that name is the same entry */
 	if (ng >= 1 && !g[0].dev && !g[0].ino) return;	/* a path without facts (the last link of a deleted file) never reaches a client: the Mac's h2 stays 0x110100 after rm */
 	if (ng >= 1 && g[0].path[0]) log_event(g[0].dev, pid, g[0].path, flags_for(type, 0, g[0].mode), g[0].ino, g[0].docid);
 }
@@ -309,12 +401,14 @@ static void parse_kernel(void) {	/* int32 type, int32 pid, args (u16 type, u16 l
 }
 
 /* ---------- finalising entries into the volume pages, and the history on disk ---------- */
-static u32 pagedhead; static u64 startid;
-static void sweep(int all) {
-	u64 now = now_ms(); int i;
+static u64 startid;
+static void sweep(int all) {	/* the disk logger: everything it holds goes to the volume pages every LOGGER_MS */
+	static u64 last; u64 now = now_ms(); int i;
 	if (ringhead - pagedhead > RING) pagedhead = ringhead - RING;
-	while (pagedhead < ringhead) { ent_t *r = &ring[pagedhead % RING]; if (!all && now - r->ms <= MERGE_MS) break; vol_t *v = vol_for(r->dev, 0); if (v && !v->ignored) { page_add(v, r); if (v->plen > 0x3e000) page_flush(v); } pagedhead++; }
-	for (i = 0; i < nvols; i++) if (all && vols[i].plen > 12) page_flush(&vols[i]);
+	if (!all && now - last < LOGGER_MS && ringhead - pagedhead <= LOGGER_HALF) return;
+	last = now;
+	while (pagedhead < ringhead) { ent_t *r = &ring[pagedhead % RING]; vol_t *v = vol_for(r->dev, 0); if (v && !v->ignored) { page_add(v, r); if (v->plen > 0x3e000) page_flush(v); } pagedhead++; }
+	for (i = 0; i < nvols; i++) if (vols[i].plen > 12) page_flush(&vols[i]);
 }
 static int hexname(const char *n, u64 *v) { int i; u64 x = 0; for (i = 0; i < 16; i++) { char c = n[i]; if (c >= '0' && c <= '9') x = x * 16 + (c - '0'); else if (c >= 'a' && c <= 'f') x = x * 16 + c - 'a' + 10; else return 0; } if (n[16]) return 0; *v = x; return 1; }
 static u8 *readfile(const char *p, u64 *n) { u8 st[144]; int fd = open(p, 0, 0); u8 *b; long r; u64 sz, got = 0; if (fd < 0) return NULL; if (stat_(p, st)) { close(fd); return NULL; } memcpy(&sz, st + 96, 8); b = malloc(sz + 1); while (b && got < sz && (r = read(fd, b + got, sz - got)) > 0) got += r; close(fd); *n = got; return b; }
@@ -332,7 +426,7 @@ static void rep_cb(void *c, u64 id, u32 fl, u64 ino, u32 doc, const char *path) 
 	rep_t *r = c; if (id <= r->since || id >= r->below) return; char full[1300]; snprintf(full, sizeof full, "%s%s%s", r->v->mnt, r->v->mnt[1] ? "/" : "", path);
 	ent_t e; memset(&e, 0, sizeof e); e.id = id; e.flags = fl; e.ino = ino; e.docid = doc; e.path = full; e.dev = r->v->dev; deliver_entry(r->s, &e, 1); if (id > r->maxid) r->maxid = id;
 }
-static int cmp_pend(const void *a, const void *b) { u64 x = ((const pend_t *)a)->id, y = ((const pend_t *)b)->id; return x < y ? -1 : x > y; }
+static int cmp_pend(const void *a, const void *b) { return strcmp(((const pend_t *)a)->path, ((const pend_t *)b)->path); }	/* Apple's replay: one event per path, sorted by path (observed on 26.7.2) */
 extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
 static void replay(stream_t *s) {
 	int i, k; rep_t r; u64 below = startid, last = 0; u32 n = ringhead < RING ? ringhead : RING;
@@ -342,8 +436,56 @@ static void replay(stream_t *s) {
 	for (k = 0; k < (int)n; k++) { ent_t *e = &ring[(ringhead - n + k) % RING]; if (e->path && e->id > s->since) { deliver_entry(s, e, 1); if (e->id > last) last = e->id; } }
 	if (s->npend > 1) qsort(s->pend, s->npend, sizeof *s->pend, cmp_pend);
 	stream_flush(s);	/* the client clears its history wait only for a batch of exactly one HistoryDone event (implementation_callback_rpc), so it goes alone */
-	stream_queue(s, last ? last : lastid(), W_HISTORYDONE, s->dev ? "/" : s->paths[0]);
+	stream_queue(s, last ? last : lastid(), W_HISTORYDONE, s->dev ? "/" : s->paths[0], 0);
 	s->historydone_sent = 1; stream_flush(s);
+}
+
+/* ---------- pruning of old history ----------
+ * Apple's daily activity (fseventsd 0x1000106a6) deletes a volume's logs only when the volume is very low on space (HFSIOC_GET_VERY_LOW_DISK, 786432 blocks on the APFS data volume of the
+ * Mac VM), at most once in 7 days (the time of fseventsd-config); the volume then gets a new UUID and fseventsd-config keeps the old one and the last pruned id in extended attributes. */
+static void prune(u64 cooldown) {
+	int i;
+	for (i = 0; i < nvols; i++) {
+		vol_t *v = &vols[i]; u8 st[144], fs[2168]; char cfg[1300], num[24], old[37]; u32 low = 0, bsize; u64 blocks, avail; int fd;
+		if (vol_open(v) || v->ignored || v->nolog) continue;
+		snprintf(cfg, sizeof cfg, "%s/fseventsd-config", v->dir);
+		if (!stat_(cfg, st) && now_s() - *(u64 *)(st + 48) < cooldown) continue;	/* st_mtime */
+		if (statfs_(v->mnt, fs)) continue;
+		bsize = *(u32 *)fs; blocks = *(u64 *)(fs + 8); avail = *(u64 *)(fs + 24);
+		if (fsctl(v->mnt, 0x4004681bUL, &low, 0) || !low) { u64 b = (3UL << 30) / (bsize ? bsize : 4096); low = (u32)(b < blocks / 20 ? b : blocks / 20); }	/* the kernel has no such request: the Mac's 3 GB, on a small volume 5 % of it */
+		if (getenv("FSEVENTSD_VERY_LOW_BLOCKS")) low = (u32)strtoul(getenv("FSEVENTSD_VERY_LOW_BLOCKS"), NULL, 10);
+		if (low <= avail) continue;
+		page_flush(v); unlink_logs(v->dir); v->curfile[0] = 0; strlcpy(old, v->uuid, sizeof old); uuid_write(v);
+		fd = open(cfg, 0x601, 0600); if (fd >= 0) close(fd);
+		snprintf(num, sizeof num, "%lu", (unsigned long)lastid());
+		setxattr(cfg, "fsevents.previous_uuid", old, strlen(old), 0, 0x40); setxattr(cfg, "fsevents.last_pruned_event_id", num, strlen(num), 0, 0x40); set_acl(cfg);
+		lg("pruned the history of a volume with %ld free blocks (limit %ld)", avail, low);
+	}
+}
+
+/* ---------- a volume about to be unmounted ----------
+ * Apple registers a DiskArbitration unmount approval (fseventsd 0x1000121e0), writes the volume's log out and lets go of the volume; it approves.  Same here, with DiskArbitration loaded at run time. */
+static void sweep(int all);
+static int (*da_path)(const void *, u8, u8 *, long); static void *(*da_desc)(void *), *(*da_value)(const void *, const void *); static void (*da_release)(const void *); static const void *da_key;
+static void *unmount_approval(void *disk, void *ctx) {
+	char path[1100]; void *d = da_desc(disk); const void *url; (void)ctx;
+	if (!d) return NULL;
+	url = da_value(d, da_key);
+	if (url && da_path(url, 1, (u8 *)path, sizeof path)) { lock(); sweep(1); unlock(); if (logon) { out("unmount pending "); out(path); out("\n"); } }
+	da_release(d);
+	return NULL;
+}
+static void *disks_watch(void *a) {
+	void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 1), *da = dlopen("/System/Library/Frameworks/DiskArbitration.framework/DiskArbitration", 1); (void)a;
+	if (!cf || !da) { lg("no DiskArbitration: unmounts are not announced", 0, 0); return NULL; }
+	void *(*create)(const void *) = dlsym(da, "DASessionCreate"); void (*reg)(void *, const void *, void *, void *) = dlsym(da, "DARegisterDiskUnmountApprovalCallback");
+	void (*sched)(void *, void *, const void *) = dlsym(da, "DASessionScheduleWithRunLoop"); void *(*loop)(void) = dlsym(cf, "CFRunLoopGetCurrent"); void (*run)(void) = dlsym(cf, "CFRunLoopRun");
+	const void **key = dlsym(da, "kDADiskDescriptionVolumePathKey"), **mode = dlsym(cf, "kCFRunLoopDefaultMode");
+	da_desc = dlsym(da, "DADiskCopyDescription"); da_value = dlsym(cf, "CFDictionaryGetValue"); da_path = dlsym(cf, "CFURLGetFileSystemRepresentation"); da_release = dlsym(cf, "CFRelease");
+	if (!create || !reg || !sched || !loop || !run || !key || !mode || !da_desc || !da_value || !da_path || !da_release) return NULL;
+	void *s = create(NULL); if (!s) return NULL;
+	da_key = *key; reg(s, NULL, (void *)unmount_approval, NULL); sched(s, loop(), *mode); run();
+	return NULL;
 }
 
 /* ---------- volumes that appear and go ----------
@@ -366,7 +508,7 @@ static void volume_event(const mnt_t *m, u32 flag) {
 	ent_t e; int i; char full[1100]; const char *p = m->mnt;
 	for (i = 0; i < nmounted; i++) if (!strcmp(mounted[i].mnt, "/System/Volumes/Data")) break;	/* the streams see the paths of the data volume with its prefix, as the kernel names them (log_event) */
 	if (i < nmounted && strncmp(p, "/System/Volumes/", 16)) { snprintf(full, sizeof full, "/System/Volumes/Data%s", p); p = full; }
-	memset(&e, 0, sizeof e); e.id = nextid++; e.flags = flag; e.path = (char *)p; e.ms = now_ms();
+	memset(&e, 0, sizeof e); e.id = nextid++; e.flags = flag; e.path = (char *)p; e.eno = nexteno++;
 	if (logon) { out(flag == W_MOUNT ? "mounted " : "unmounted "); out(m->mnt); out("\n"); }
 	for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (s->used && s->historydone_sent && !s->dev) deliver_entry(s, &e, 0); }
 }
@@ -386,8 +528,9 @@ static void *mounts_watch(void *a) {
 	struct kev ch = { 0, EVFILT_FS_, 0x1 | 0x20 /* EV_ADD | EV_CLEAR */, 0xffffffffu, 0, 0 }, ev; int kq = kqueue();
 	(void)a;
 	if (kq < 0 || kevent(kq, &ch, 1, 0, 0, 0) < 0) { out("fseventsd: no file system events: mounts are not reported\n"); return NULL; }
+	{ struct kev sg = { 15, -6 /* EVFILT_SIGNAL */, 0x1, 0, 0, 0 }; if (!kevent(kq, &sg, 1, 0, 0, 0)) signal(15, (void *)1 /* SIG_IGN */); }	/* launchd stops the job: write the log first */
 	lg("watching volumes (%ld)", (u64)nmounted, 0);
-	for (;;) { if (kevent(kq, 0, 0, &ev, 1, 0) < 1) { usleep(100000); continue; } lg("file system event 0x%lx", ev.fflags, 0); lock(); mounts_changed(); lg("%ld volumes", (u64)nmounted, 0); unlock(); }
+	for (;;) { if (kevent(kq, 0, 0, &ev, 1, 0) < 1) { usleep(100000); continue; } if (ev.filter == -6) { lock(); sweep(1); exit(0); } lg("file system event 0x%lx", ev.fflags, 0); lock(); mounts_changed(); lg("%ld volumes", (u64)nmounted, 0); unlock(); }
 	return NULL;
 }
 
@@ -410,6 +553,8 @@ static int do_register(u32 *q, u32 uid, u32 pid, u32 *rep) {
 	  if (mach_port_allocate(mach_task_self_, 1, &priv)) goto bad;
 	  mach_port_insert_member(mach_task_self_, priv, pset); mach_port_request_notification(mach_task_self_, priv, 70, 1, priv, 0x15, &prev); if (prev) mach_port_deallocate(mach_task_self_, prev);
 	  memcpy(&lat, &latbits, 8); s->used = 1; s->d2f = d2f; s->priv = priv; s->pid = pid; s->uid = uid; s->dev = dev; s->flags = flags; s->since = since; s->latency = lat;
+	  s->filter = uid != 0 && !entitled(pid);
+	  if (s->filter) { u8 *pw = getpwuid(uid); s->ngroups = 64; if (!pw || getgrouplist(*(char **)pw, *(int *)(pw + 20), s->groups, &s->ngroups) < 0) s->ngroups = 0; }
 	  if (since == ~0UL) s->historydone_sent = 1; else replay(s);
 	  for (i = 0; i < 16; i++) rep[i] = 0; rep[0] = 0x80000012; rep[1] = 0x28; rep[2] = q[2]; rep[5] = 66100; rep[6] = 1; rep[7] = priv; rep[9] = 0x00140000;
 	  if (a1) vm_deallocate(mach_task_self_, a1, s1); if (a2) vm_deallocate(mach_task_self_, a2, s2); if (a3) vm_deallocate(mach_task_self_, a3, s3); if (a4) vm_deallocate(mach_task_self_, a4, s4);
@@ -460,7 +605,7 @@ static void *ticker(void *a) {	/* batches that are due, finished log entries, pa
 		u64 now; int i; usleep(25000); now = now_ms(); lock();
 		for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (!s->used || !s->npend) continue; u64 lat = (u64)(s->latency * 1000.0); if ((s->flags & CF_NODEFER) ? (now - s->lastsend >= lat && now - s->firstms >= 100) || now - s->firstms >= lat : now - s->firstms >= lat) stream_flush(s); }	/* NoDefer: the first event of a quiet period leaves after 100 ms, which lets a burst of one operation travel together (Apple's daemon lags about as much behind the kernel) */
 		sweep(0);
-		{ static u64 lastflush; if (now - lastflush > 10000) { for (i = 0; i < nvols; i++) if (vols[i].plen > 12) page_flush(&vols[i]); lastflush = now; } }
+		{ static u64 pruned; u64 every = getenv("FSEVENTSD_PRUNE_SECONDS") ? strtoul(getenv("FSEVENTSD_PRUNE_SECONDS"), NULL, 10) : PRUNE_S; if (!pruned) pruned = now; if (every && now - pruned >= every * 1000) { pruned = now; prune(every < PRUNE_S ? every : PRUNE_COOLDOWN_S); } }
 		unlock();
 	}
 	return NULL;
@@ -489,7 +634,7 @@ int main(int argc, char **argv) {
 	else { int dfd = open("/dev/fsevents", 0, 0); if (dfd < 0) { out("fseventsd: Could not access /dev/fsevents.\n"); return 1; } else { struct { i64 list; i32 num, depth; i64 fdp; } a; static signed char list[FSE_MAX_EVENTS]; int cfd = -1; for (i = 0; i < FSE_MAX_EVENTS; i++) list[i] = (i == FSE_ACTIVITY) ? 0 : 1; a.list = (i64)list; a.num = FSE_MAX_EVENTS; a.depth = 4096; a.fdp = (i64)&cfd; if (ioctl(dfd, FSEVENTS_CLONE, &a) < 0) { out("fseventsd: /dev/fsevents clone failed!\n"); return 1; } close(dfd); kfd = cfd; } }
 	if (kfd < 0) { out("fseventsd: cannot open the event source\n"); return 1; }
 	nmounted = mount_table(mounted);
-	(void)tid; { u8 th[16], th2[16], th3[16]; if (pthread_create(th, NULL, reader, NULL) || pthread_create(th2, NULL, ticker, NULL) || pthread_create(th3, NULL, mounts_watch, NULL)) return 1; }
+	(void)tid; { u8 th[16], th2[16], th3[16], th4[16]; if (pthread_create(th, NULL, reader, NULL) || pthread_create(th2, NULL, ticker, NULL) || pthread_create(th3, NULL, mounts_watch, NULL) || pthread_create(th4, NULL, disks_watch, NULL)) return 1; }
 	lg("serving com.apple.FSEvents, next event id %ld", nextid, 0);
 	serve(); return 0;
 }
