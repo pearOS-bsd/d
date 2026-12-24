@@ -129,6 +129,21 @@ static cf body(const char *fn) { cf d = newdict(); setstr(d, "funcname", fn); re
 
 /* ---- passwords ---- */
 
+/* the SHA-2 of FreeBSD's crypt (crypt-compat/sha256.h, sha512.h): CommonCrypto's */
+int (*pear_SHA256_Init)(), (*pear_SHA256_Update)(), (*pear_SHA256_Final)(), (*pear_SHA512_Init)(), (*pear_SHA512_Update)(), (*pear_SHA512_Final)();
+
+static int
+sha_load(void)
+{
+	void *h = dlopen("/usr/lib/system/libcommonCrypto.dylib", 1);
+	int ok = h != 0;
+
+#define SYM(f) if (ok && (*(void **)&pear_##f = dlsym(h, "CC_" #f)) == 0) ok = 0
+	SYM(SHA256_Init); SYM(SHA256_Update); SYM(SHA256_Final); SYM(SHA512_Init); SYM(SHA512_Update); SYM(SHA512_Final);
+#undef SYM
+	return (ok);
+}
+
 /* the hash and the expiry time of master.passwd; 0 when the account is not there */
 static int
 user_hash(const char *name, char *hash, int n, long *expire)
@@ -166,6 +181,7 @@ verify_password(const char *name, const char *pw)
 	if (hash[0] == '*' || hash[0] == '!') return (OD_METHOD);
 	if (slen(pw) > 1024) return (OD_INVALID);		/* crypt_sha* put copies of the password on the stack */
 	out[0] = 0;
+	if (!sha_load()) return (OD_METHOD);
 	if (prefix(hash, "$6$")) r = crypt_sha512(pw, hash, out);
 	else if (prefix(hash, "$5$")) r = crypt_sha256(pw, hash, out);
 	else return (OD_METHOD);				/* a format we do not check: never accepted */

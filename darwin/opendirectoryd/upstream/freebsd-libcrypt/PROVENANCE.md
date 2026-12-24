@@ -5,4 +5,4 @@ FreeBSD libcrypt, unmodified: `lib/libcrypt/{crypt-sha512.c,crypt-sha256.c,misc.
 Licences in the file headers (BSD-2-Clause; misc.c BSD-3-Clause; the algorithm of Ulrich Drepper is public domain).
 
 Used by opendirectoryd to check a password against the hash of `/etc/master.passwd`; a Mach-O program cannot use FreeBSD's libcrypt.
-The headers they ask for are ours, in `../../crypt-compat` (libSystem prototypes, SHA-2 from CommonCrypto).
+The headers they ask for are ours, in `../../crypt-compat` (libSystem prototypes, SHA-2 from CommonCrypto, loaded at run time).

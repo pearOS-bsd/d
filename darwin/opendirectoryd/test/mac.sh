@@ -13,6 +13,7 @@ $CC -O1 -Wall -o odapi $H/test/odapi.c -framework OpenDirectory -framework CoreF
 $CC -O1 -Wall -dynamiclib -o odrename.dylib $H/test/odrename.c
 NAME=com.pearos.t.od; SVC=$NAME.libinfo
 # the accounts of the Mac for the names the test asks about: root and wheel only, as in every Mac
+# (Apple's side runs as root: it hides AuthenticationAuthority of another user's record)
 # a user with a password for the API service: made on the Mac, the same one in our files (the hash is `openssl passwd -6 -salt aupwsalt au-Pw-1`, what FreeBSD writes)
 AU=auodtest; PW=au-Pw-1; HASH='$6$aupwsalt$KikiHHL1TnHfAtAvAIJHQMc36tY71nyesEfqdv9WPsP09E13x7surzyjIWXkga5KM/AtFPL736Zy0EpjtsM04.'
 sudo dscl . -create /Users/$AU
@@ -38,7 +39,7 @@ cat apple.out
 echo "== against ours"; ./odtest $SVC > ours.out 2>&1 || { cat ours.out; echo "ours status $?"; }
 cat ours.out; echo "-- ours.log"; cat ours.log 2>/dev/null | head -20
 echo "== API service: Apple's, then ours"
-for u in "$AU $PW" "root x" "au-no-such-user x"; do echo "-- $u"; ./odapi $u; done > apple-api.out 2>&1 || true
+for u in "$AU $PW" "root x" "au-no-such-user x"; do echo "-- $u"; sudo ./odapi $u; done > apple-api.out 2>&1 || true
 for u in "$AU $PW" "root x" "au-no-such-user x"; do echo "-- $u"; DYLD_INSERT_LIBRARIES=$O/odrename.dylib OD_API=$NAME.api ./odapi $u; done > ours-api.out 2>&1 || true
 cat apple-api.out; echo "-- ours"; cat ours-api.out
 grep -q 'the password: 1 error 0' ours-api.out
