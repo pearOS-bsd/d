@@ -29,7 +29,7 @@ jobs:
           cc -o fsprobe darwin/fseventsd/test/fsprobe.c -framework CoreServices -framework CoreFoundation
           cc -o fsdump darwin/fseventsd/test/fsdump.c
           cc -w -o daunmount darwin/fseventsd/test/daunmount.c -framework DiskArbitration -framework CoreFoundation
-          cc -w -o datest darwin/fseventsd/test/datest.c -lz
+          cc -arch x86_64 -w -o datest darwin/fseventsd/test/datest.c -lz   # the daemon is x86_64 (INODE64 names)
       - name: Probe against Apple's fseventsd
         run: |
           mkdir -p /tmp/fw
