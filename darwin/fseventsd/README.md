@@ -19,6 +19,8 @@ Apple's real `FSEvents.framework` client (CoreServices) talks to it unchanged.  
 10. **Slow clients**: at most 32 events a message; a client holds at most 456 waiting events (8191 with `FullHistory`); what does not fit, or what a client does not take for 10 s, is dropped and the client gets one `UserDropped` event.
 11. **Replay** reads no further in a page than a `.fseventsd/sl-compat` record. **Sandbox**: clients that are filtered are also asked with `sandbox_check_by_audit_token(file-read-metadata)`.
 
+12. **Log files**: `1SLD`, `2SLD` and `3SLD` pages of either byte order are read (`3SLD` is written); files out of order (names 2^31 ids apart, an older ctime after a newer one) are removed with a new UUID. A root that cannot be written (read-only) keeps its log in `/private/var/db/fseventsd`.
+
 Outside the daemon: native FreeBSD programs make no events.
 
 ## Build and run

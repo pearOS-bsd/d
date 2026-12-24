@@ -33,7 +33,7 @@ extern int pthread_create(void *, const void *, void *(*)(void *), void *);
 extern int pthread_mutex_lock(void *); extern int pthread_mutex_unlock(void *);
 extern char *getenv(const char *); extern void exit(int); extern u32 arc4random(void);
 extern int csops(int, u32, void *, unsigned long); extern void *getpwuid(u32); extern int getgrouplist(const char *, int, int *, int *);
-extern int statfs_(const char *, void *) __asm("_statfs$INODE64"); extern int fsctl(const char *, unsigned long, void *, u32);
+extern int statfs_(const char *, void *) __asm("_statfs$INODE64"); extern int access(const char *, int); extern int fsctl(const char *, unsigned long, void *, u32);
 extern int setxattr(const char *, const char *, const void *, unsigned long, u32, int);
 extern int utimes(const char *, const void *); extern int rmdir(const char *); extern long time(long *); extern int fstat_(int, void *) __asm("_fstat$INODE64");
 typedef struct { u32 val[8]; } audit_token_t;	/* passed by value, as libsystem_sandbox takes it */
@@ -180,6 +180,7 @@ static void rescan_mounts(void) {
 }
 static void uuid_make(char *o) { u8 b[16]; u32 i; for (i = 0; i < 4; i++) { u32 r = arc4random(); memcpy(b + i * 4, &r, 4); } b[6] = (b[6] & 15) | 0x40; b[8] = (b[8] & 0x3f) | 0x80; snprintf(o, 37, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]); }
 static int hexname(const char *n, u64 *v);
+extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
 static void unlink_logs(const char *dir) {
 	void *d = opendir(dir); u8 *de; if (!d) return;
 	while ((de = readdir_(d))) { u64 nm; if (hexname((char *)de + 21, &nm)) { char f[1400]; snprintf(f, sizeof f, "%s/%s", dir, (char *)de + 21); unlink(f); } }
@@ -227,15 +228,46 @@ static void vol_close(vol_t *v) {
 	snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir); utimes(p, NULL);
 	if (v->nomtime) { unlink_logs(v->dir); unlink(p); snprintf(p, sizeof p, "%s/fseventsd-config", v->dir); unlink(p); rmdir(v->dir); v->ignored = 1; }
 }
+/* the check of the log files at the first use of a volume (fseventsd 0x100002f04, "Log files out of order"): only when their names span 2^31 ids or more; in the order of the names no file may
+ * have an older ctime than the one before it (empty files do not count), else all logs go */
+static int id_cmp(const void *a, const void *b) { u64 x = *(const u64 *)a, y = *(const u64 *)b; return x < y ? -1 : x > y; }
+static int logs_in_order(const char *dir) {
+	void *d = opendir(dir); u8 *de, st[144]; u64 *ids = NULL, nm, size; long prev = 0, ct; int n = 0, cap = 0, i, ok = 1; if (!d) return 1;
+	while ((de = readdir_(d))) if (hexname((char *)de + 21, &nm)) { if (n == cap) ids = realloc(ids, (cap += 100) * 8); ids[n++] = nm; }
+	closedir(d);
+	if (n > 1) qsort(ids, n, 8, id_cmp);
+	if (n > 1 && ids[n - 1] - ids[0] >= 0x80000000UL) for (i = 0; i < n && ok; i++) {
+		char f[1400]; snprintf(f, sizeof f, "%s/%016lx", dir, ids[i]);
+		if (lstat_(f, st)) { ok = 0; break; }
+		memcpy(&ct, st + 64, 8); memcpy(&size, st + 96, 8);
+		if (!size) continue;
+		if (ct < prev) { lg("Log files out of order (%ld < %ld)", ct, prev); ok = 0; }
+		prev = ct;
+	}
+	free(ids); return ok;
+}
+/* creates the log directory.  A root volume that cannot be written (read-only) keeps its log in /private/var/db/fseventsd instead ("Use fallback log directory for read only root fs") */
+static const char *fallback_dir = "/private/var/db/fseventsd";
+static int make_log_dir(vol_t *v, int root) {
+	u8 st[144]; int have = !lstat_(v->dir, st);
+	if (have && (!root || !access(v->dir, 2 /* W_OK */))) return 0;
+	if (!have && !mkdir(v->dir, 0700)) { set_acl(v->dir); return 0; }
+	if (!root) return -1;
+	strlcpy(v->dir, fallback_dir, sizeof v->dir);
+	if (!lstat_(v->dir, st)) return 0;
+	if (mkdir(v->dir, 0700)) return -1;
+	set_acl(v->dir); return 0;
+}
 static int vol_open(vol_t *v) {		/* creates <mnt>/.fseventsd and fseventsd-uuid as Apple's does; ignore / no_log marker files are honoured */
 	u8 st[144]; char p[1300]; int fd;
 	if (v->dir[0]) return 0;
 	snprintf(v->dir, sizeof v->dir, "%s%s.fseventsd", v->mnt, v->mnt[1] ? "/" : "");
 	snprintf(p, sizeof p, "%s/ignore", v->dir); if (!lstat_(p, st)) { v->ignored = 1; return 0; }
 	snprintf(p, sizeof p, "%s/no_log", v->dir); if (!lstat_(p, st)) v->nolog = 1;
-	if (lstat_(v->dir, st)) { if (mkdir(v->dir, 0700)) { v->ignored = 1; return -1; } set_acl(v->dir); }
+	if (make_log_dir(v, !strcmp(v->mnt, "/") || !strcmp(v->mnt, "/System/Volumes/Data"))) { v->ignored = 1; return -1; }
 	snprintf(p, sizeof p, "%s/fseventsd-uuid", v->dir); fd = open(p, 0, 0);
 	if (fd >= 0) { long n = read(fd, v->uuid, 36); close(fd); if (n != 36) v->uuid[0] = 0; else v->uuid[36] = 0; }
+	if (v->uuid[0] && !logs_in_order(v->dir)) v->uuid[0] = 0;
 	if (v->uuid[0]) check_vol_last_mod_time(v);
 	else { u32 t = 0; unlink_logs(v->dir); uuid_write(v); v->nomtime = fsctl(v->mnt, HFSIOC_GET_MOUNT_TIME, &t, 0) != 0; }	/* logs without a readable UUID are of another history ("Failed to load UUID.  Removing all old log files") */
 	return 0;
@@ -489,13 +521,21 @@ static void sweep(int all) {	/* the disk logger: everything it holds goes to the
 static int hexname(const char *n, u64 *v) { int i; u64 x = 0; for (i = 0; i < 16; i++) { char c = n[i]; if (c >= '0' && c <= '9') x = x * 16 + (c - '0'); else if (c >= 'a' && c <= 'f') x = x * 16 + c - 'a' + 10; else return 0; } if (n[16]) return 0; *v = x; return 1; }
 static u8 *readfile(const char *p, u64 *n) { u8 st[144]; int fd = open(p, 0, 0); u8 *b; long r; u64 sz, got = 0; if (fd < 0) return NULL; if (stat_(p, st)) { close(fd); return NULL; } memcpy(&sz, st + 96, 8); b = malloc(sz + 1); while (b && got < sz && (r = read(fd, b + got, sz - got)) > 0) got += r; close(fd); *n = got; return b; }
 typedef void (*rec_cb)(void *ctx, u64 id, u32 flags, u64 ino, u32 docid, const char *path);
-static void each_record(const char *file, rec_cb cb, void *ctx) {	/* every record of a log file: pages "3SLD", crc checked */
+/* a page's magic says its records: "1SLD" path, id, flags; "2SLD" also the inode; "3SLD" also the document id; written by a big-endian machine the magic and every number are reversed
+ * (fseventsd 0x10000eac2, 0x10001331a).  Pages of old releases carry a checksum without the shift (0x10000d730). */
+static u32 pagecrc_old(const u8 *b, u32 n) { u32 u = 0, i; for (i = 0; i < n; i++) u ^= crctab[(u8)(b[i] ^ (u >> 24))]; return u + (u == 0); }
+static u64 num(const u8 *p, int n, int big) { u64 v = 0; int i; for (i = 0; i < n; i++) v |= (u64)p[big ? n - 1 - i : i] << (8 * i); return v; }
+static unsigned long strnlen(const char *p, unsigned long max) { unsigned long i = 0; while (i < max && p[i]) i++; return i; }
+static void each_record(const char *file, rec_cb cb, void *ctx) {	/* every record of a log file, crc checked */
 	u64 n, un, o = 0; u8 *g = readfile(file, &n), *d; if (!g) return; d = gunzip(g, n, &un); free(g); if (!d) return;
-	while (o + 12 <= un) { u32 len, crc, c2; memcpy(&crc, d + o + 4, 4); memcpy(&len, d + o + 8, 4); if (memcmp(d + o, "3SLD", 4) || len < 12 || o + len > un) break;
-		u8 *pg = d + o; u32 z = 0; memcpy(pg + 4, &z, 4); c2 = pagecrc(pg, len); memcpy(pg + 4, &crc, 4); if (c2 != crc) { o += len; continue; }
-		u8 *p = pg + 12, *e = pg + len; while (p < e) { char *path = (char *)p; u64 pl = strlen(path); if (p + pl + 25 > e) break;
-			if (!strcmp(path, ".fseventsd/sl-compat")) break;	/* Apple reads no further in this page (fseventsd 0x10000ef38) */ u8 *q = p + pl + 1; u64 id, ino; u32 fl, doc; memcpy(&id, q, 8); memcpy(&fl, q + 8, 4); memcpy(&ino, q + 12, 8); memcpy(&doc, q + 20, 4); cb(ctx, id, fl, ino, doc, path); p = q + 24; }
-		o += len; }
+	while (o + 12 <= un) { u8 *pg = d + o; int big, ver; u32 len, crc, rec;
+		if (!memcmp(pg + 1, "SLD", 3) && pg[0] >= '1' && pg[0] <= '3') big = 0, ver = pg[0] - '0'; else if (!memcmp(pg, "DLS", 3) && pg[3] >= '1' && pg[3] <= '3') big = 1, ver = pg[3] - '0'; else break;
+		crc = num(pg + 4, 4, big); len = num(pg + 8, 4, big); if (len < 12 || o + len > un) break;
+		memset(pg + 4, 0, 4); o += len; if (crc != pagecrc(pg, len) && crc != pagecrc_old(pg, len)) continue;
+		rec = ver == 1 ? 12 : ver == 2 ? 20 : 24;
+		u8 *p = pg + 12, *e = pg + len; while (p < e) { char *path = (char *)p; u64 pl = strnlen(path, e - p); if (p + pl + 1 + rec > e) break;
+			if (!strcmp(path, ".fseventsd/sl-compat")) break;	/* Apple reads no further in this page (fseventsd 0x10000ef38) */
+			u8 *q = p + pl + 1; cb(ctx, num(q, 8, big), num(q + 8, 4, big), ver > 1 ? num(q + 12, 8, big) : 0, ver > 2 ? num(q + 20, 4, big) : 0, path); p = q + rec; } }
 	free(d);
 }
 typedef struct { stream_t *s; vol_t *v; u64 since, below; u64 maxid; } rep_t;
@@ -504,7 +544,6 @@ static void rep_cb(void *c, u64 id, u32 fl, u64 ino, u32 doc, const char *path) 
 	ent_t e; memset(&e, 0, sizeof e); e.id = id; e.flags = fl; e.ino = ino; e.docid = doc; e.path = full; e.dev = r->v->dev; deliver_entry(r->s, &e, 1); if (id > r->maxid) r->maxid = id;
 }
 static int cmp_pend(const void *a, const void *b) { return strcmp(((const pend_t *)a)->path, ((const pend_t *)b)->path); }	/* Apple's replay: one event per path, sorted by path (observed on 26.7.2) */
-extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
 static void replay(stream_t *s) {
 	int i, k; rep_t r; u64 below = startid, last = 0; u32 n = ringhead < RING ? ringhead : RING;
 	if (n && ring[(ringhead - n) % RING].id < below) below = ring[(ringhead - n) % RING].id;

@@ -35,6 +35,18 @@ int main(int argc, char **argv) {
 	  CHECK(nrec == 2 && !strcmp(recs[0], "a") && !strcmp(recs[1], "c"), "sl-compat ends its page");
 	  unlink(v.curfile); v.curfile[0] = 0; }
 
+	/* the pages of older releases: 1SLD and 2SLD, big-endian, the checksum without the shift */
+	{ static const struct { const char *magic; int big, ver, old; } f[] = { { "1SLD", 0, 1, 1 }, { "2SLD", 0, 2, 0 }, { "DLS3", 1, 3, 0 }, { "DLS1", 1, 1, 1 } };
+	  u8 raw[4096], *q = raw, *gz; u64 gl; int i, k, fd;
+	  for (i = 0; i < 4; i++) { u8 pg[64] = {0}; u32 len = 12 + 2 + (f[i].ver == 1 ? 12 : f[i].ver == 2 ? 20 : 24), c;
+		memcpy(pg, f[i].magic, 4); for (k = 0; k < 4; k++) pg[8 + k] = len >> (8 * (f[i].big ? 3 - k : k));
+		pg[12] = 'a' + i; pg[14 + (f[i].big ? 7 : 0)] = 40 + i;	/* path, event id */
+		c = f[i].old ? pagecrc_old(pg, len) : pagecrc(pg, len); for (k = 0; k < 4; k++) pg[4 + k] = c >> (8 * (f[i].big ? 3 - k : k));
+		memcpy(q, pg, len); q += len; }
+	  gz = gzip_page(raw, q - raw, &gl); snprintf(p, sizeof p, "%s.old", dir); fd = open(p, 0x601, 0600); write(fd, gz, gl); close(fd); free(gz);
+	  nrec = 0; each_record(p, count_cb, 0); unlink(p);
+	  CHECK(nrec == 4 && !strcmp(recs[0], "a") && !strcmp(recs[1], "b") && !strcmp(recs[2], "c") && !strcmp(recs[3], "d"), "1SLD, 2SLD and big-endian pages are read"); }
+
 	/* 2. a client that does not read: 32 events a message, 456 wait, the rest is dropped and announced once */
 	{ static stream_t s; u32 port = 0, first = 0; int i, n, msgs = 0, events = 0, max = 0;
 	  mach_port_allocate(mach_task_self_, 1, &port); mach_port_insert_right(mach_task_self_, port, port, 20 /* MAKE_SEND */);
@@ -72,6 +84,19 @@ int main(int argc, char **argv) {
 	  }
 	  v.nomtime = 1; v.ignored = 0; vol_close(&v);
 	  CHECK(lstat_(dir, st) != 0, "without mount time the history goes when the daemon lets go"); }
+	/* 4. log files out of order, and the log directory of a root volume that cannot be written */
+	{ char d[1024], f[1200]; int fd;
+	  snprintf(d, sizeof d, "%s.order", dir); mkdir(d, 0700);
+	  snprintf(f, sizeof f, "%s/%016lx", d, 0x100000000UL); fd = open(f, 0x601, 0600); write(fd, "x", 1); close(fd);
+	  CHECK(logs_in_order(d), "one log file is in order");
+	  sleep(2); snprintf(f, sizeof f, "%s/%016lx", d, 1UL); fd = open(f, 0x601, 0600); write(fd, "x", 1); close(fd);
+	  CHECK(!logs_in_order(d), "a lower id written later, ids 2^31 apart: out of order");
+	  unlink_logs(d); rmdir(d);
+	  memset(&v, 0, sizeof v); strlcpy(v.dir, "/nonexistent/.fseventsd", sizeof v.dir);
+	  CHECK(make_log_dir(&v, 0) != 0, "another volume that cannot be written is ignored");
+	  fallback_dir = d; strlcpy(v.dir, "/nonexistent/.fseventsd", sizeof v.dir);
+	  CHECK(!make_log_dir(&v, 1) && !strcmp(v.dir, d) && !lstat_(d, st), "a root that cannot be written logs to the fallback directory");
+	  rmdir(d); }
 	printf("%d failure(s)\n", fails);
 	return fails != 0;
 }
