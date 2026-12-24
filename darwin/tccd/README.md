@@ -12,6 +12,8 @@ Build: `sh build.sh OUTDIR` (FreeBSD: llvm21; elsewhere `CC=clang LD64=ld64.lld 
 
 Tested: on the Mac VM, Apple's libTCC against this daemon (names redirected with `IconServices/test/redirect.c`, probes in `research/tools/tcc/`) gives the same results as Apple's tccd for the same process; on the FreeBSD lab VM our launchd starts both jobs on demand and the Mac's libTCC gets its answers.  `test/mgmt.c` and `test/mac-diff.sh` run the management calls against Apple's tccd and against ours on a Mac: the output is the same (only the system database differs: the Mac's has rows of its own) and the rows of `access` are byte for byte the same.
 
+On pearOS (FreeBSD lab VM, darwinator with OFD locks) Apple's libTCC sets, resets and reads rows through our daemon; TCC.db is created when it is missing. The `bundle` URL of the information reply is asked of LaunchServices with a two second limit.
+
 ## Not done
 - No consent prompt: a request that would prompt is denied. (Apple shows a CFUserNotification panel and stores the answer.)
 - No responsible-process attribution (a child of Terminal asks as itself), no `do_not_cache`.

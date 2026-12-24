@@ -34,6 +34,7 @@ typedef unsigned long size_t;
 extern void xpc_connection_set_event_handler(xpc_object_t c, void (^h)(xpc_object_t));
 extern xpc_object_t xpc_connection_create_mach_service(const char *name, dq q, unsigned long flags);
 extern void xpc_connection_resume(xpc_object_t c);
+extern void xpc_connection_set_target_queue(xpc_object_t c, dq q);
 extern void xpc_connection_send_message(xpc_object_t c, xpc_object_t m);
 extern int xpc_connection_get_pid(xpc_object_t c);
 extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t m);
@@ -53,12 +54,20 @@ extern void xpc_dictionary_set_value(xpc_object_t d, const char *k, xpc_object_t
 extern xpc_object_t xpc_dictionary_create(const char *const *k, const xpc_object_t *v, size_t n);
 extern xpc_object_t xpc_array_create(const xpc_object_t *o, size_t n);
 extern void xpc_array_append_value(xpc_object_t a, xpc_object_t v);
+extern size_t xpc_array_get_count(xpc_object_t a);
+extern xpc_object_t xpc_array_get_value(xpc_object_t a, size_t i);
 extern void *dlopen(const char *path, int mode);
 extern void *dlsym(void *h, const char *name);
 extern unsigned int notify_post(const char *name);
 extern int mkdir(const char *path, int mode);
 extern dq dispatch_queue_create(const char *label, void *attr);
 extern void dispatch_main(void);
+extern void dispatch_async(dq q, void (^b)(void));
+extern dq dispatch_get_global_queue(long id, unsigned long flags);
+extern void *dispatch_semaphore_create(long v);
+extern long dispatch_semaphore_signal(void *s);
+extern long dispatch_semaphore_wait(void *s, unsigned long timeout);
+extern unsigned long dispatch_time(unsigned long when, long delta);
 extern long write(int fd, const void *buf, size_t n);
 extern int open(const char *path, int flags, ...);
 extern long pread(int fd, void *buf, size_t n, long off);
@@ -421,6 +430,26 @@ bundle_url(const char *ident, char *buf, long max)
 	return (ok);
 }
 
+/* The same, given up after two seconds: a LaunchServices database that does not answer must not stop the daemon (the client then gets the entry without "bundle") */
+static int
+bundle_url_wait(const char *ident, char *buf, long max)
+{
+	struct q { char ident[256], url[1100]; int ok; } *w = malloc(sizeof(*w));
+	void *done;
+	size_t i;
+
+	if (w == 0 || (done = dispatch_semaphore_create(0)) == 0) return (0);
+	for (i = 0; ident[i] && i < sizeof(w->ident) - 1; i++) w->ident[i] = ident[i];
+	w->ident[i] = 0; w->ok = 0;
+	dispatch_async(dispatch_get_global_queue(0, 0), ^{ w->ok = bundle_url(w->ident, w->url, sizeof(w->url)); dispatch_semaphore_signal(done); });
+	if (dispatch_semaphore_wait(done, dispatch_time(0, 2000000000L)) != 0) { out("tccd: LaunchServices does not answer\n"); return (0); }	/* w stays: the request may still finish */
+	i = 0;
+	if (w->ok) { for (; w->url[i] && (long)i < max - 1; i++) buf[i] = w->url[i]; }
+	buf[i] = 0;
+	free(w);
+	return (i != 0);
+}
+
 static int
 db_lookup(const struct subject *s, const char *service, int sysinst, int *value, int *reason)
 {
@@ -524,7 +553,6 @@ info_service(xpc_object_t r, const char *service, int sysinst)
 		int type = sqlite3_column_int(st, 1), n;
 		const void *blob = sqlite3_column_blob(st, 2);
 		xpc_object_t d = xpc_dictionary_create(0, 0, 0), id = xpc_dictionary_create(0, 0, 0);
-		char url[1100];
 
 		n = sqlite3_column_bytes(st, 2);
 		if (client == 0) client = "";
@@ -552,7 +580,6 @@ info_service(xpc_object_t r, const char *service, int sysinst)
 		if (type == 1) xpc_dictionary_set_string(d, "path", client);
 		else {
 			xpc_dictionary_set_string(d, "bundle_id", client);
-			if (bundle_url(client, url, sizeof(url))) xpc_dictionary_set_string(d, "bundle", url);
 		}
 		xpc_dictionary_set_value(d, "TCC_MSG_REQUEST_AUTHORIZATION_SUBJECT_IDENTITY_DICTIONARY_KEY", id);
 		xpc_array_append_value(list, d);
@@ -561,6 +588,17 @@ info_service(xpc_object_t r, const char *service, int sysinst)
 	}
 	if (st) sqlite3_finalize(st);
 	if (db) sqlite3_close(db);
+	{		/* the applications' URLs are asked of LaunchServices with the database closed (the request may take long) */
+		size_t i, n = xpc_array_get_count(list);
+
+		for (i = 0; i < n; i++) {
+			xpc_object_t d = xpc_array_get_value(list, i);
+			const char *ident = xpc_dictionary_get_string(d, "bundle_id");
+			char url[1100];
+
+			if (ident != 0 && bundle_url_wait(ident, url, sizeof(url))) xpc_dictionary_set_string(d, "bundle", url);
+		}
+	}
 	xpc_dictionary_set_value(r, "clients", list);
 	xpc_release(list);
 }
@@ -727,6 +765,7 @@ serve(const char *name, dq q, int sysinst)
 
 	xpc_connection_set_event_handler(svc, ^(xpc_object_t peer) {
 		if (xpc_get_type(peer) == (void *)&_xpc_type_dictionary) return;	/* an error of the listener */
+		xpc_connection_set_target_queue(peer, q);		/* one request at a time: TCC.db is read and written by one thread */
 		xpc_connection_set_event_handler(peer, ^(xpc_object_t m) { handle(peer, m, sysinst); });
 		xpc_connection_resume(peer);
 	});
