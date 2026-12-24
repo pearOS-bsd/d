@@ -1,14 +1,30 @@
 # mdnsresponder
 
-The XPC service `com.apple.dnssd.service` of the Mac's mDNSResponder (the `dnssd_getaddrinfo_*` calls of libdns_services, used by Network.framework, CFNetwork and WebKit).  Names: literal addresses, `localhost`, `/etc/hosts`, `*.local` (multicast, asked of the system's Bonjour daemon), unicast DNS with A, AAAA, HTTPS and SVCB records.
+Apple's mDNSResponder, built from its open source (`upstream/`, mDNSResponder-2600.140.3, Apache-2.0) as a Mach-O program and run by
+the launchd of `d` as `/usr/sbin/mDNSResponder`, job `com.apple.mDNSResponder.reloaded`, like on a Mac.  It does all name look-ups and
+Bonjour of Mac programs:
 
-The other half of the Mac's mDNSResponder (register, browse, resolve: the `DNSService*` calls on `/var/run/mDNSResponder`) is Apple's own open source as FreeBSD packages it (`bsd/mdnsd`), installed in the image.
+| who asks | how | code |
+|---|---|---|
+| libsystem_dnssd, getaddrinfo (libinfo), `dns-sd` | socket `/var/run/mDNSResponder` | Apple's `uds_daemon.c` |
+| Network.framework, CFNetwork, WebKit (`dnssd_getaddrinfo_*`) | Mach service `com.apple.dnssd.service` (XPC) | ours, `dnssd_front.c`, which starts the daemon's own client requests |
+
+The core and the platform layer are Apple's `mDNSCore`, `mDNSShared` and `mDNSPosix` (the macOS platform file needs private frameworks
+as a whole).  The `/etc/hosts` code is cut by `build.sh` out of Apple's `mDNSMacOSX.c`.  `/etc/hosts` and `/etc/resolv.conf` are read
+again when they change.
+
+Apple's XPC server (`dnssd_server.c`) does not compile from the open source: `dnssd_private.h`, libmdns and CoreUtils are not published.
+The wire format is read from Apple's `dnssd_xpc.[ch]` and `dnssd_server.c`.
 
 ## Test
-`test/labtest.sh` (lab VM, Apple's client library), `test/xgai.c` (a Mac: ours next to Apple's).  2026-12-24, macOS 26.7.2: for the Mac's own `<name>.local` both give the same addresses; for a `.local` name nobody answers Apple sends no result, ours too (after its three second look).
+`test/labtest.sh` on the lab VM (10 checks; Apple's client library from the dyld cache for the XPC side).  `test/dnssdgai.c`, `test/gai.c`
+and `test/xgai.c` run on a Mac against Apple's daemon.  2026-12-25, macOS 26.7.2 against pearOS: same answers for `localhost` (A, AAAA,
+LocalOnly), unicast names with their HTTPS record, CNAME chains, and no result for a name that does not exist.  The Mac VM had no IPv6
+route, so it gave no AAAA records where the lab VM did.
 
 ## Not done
-- A multicast request is answered once: a host that appears later is not reported (Apple keeps the query running).
-- On darwinator there is no interface list, so this host's own `.local` name gets the IPv4 address of the default route only.
-- `com.apple.mDNSResponder.control` and `.log_utility`, encrypted DNS (DoH/DoT), DNSSEC, per-interface and scoped resolvers from configd, caching.
-- The FreeBSD daemon behind the socket does not answer `localhost` or the host's own name through `DNSServiceGetAddrInfo`.
+- `com.apple.mDNSResponder.control` and `.log_utility`, `mDNSResponderHelper`.
+- Encrypted DNS (DoH/DoT), DNSSEC, per-interface and scoped resolvers from configd (servers come from `/etc/resolv.conf`).
+- HTTPS records of `/etc/hosts` names are asked of the DNS server.
+- Sleep proxy, `need_encryption`, tracker data, signed results.
+- On darwinator the interface list is partial: this host's own `<name>.local` was not checked.

@@ -1,5 +1,7 @@
 # mDNSResponder
 
+On pearOS images the Mac programs use `darwin/mdnsresponder` (Apple's source built as a Mach-O program); this package is the fallback for a system without the Mach stack.
+
 Bonjour and DNS service discovery for the programs of the Mac.  The daemon is Apple's own open source (apple-oss-distributions/mDNSResponder, Apache-2.0 / BSD-3-Clause)
 as FreeBSD packages it (`pkg install mDNSResponder`: `/usr/local/sbin/mdnsd`); nothing is built here.  libSystem's `dns_sd` calls of a Mach-O program connect to the
 Unix socket `/var/run/mDNSResponder`, FreeBSD's daemon listens on `/var/run/mdnsd`: the image links the one to the other (iso: `rc.d/wsbsd_mdns`).
