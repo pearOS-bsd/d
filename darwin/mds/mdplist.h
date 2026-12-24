@@ -9,7 +9,11 @@
  * entry per marker: tag = kind << 24 | slot index of its marker, value = element count (array 0x0a, dict 0x0d: keys and values) or the same last-slot byte count (ascii string 0x0c, UTF-16 0x1c, data 0x0b). */
 enum { N_STR = 1, N_INT, N_BOOL, N_UUID, N_ARR, N_DICT, N_NULL, N_DATA, N_DATE, N_DBL };
 typedef struct node { int type; double dbl; i64 num; const char *s; u32 dlen; u8 uuid[16]; struct node **kid; int nkid, ckid; } node;
-static node *nn(int type) { node *n = calloc(1, sizeof *n); n->type = type; return n; }
+#ifndef MD_ALLOC	/* mds defines both: nodes and their strings are request memory there */
+#define MD_ALLOC(n) calloc(1, n)
+#define MD_REALLOC(old, oldn, newn) realloc(old, newn)
+#endif
+static node *nn(int type) { node *n = MD_ALLOC(sizeof *n); n->type = type; return n; }
 static node *n_str(const char *s) { node *n = nn(N_STR); n->s = s; return n; }
 static node *n_int(i64 v) { node *n = nn(N_INT); n->num = v; return n; }
 static node *n_bool(int v) { node *n = nn(N_BOOL); n->num = v; return n; }
@@ -20,7 +24,7 @@ static node *n_dbl(double v) { node *n = nn(N_DBL); n->dbl = v; return n; }
 static node *n_null(void) { return nn(N_NULL); }
 static node *n_arr(void) { return nn(N_ARR); }
 static node *n_dict(void) { return nn(N_DICT); }
-static void add(node *p, node *c) { if (p->nkid == p->ckid) { p->ckid = p->ckid ? p->ckid * 2 : 8; p->kid = realloc(p->kid, p->ckid * sizeof *p->kid); } p->kid[p->nkid++] = c; }
+static void add(node *p, node *c) { if (p->nkid == p->ckid) { p->ckid = p->ckid ? p->ckid * 2 : 8; p->kid = MD_REALLOC(p->kid, p->nkid * sizeof *p->kid, p->ckid * sizeof *p->kid); } p->kid[p->nkid++] = c; }
 static void put(node *d, const char *k, node *v) { add(d, n_str(k)); add(d, v); }
 typedef struct { u8 *b; u32 len, cap; u32 marker; u32 ntoc, ctoc; u32 *toc; int lastrun; u32 runoff; } enc_t;
 static u32 *slot(enc_t *e, u32 nslots) { u32 need = e->len + nslots * 8; if (need > e->cap) { e->cap = need * 2; e->b = realloc(e->b, e->cap); } u32 *p = (u32 *)(e->b + e->len); memset(p, 0, nslots * 8); e->len = need; return p; }
@@ -76,10 +80,10 @@ static node *plist_decode(const u8 *in, u32 len, u32 *used) {
 		if (type == 2) {
 			u32 e, kind, v; if (ent >= nent) break; e = tocslot + 1 + ent++; kind = w[e * 2] >> 24; v = w[e * 2 + 1];
 			if (kind == 0x0a || kind == 0x0d) { dec_emit(&d, nn(kind == 0x0a ? N_ARR : N_DICT), v); pos += 1; }
-			else { u32 ns2 = w[(pos + 1) * 2] & 0xffffff, lastb = w[(pos + 1) * 2 + 1], dl = ns2 > 1 ? (ns2 - 2) * 8 + lastb : 0; u8 *buf = malloc(dl + 2); node *n;
+			else { u32 ns2 = w[(pos + 1) * 2] & 0xffffff, lastb = w[(pos + 1) * 2 + 1], dl = ns2 > 1 ? (ns2 - 2) * 8 + lastb : 0; u8 *buf = MD_ALLOC(dl + 2); node *n;
 				memcpy(buf, &w[(pos + 2) * 2], dl); buf[dl] = 0; buf[dl + 1] = 0;
 				if (kind == 0x0b) n = n_data(buf, dl); else if (kind == 0x0c) n = n_str((char *)buf);
-				else { char *o = malloc(dl * 2 + 4); u32 j, q = 0; for (j = 2; j + 1 < dl; j += 2) { u32 cp = buf[j] | buf[j + 1] << 8; if (cp >= 0xd800 && cp < 0xdc00 && j + 3 < dl) { cp = 0x10000 + ((cp - 0xd800) << 10) + ((buf[j + 2] | buf[j + 3] << 8) - 0xdc00); j += 2; }
+				else { char *o = MD_ALLOC(dl * 2 + 4); u32 j, q = 0; for (j = 2; j + 1 < dl; j += 2) { u32 cp = buf[j] | buf[j + 1] << 8; if (cp >= 0xd800 && cp < 0xdc00 && j + 3 < dl) { cp = 0x10000 + ((cp - 0xd800) << 10) + ((buf[j + 2] | buf[j + 3] << 8) - 0xdc00); j += 2; }
 					if (cp < 0x80) o[q++] = cp; else if (cp < 0x800) { o[q++] = 0xc0 | cp >> 6; o[q++] = 0x80 | (cp & 63); } else if (cp < 0x10000) { o[q++] = 0xe0 | cp >> 12; o[q++] = 0x80 | ((cp >> 6) & 63); o[q++] = 0x80 | (cp & 63); } else { o[q++] = 0xf0 | cp >> 18; o[q++] = 0x80 | ((cp >> 12) & 63); o[q++] = 0x80 | ((cp >> 6) & 63); o[q++] = 0x80 | (cp & 63); } } o[q] = 0; n = n_str(o); }
 				dec_emit(&d, n, 0); pos += 1 + ns2; }
 			continue;

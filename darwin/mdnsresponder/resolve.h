@@ -428,6 +428,95 @@ set_neg(struct qres *r)
 	else r->neg = NEG_SERVER_ERROR;
 }
 
+/* ---- multicast names (.local) ----
+ * The system's Bonjour daemon (/var/run/mDNSResponder: Apple's mDNSResponder, FreeBSD's package) answers them through the dns_sd calls of libSystem.  It does not answer this
+ * host's own "<name>.local", which the Mac's daemon does: that name gets the addresses of the interfaces. */
+typedef struct _DNSServiceRef_t *DNSServiceRef;
+struct sa_hdr { unsigned char len, family; unsigned short port; unsigned int flow; unsigned char rest[16]; };
+extern int DNSServiceGetAddrInfo(DNSServiceRef *ref, unsigned int flags, unsigned int ifindex, unsigned int protocol, const char *host,
+    void (*cb)(DNSServiceRef, unsigned int, unsigned int, int, const char *, const struct sa_hdr *, unsigned int, void *), void *ctx);
+extern int DNSServiceRefSockFD(DNSServiceRef ref);
+extern int DNSServiceProcessResult(DNSServiceRef ref);
+extern void DNSServiceRefDeallocate(DNSServiceRef ref);
+struct pfd { int fd; short events, revents; };
+extern int poll(struct pfd *f, unsigned int n, int ms);
+struct ifa { struct ifa *next; char *name; unsigned int flags; struct sa_hdr *addr; };
+extern int getifaddrs(struct ifa **out);
+extern void freeifaddrs(struct ifa *p);
+extern int gethostname(char *name, size_t len);
+extern int getsockname(int s, void *addr, unsigned int *len);
+
+struct mctx { struct qres *r4, *r6; int got4, got6; };
+
+static void
+addr_of(struct qres *r4, struct qres *r6, const struct sa_hdr *sa, unsigned int ifindex)
+{
+	/* sockaddr_in: the address is at byte 4; sockaddr_in6: at byte 8 */
+	if (sa->family == 2 && r4) { add_ans(r4, (const unsigned char *)sa + 4, 4); r4->ifindex = ifindex; }
+	else if (sa->family == 30 && r6) { add_ans(r6, (const unsigned char *)sa + 8, 16); r6->ifindex = ifindex; }
+}
+
+static void
+local_cb(DNSServiceRef ref, unsigned int flags, unsigned int ifindex, int err, const char *host, const struct sa_hdr *sa, unsigned int ttl, void *ctx)
+{
+	struct mctx *m = ctx;
+
+	(void)ref; (void)host; (void)ttl;
+	if (sa == 0 || !(flags & kDNSServiceFlagsAdd)) return;
+	if (err == 0) addr_of(m->r4, m->r6, sa, ifindex);
+	if (sa->family == 2) m->got4 = 1;		/* an address, or the answer that there is none */
+	else if (sa->family == 30) m->got6 = 1;
+}
+
+static void
+own_addresses(const char *host, struct qres *r4, struct qres *r6)
+{
+	char me[NAMELEN];
+	struct sa_hdr to = { sizeof(to), 2 /* AF_INET */, 0, 0, { 0 } }, from = { 0, 0, 0, 0, { 0 } };
+	struct ifa *list = 0, *i;
+	unsigned int len = 16;
+	int k, fd;
+
+	(void)r6;
+	if (gethostname(me, sizeof(me) - 8) != 0) return;
+	me[sizeof(me) - 8] = 0;
+	for (k = 0; me[k] && me[k] != '.'; k++) ;
+	scopy(me + k, ".local", 8);
+	if (!ieq(host, me)) return;
+	if (getifaddrs(&list) == 0) {
+		for (i = list; i; i = i->next)
+			if (i->addr && (i->flags & 0x1 /* IFF_UP */) && !(i->flags & 0x8 /* IFF_LOOPBACK */)) addr_of(r4, r6, i->addr, 0);
+		freeifaddrs(list);
+	}
+	if (r4 == 0 || r4->n > 0) return;
+	/* no interface list (darwinator has none): the source address of the route to the multicast group */
+	to.port = 0xe914;			/* 5353 in network order */
+	((unsigned char *)&to.flow)[0] = 224; ((unsigned char *)&to.flow)[1] = 0; ((unsigned char *)&to.flow)[2] = 0; ((unsigned char *)&to.flow)[3] = 251;
+	if ((fd = socket(2, 2 /* SOCK_DGRAM */, 0)) < 0) return;
+	to.len = 16;
+	if (connect(fd, &to, 16) == 0 && getsockname(fd, &from, &len) == 0 && from.family == 2) add_ans(r4, (const unsigned char *)&from.flow, 4);
+	close(fd);
+}
+
+static void
+local_lookup(const char *host, struct qres *r4, struct qres *r6)
+{
+	struct mctx m = { r4, r6, r4 == 0, r6 == 0 };
+	DNSServiceRef ref = 0;
+	int ms;
+
+	if (DNSServiceGetAddrInfo(&ref, 0, 0, (r4 ? kDNSServiceProtocol_IPv4 : 0) | (r6 ? kDNSServiceProtocol_IPv6 : 0), host, local_cb, &m) == 0) {
+		struct pfd f = { DNSServiceRefSockFD(ref), 1 /* POLLIN */, 0 };
+
+		for (ms = 0; ms < 3000 && !(m.got4 && m.got6); ) {
+			if (poll(&f, 1, 100) > 0) { if (DNSServiceProcessResult(ref) != 0) break; }
+			else { ms += 100; if (ms >= 1000 && ((r4 && r4->n > 0) || (r6 && r6->n > 0))) break; }	/* one family answered: a second for the other */
+		}
+		DNSServiceRefDeallocate(ref);
+	}
+	if ((r4 == 0 || r4->n == 0) && (r6 == 0 || r6->n == 0)) own_addresses(host, r4, r6);
+}
+
 /* every query of one getaddrinfo: res[] gets A, AAAA (as asked) and the scheme query; returns how many */
 static int
 resolve(const char *host, unsigned long protocols, const char *scheme, struct qres *res)
@@ -461,6 +550,17 @@ resolve(const char *host, unsigned long protocols, const char *scheme, struct qr
 		if (r6) add_ans(r6, lo6, 16);
 		local = 1;
 	} else if (hosts_lookup(host, r4, r6)) local = 2;
+	else if (ends_with(host, ".local")) {
+		local_lookup(host, r4, r6);
+		for (i = 0; i < nres; i++) if (res[i].n > 0 && (res[i].type == 1 || res[i].type == 28)) break;
+		if (i == nres) return (0);		/* nobody answered: a multicast name has no "does not exist", the Mac's daemon sends no result (measured, test/xgai.c) */
+		for (i = 0; i < nres; i++) {
+			res[i].answered = res[i].n > 0 || res[i].type == kDNSType_HTTPS || res[i].type == kDNSType_SVCB;
+			if (res[i].type == kDNSType_HTTPS || res[i].type == kDNSType_SVCB) res[i].neg = NEG_NO_DATA;
+			set_neg(&res[i]);
+		}
+		return (nres);
+	}
 	if (local) {
 		for (i = 0; i < nres; i++) {
 			res[i].answered = 1;

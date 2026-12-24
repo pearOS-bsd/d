@@ -21,3 +21,12 @@ jobs:
           grep -q 'libSystem.B.dylib' dylibs.txt && grep -q 'libsqlite3.dylib.*weak' dylibs.txt
           $OD --macho --syms out/tccd | grep -q '_main'
           for p in darwin/tccd/launchd/*.plist; do python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb')); assert d['Label'] and d['MachServices']" "$p"; done
+  client:
+    # the management client of the differential test compiles against the real TCC.framework and Apple's tccd answers an unentitled build of it with nothing
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the client
+        run: |
+          cc darwin/tccd/test/mgmt.c -o mgmt -framework CoreFoundation -F/System/Library/PrivateFrameworks -framework TCC
+          ./mgmt info kTCCServiceCamera | grep -q NULL

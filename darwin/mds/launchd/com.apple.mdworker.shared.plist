@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The importer worker of Spotlight: the job of the Mac's /System/Library/LaunchAgents/com.apple.mdworker.shared.plist (label, service, the program arguments, on demand, several
+     instances).  The program path is ours; the Mac's is .../Metadata.framework/Versions/A/Support/mdworker_shared.  pearOS has one launchd for these jobs: the worker runs as the
+     console user (@USER@: rc.d/wsbsd_macstack), as the Mac's per-user agent does; Apple's mdworker_shared refuses to run as root. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.apple.Spotlight</string>
+	<key>Label</key>
+	<string>com.apple.mdworker.shared</string>
+	<key>EnableTransactions</key>
+	<true/>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/mdworker</string>
+		<string>-s</string>
+		<string>mdworker</string>
+		<string>-c</string>
+		<string>MDSImporterWorker</string>
+		<string>-m</string>
+		<string>com.apple.mdworker.shared</string>
+	</array>
+	<key>MultipleInstances</key>
+	<true/>
+	<key>POSIXSpawnType</key>
+	<string>Interactive</string>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.mdworker.shared</key>
+		<dict>
+			<key>ResetAtClose</key>
+			<true/>
+		</dict>
+	</dict>
+</dict>
+</plist>

@@ -1,6 +1,7 @@
 /* fseventsd for pearOS: the FSEvents daemon of macOS 26 (job com.apple.fseventsd, Mach service com.apple.FSEvents).
  * 1. reads the kernel event stream of /dev/fsevents (FSEVENTS_CLONE; record format of xnu bsd/vfs/vfs_fsevents.c copy_out_kfse, bsd/sys/fsevents.h);
  * 2. numbers the events, merges them per path and keeps the per-volume history in <volume>/.fseventsd (gzip files of "3SLD" pages named by the next event id, fseventsd-uuid);
+ *    and reports volumes that appear and go (EVFILT_FS), as the Mac does;
  * 3. serves the Mach routines of Apple's FSEvents.framework client (MIG subsystem "f2d" 66000-66006, callback "d2f" 67000), found by decompiling both sides: docs/development/FSEVENTSD.md.
  * Plain C, raw Mach messages, no Apple code.  Usage: fseventsd [-d]   Test input: FSEVENTSD_FEED=/path replaces /dev/fsevents (a file or FIFO of kernel records).
  * Environment: FSEVENTSD_LOG=1 logs to stderr. */
@@ -34,7 +35,7 @@ extern char *getenv(const char *); extern void exit(int); extern u32 arc4random(
 
 /* ---------- constants (xnu bsd/sys/fsevents.h) ---------- */
 enum { FSE_CREATE_FILE, FSE_DELETE, FSE_STAT_CHANGED, FSE_RENAME, FSE_CONTENT_MODIFIED, FSE_EXCHANGE, FSE_FINDER_INFO_CHANGED, FSE_CREATE_DIR, FSE_CHOWN,
-	FSE_XATTR_MODIFIED, FSE_XATTR_REMOVED, FSE_DOCID_CREATED, FSE_DOCID_CHANGED, FSE_UNMOUNT_PENDING, FSE_CLONE, FSE_ACTIVITY, FSE_MAX_EVENTS };
+	FSE_XATTR_MODIFIED, FSE_XATTR_REMOVED, FSE_DOCID_CREATED, FSE_DOCID_CHANGED, FSE_UNMOUNT_PENDING, FSE_CLONE, FSE_ACTIVITY, FSE_MAX_EVENTS, FSE_EVENTS_DROPPED = 999 };
 enum { ARG_VNODE = 1, ARG_STRING, ARG_PATH, ARG_INT32, ARG_INT64, ARG_RAW, ARG_INO, ARG_UID, ARG_DEV, ARG_MODE, ARG_GID, ARG_FINFO, ARG_AUDIT_TOKEN, ARG_DONE = 0xb33f };
 #define FSEVENTS_CLONE 0x80187301UL
 /* flags the daemon sends to the client: the encoding Apple's FSEvents.framework decodes in implementation_callback_rpc (docs/development/FSEVENTSD.md) */
@@ -84,7 +85,7 @@ static void crcinit(void) { u32 i, j, u; for (i = 0; i < 256; i++) { u = i << 24
 static u32 pagecrc(const u8 *b, u32 n) { u32 u = 0, i; for (i = 0; i < n; i++) u = (u << 8) ^ crctab[(u8)(b[i] ^ (u >> 24))]; return u + (u == 0); }
 static u32 gzcrc32(const u8 *b, u64 n, u32 c) { u32 i, k; c = ~c; for (i = 0; i < n; i++) { c ^= b[i]; for (k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0 - (c & 1))); } return ~c; }
 
-/* ---------- gzip: write stored deflate blocks (valid gzip, readable by gzread), read any deflate (own inflate) ---------- */
+/* ---------- gzip: write with libz (stored blocks without it), read any deflate (own inflate) ---------- */
 typedef struct { const u8 *in; u64 n, pos; u32 bit, nb; u8 *out; u64 olen, ocap; int err; } inf_t;
 static int getbits(inf_t *s, int need) { u32 v = s->bit; while ((int)s->nb < need) { if (s->pos >= s->n) { s->err = 1; return 0; } v |= (u32)s->in[s->pos++] << s->nb; s->nb += 8; } s->bit = v >> need; s->nb -= need; return v & ((1u << need) - 1); }
 typedef struct { u16 count[16], sym[320]; } huff_t;
@@ -116,6 +117,21 @@ static u8 *gunzip(const u8 *b, u64 n, u64 *len) {
 		inflate_one(&s); if (s.err) break; s.pos += 8; }
 	if (s.err && !s.olen) { free(s.out); return NULL; }
 	*len = s.olen; return s.out ? s.out : malloc(1);
+}
+/* libz of the Mac (in the dyld cache): the pages are compressed as Apple's are; weak, a system without it writes stored blocks, which every reader takes */
+typedef struct { const u8 *next_in; u32 avail_in; u64 total_in; u8 *next_out; u32 avail_out; u64 total_out; const char *msg; void *state, *zalloc, *zfree, *opaque; int data_type; u64 adler, reserved; } zs_t;
+extern int deflateInit2_(zs_t *, int level, int method, int windowBits, int memLevel, int strategy, const char *version, int size) __attribute__((weak_import));
+extern int deflate(zs_t *, int flush) __attribute__((weak_import));
+extern int deflateEnd(zs_t *) __attribute__((weak_import));
+static u8 *gzip_stored(const u8 *d, u64 n, u64 *len);
+static u8 *gzip_page(const u8 *d, u64 n, u64 *len) {
+	zs_t z; u64 cap = n + n / 1000 + 128; u8 *p; int rc;
+	memset(&z, 0, sizeof z);
+	if (!deflateInit2_ || deflateInit2_(&z, -1, 8, 15 + 16 /* a gzip member */, 8, 0, "1.2.12", (int)sizeof z) != 0) return gzip_stored(d, n, len);
+	if (!(p = malloc(cap))) { deflateEnd(&z); return NULL; }
+	z.next_in = d; z.avail_in = (u32)n; z.next_out = p; z.avail_out = (u32)cap; rc = deflate(&z, 4 /* Z_FINISH */); deflateEnd(&z);
+	if (rc != 1 /* Z_STREAM_END */) { free(p); return gzip_stored(d, n, len); }
+	*len = z.total_out; return p;
 }
 static u8 *gzip_stored(const u8 *d, u64 n, u64 *len) {
 	u64 nblk = (n + 65534) / 65535 + (n == 0), i, o = 0; u8 *p = malloc(10 + nblk * 5 + n + 8); u32 c = gzcrc32(d, n, 0);
@@ -170,7 +186,7 @@ static void page_flush(vol_t *v) {
 	char np[1300]; int fd; u64 gl; u8 *gz;
 	if (!v->plen || v->nolog || v->ignored) { v->plen = 0; return; }
 	memcpy(v->page + 8, &v->plen, 4); u32 z = 0; memcpy(v->page + 4, &z, 4); u32 c = pagecrc(v->page, v->plen); memcpy(v->page + 4, &c, 4);
-	gz = gzip_stored(v->page, v->plen, &gl); if (!gz) return;
+	gz = gzip_page(v->page, v->plen, &gl); if (!gz) return;
 	if (!v->curfile[0] || v->filebytes >= 0x400000) { snprintf(v->curfile, sizeof v->curfile, "%s/%016lx", v->dir, v->pmax + 1); v->filebytes = 0; }
 	fd = open(v->curfile, 0x209, 0600);	/* O_WRONLY|O_CREAT|O_APPEND */
 	if (fd >= 0) { write(fd, gz, gl); close(fd); v->filebytes += v->plen; snprintf(np, sizeof np, "%s/%016lx", v->dir, v->pmax + 1); if (strcmp(np, v->curfile)) { rename(v->curfile, np); strlcpy(v->curfile, np, sizeof v->curfile); } }
@@ -264,6 +280,11 @@ static u32 flags_for(int type, int second, i32 mode) {
 static u8 *kbuf; static u64 klen, kcap;
 static void handle_record(int type, u32 pid, grp_t *g, int ng) {
 	int i; if (type == FSE_ACTIVITY || type == FSE_UNMOUNT_PENDING) return;
+	if (type == FSE_EVENTS_DROPPED) {	/* the kernel's queue overflowed: every stream has to look again at what it watches */
+		u64 id = nextid++;
+		for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].historydone_sent && streams[i].np) stream_queue(&streams[i], id, W_MUSTSCAN | W_KERNDROP, streams[i].paths[0]);
+		return;
+	}
 	if ((type == FSE_RENAME || type == FSE_EXCHANGE || type == FSE_CLONE) && ng >= 2) { for (i = 0; i < 2; i++) if (g[i].path[0]) log_event(g[i].dev ? g[i].dev : g[0].dev, pid, g[i].path, flags_for(type, i, g[i].mode ? g[i].mode : g[0].mode), g[i].ino, g[i].docid); return; }
 	if (ng >= 1 && !g[0].dev && !g[0].ino) return;	/* a path without facts (the last link of a deleted file) never reaches a client: the Mac's h2 stays 0x110100 after rm */
 	if (ng >= 1 && g[0].path[0]) log_event(g[0].dev, pid, g[0].path, flags_for(type, 0, g[0].mode), g[0].ino, g[0].docid);
@@ -323,6 +344,51 @@ static void replay(stream_t *s) {
 	stream_flush(s);	/* the client clears its history wait only for a batch of exactly one HistoryDone event (implementation_callback_rpc), so it goes alone */
 	stream_queue(s, last ? last : lastid(), W_HISTORYDONE, s->dev ? "/" : s->paths[0]);
 	s->historydone_sent = 1; stream_flush(s);
+}
+
+/* ---------- volumes that appear and go ----------
+ * Observed on macOS 26.7.2 (hdiutil attach / detach with a stream on /Volumes and on /): after the folder events of the mount point, one event with the path of the volume and
+ * kFSEventStreamEventFlagMount; at the unmount the same with kFSEventStreamEventFlagUnmount.  The source here is the kernel's file system event filter (EVFILT_FS, as in
+ * coreservicesd) and the difference of two mount tables.  These two events are not written to the history. */
+#define EVFILT_FS_ (-9)
+struct kev { u64 ident; short filter; u16 flags; u32 fflags; long data; void *udata; };
+extern int kqueue(void);
+extern int kevent(int, const struct kev *, int, struct kev *, int, const void *);
+#define MAXMNT 64
+typedef struct { u32 dev; char mnt[1024]; } mnt_t;
+static mnt_t mounted[MAXMNT]; static int nmounted;
+static int mount_table(mnt_t *t) {
+	static u8 buf[2168 * MAXMNT]; int n = getfsstat_(buf, sizeof buf, 2), i, k = 0;
+	for (i = 0; i < n && k < MAXMNT; i++) { u8 *e = buf + (u64)i * 2168; const char *fs = (const char *)(e + 72); if (!strcmp(fs, "devfs") || !strcmp(fs, "autofs") || !strcmp(fs, "fdescfs")) continue; t[k].dev = *(u32 *)(e + 48); strlcpy(t[k].mnt, (const char *)(e + 88), sizeof t[k].mnt); k++; }
+	return k;
+}
+static void volume_event(const mnt_t *m, u32 flag) {
+	ent_t e; int i; char full[1100]; const char *p = m->mnt;
+	for (i = 0; i < nmounted; i++) if (!strcmp(mounted[i].mnt, "/System/Volumes/Data")) break;	/* the streams see the paths of the data volume with its prefix, as the kernel names them (log_event) */
+	if (i < nmounted && strncmp(p, "/System/Volumes/", 16)) { snprintf(full, sizeof full, "/System/Volumes/Data%s", p); p = full; }
+	memset(&e, 0, sizeof e); e.id = nextid++; e.flags = flag; e.path = (char *)p; e.ms = now_ms();
+	if (logon) { out(flag == W_MOUNT ? "mounted " : "unmounted "); out(m->mnt); out("\n"); }
+	for (i = 0; i < MAXSTREAM; i++) { stream_t *s = &streams[i]; if (s->used && s->historydone_sent && !s->dev) deliver_entry(s, &e, 0); }
+}
+static void mounts_changed(void) {
+	static mnt_t now[MAXMNT]; int n = mount_table(now), i, j;
+	for (i = 0; i < nmounted; i++) {
+		for (j = 0; j < n; j++) if (!strcmp(mounted[i].mnt, now[j].mnt)) break;
+		if (j == n) { volume_event(&mounted[i], W_UNMOUNT); for (j = 0; j < nvols; j++) if (!strcmp(vols[j].mnt, mounted[i].mnt)) { free(vols[j].page); memmove(&vols[j], &vols[j + 1], (u64)(nvols - j - 1) * sizeof vols[0]); nvols--; break; } }
+	}
+	for (i = 0; i < n; i++) {
+		for (j = 0; j < nmounted; j++) if (!strcmp(mounted[j].mnt, now[i].mnt)) break;
+		if (j == nmounted) { rescan_mounts(); vol_for(now[i].dev, 1); volume_event(&now[i], W_MOUNT); }
+	}
+	memcpy(mounted, now, (u64)n * sizeof now[0]); nmounted = n;
+}
+static void *mounts_watch(void *a) {
+	struct kev ch = { 0, EVFILT_FS_, 0x1 | 0x20 /* EV_ADD | EV_CLEAR */, 0xffffffffu, 0, 0 }, ev; int kq = kqueue();
+	(void)a;
+	if (kq < 0 || kevent(kq, &ch, 1, 0, 0, 0) < 0) { out("fseventsd: no file system events: mounts are not reported\n"); return NULL; }
+	lg("watching volumes (%ld)", (u64)nmounted, 0);
+	for (;;) { if (kevent(kq, 0, 0, &ev, 1, 0) < 1) { usleep(100000); continue; } lg("file system event 0x%lx", ev.fflags, 0); lock(); mounts_changed(); lg("%ld volumes", (u64)nmounted, 0); unlock(); }
+	return NULL;
 }
 
 /* ---------- the Mach side ---------- */
@@ -422,7 +488,8 @@ int main(int argc, char **argv) {
 	if (feed) kfd = open(feed, 2, 0);
 	else { int dfd = open("/dev/fsevents", 0, 0); if (dfd < 0) { out("fseventsd: Could not access /dev/fsevents.\n"); return 1; } else { struct { i64 list; i32 num, depth; i64 fdp; } a; static signed char list[FSE_MAX_EVENTS]; int cfd = -1; for (i = 0; i < FSE_MAX_EVENTS; i++) list[i] = (i == FSE_ACTIVITY) ? 0 : 1; a.list = (i64)list; a.num = FSE_MAX_EVENTS; a.depth = 4096; a.fdp = (i64)&cfd; if (ioctl(dfd, FSEVENTS_CLONE, &a) < 0) { out("fseventsd: /dev/fsevents clone failed!\n"); return 1; } close(dfd); kfd = cfd; } }
 	if (kfd < 0) { out("fseventsd: cannot open the event source\n"); return 1; }
-	(void)tid; { u8 th[16], th2[16]; if (pthread_create(th, NULL, reader, NULL) || pthread_create(th2, NULL, ticker, NULL)) return 1; }
+	nmounted = mount_table(mounted);
+	(void)tid; { u8 th[16], th2[16], th3[16]; if (pthread_create(th, NULL, reader, NULL) || pthread_create(th2, NULL, ticker, NULL) || pthread_create(th3, NULL, mounts_watch, NULL)) return 1; }
 	lg("serving com.apple.FSEvents, next event id %ld", nextid, 0);
 	serve(); return 0;
 }

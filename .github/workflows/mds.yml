@@ -17,8 +17,9 @@ jobs:
           sh darwin/mds/build.sh out
           file out/mds
           strings out/mds | grep -q 'com.apple.metadata.mds'
+          file out/mdworker | grep -q Mach-O
       - name: The job plist is valid and has the Mac's service names
-        run: python3 -c "import plistlib; d=plistlib.load(open('darwin/mds/launchd/com.apple.metadata.mds.plist','rb')); assert d['Label']=='com.apple.metadata.mds' and set(d['MachServices'])>={'com.apple.metadata.mds','com.apple.metadata.mds.legacy','com.apple.metadata.mds.xpcs','com.apple.metadata.mds.cachedelete'}"
+        run: python3 -c "import plistlib; d=plistlib.load(open('darwin/mds/launchd/com.apple.metadata.mds.plist','rb')); assert plistlib.load(open('darwin/mds/launchd/com.apple.mdworker.shared.plist','rb'))['Label']=='com.apple.mdworker.shared' and d['Label']=='com.apple.metadata.mds' and set(d['MachServices'])>={'com.apple.metadata.mds','com.apple.metadata.mds.legacy','com.apple.metadata.mds.xpcs','com.apple.metadata.mds.cachedelete'}"
   client:
     # Apple's real Metadata.framework on the runner: our md03 plist encoder must give the same bytes as Apple's encoder, and Apple's decoder must read ours back
     runs-on: macos-latest

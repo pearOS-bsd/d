@@ -19,8 +19,8 @@
  * without an answer is a result with error NoSuchRecord, an empty rdata and a negative_reason (the real daemon sends these when the
  * client asks for intermediate results; we always send them, which every client takes).
  *
- * The names: localhost and *.localhost, literal addresses, /etc/hosts, then unicast DNS (resolve.h).  No Apple file, no libinfo, no
- * second daemon.  A request runs on a global queue, never on the serial queue of the service.
+ * The names: localhost and *.localhost, literal addresses, /etc/hosts, *.local through the system's Bonjour daemon (multicast, dns_sd),
+ * then unicast DNS (resolve.h).  No Apple file, no libinfo.  A request runs on a global queue, never on the serial queue of the service.
  *
  * mdnsresponder                      serve com.apple.dnssd.service (the job of launchd/com.apple.mDNSResponder.plist)
  * mdnsresponder -v                   log every request on stderr
@@ -242,7 +242,7 @@ job_work(struct job *j)
 	dispatch_async(q, ^{
 		struct req *r = j->r;
 
-		if (!r->cancelled && req_find(r->peer, r->id) == r) {
+		if (nres > 0 && !r->cancelled && req_find(r->peer, r->id) == r) {
 			xpc_object_t m = xpc_dictionary_create(0, 0, 0);
 
 			xpc_dictionary_set_uint64(m, "id", r->id);
