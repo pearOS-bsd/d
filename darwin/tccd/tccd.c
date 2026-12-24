@@ -697,8 +697,9 @@ reply_error(xpc_object_t r, int code, const char *text1, const char *text2)
 /* ---- the consent prompt (tccd of macOS 26.7.2, TCCDRequestContext::presentSynchronousPromptWithHeader:message:..., decompiled; strings of TCC.framework/Localizable.loctable) ----
  * CFUserNotificationCreate(flags 0x20 = no default button): AlertHeader = the service's REQUEST_ACCESS_SERVICE_ sentence, AlertMessage = the application's purpose string,
  * DefaultButtonTitle "Don't Allow", AlternateButtonTitle "Allow"; the answer is stored in TCC.db with auth_reason 2 (user consent).  A service that has a purpose string
- * key is prompted only for an application bundle that has the string; a program without one is denied, as on a Mac.  (Not done: services without a purpose string key.) */
-static const struct prompt { const char *service, *key, *header; } prompts[] = {
+ * key is prompted only for an application bundle that has the string; a program without one is denied, as on a Mac.  The five folder services are prompted with or without the string (the key is optional for them,
+ * Apple's documentation of NS*FolderUsageDescription / NS*VolumesUsageDescription).  (Not done: screen capture, accessibility, Apple events.) */
+static const struct prompt { const char *service, *key, *header; int optional; } prompts[] = {
 	{ "kTCCServiceAddressBook", "NSContactsUsageDescription", "would like to access your Contacts." },
 	{ "kTCCServiceAudioCapture", "NSAudioCaptureUsageDescription", "would like access to record your system audio." },
 	{ "kTCCServiceBluetoothAlways", "NSBluetoothAlwaysUsageDescription", "would like to use Bluetooth." },
@@ -711,6 +712,11 @@ static const struct prompt { const char *service, *key, *header; } prompts[] = {
 	{ "kTCCServicePhotosAdd", "NSPhotoLibraryAddUsageDescription", "would like to add to your Photos." },
 	{ "kTCCServiceReminders", "NSRemindersUsageDescription", "would like to access your Reminders." },
 	{ "kTCCServiceSpeechRecognition", "NSSpeechRecognitionUsageDescription", "would like to access Speech Recognition." },
+	{ "kTCCServiceSystemPolicyDesktopFolder", "NSDesktopFolderUsageDescription", "would like to access files in your Desktop folder.", 1 },
+	{ "kTCCServiceSystemPolicyDocumentsFolder", "NSDocumentsFolderUsageDescription", "would like to access files in your Documents folder.", 1 },
+	{ "kTCCServiceSystemPolicyDownloadsFolder", "NSDownloadsFolderUsageDescription", "would like to access files in your Downloads folder.", 1 },
+	{ "kTCCServiceSystemPolicyNetworkVolumes", "NSNetworkVolumesUsageDescription", "would like to access files on a network volume.", 1 },
+	{ "kTCCServiceSystemPolicyRemovableVolumes", "NSRemovableVolumesUsageDescription", "would like to access files on a removable volume.", 1 },
 	{ 0, 0, 0 }
 };
 
@@ -760,7 +766,8 @@ ask_user(const struct subject *sub, const char *service, int *allowed)
 	if (bundle == 0) return (0);
 	type_string = string_type();
 	why = bundle_info(bundle, cfstr(0, p->key, 0x08000100));
-	if (why == 0 || type_of(why) != type_string) {
+	if (why != 0 && type_of(why) != type_string) why = 0;
+	if (why == 0 && !p->optional) {
 		out("tccd: "); out(sub->path); out(": no "); out(p->key); out(" in its Info.plist: denied without a prompt\n");
 		cfrelease(bundle);
 		return (0);
@@ -780,7 +787,7 @@ ask_user(const struct subject *sub, const char *service, int *allowed)
 	cat(header, i, sizeof(header), p->header);
 	d = dict_new(0, 0, dlsym(h, "kCFTypeDictionaryKeyCallBacks"), dlsym(h, "kCFTypeDictionaryValueCallBacks"));
 	dict_set(d, cf_symbol(h, "kCFUserNotificationAlertHeaderKey"), cfstr(0, header, 0x08000100));
-	dict_set(d, cf_symbol(h, "kCFUserNotificationAlertMessageKey"), why);
+	if (why) dict_set(d, cf_symbol(h, "kCFUserNotificationAlertMessageKey"), why);
 	dict_set(d, cf_symbol(h, "kCFUserNotificationDefaultButtonTitleKey"), cfstr(0, "Don\xe2\x80\x99t Allow", 0x08000100));
 	dict_set(d, cf_symbol(h, "kCFUserNotificationAlternateButtonTitleKey"), cfstr(0, "Allow", 0x08000100));
 	note = note_new(0, 0, 0x20 /* kCFUserNotificationNoDefaultButtonFlag */, &err, d);

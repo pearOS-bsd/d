@@ -16,8 +16,11 @@ Tested: on the Mac VM, Apple's libTCC against this daemon (names redirected with
 
 On pearOS (FreeBSD lab VM, darwinator with OFD locks) Apple's libTCC sets, resets and reads rows through our daemon; TCC.db is created when it is missing. The `bundle` URL of the information reply is asked of LaunchServices with a two second limit.
 
+Folder alerts (Desktop, Documents, Downloads, network and removable volumes; the purpose string is optional for these five): tried on a Mac with Apple's libTCC against this daemon (names redirected): Apple's alert window shows Apple's sentence, Allow and Don't Allow are stored with auth_reason 2 (2026-12-24). Not compared with the window of Apple's own tccd (the test Mac runs without AMFI, where its tccd does not prompt ad-hoc programs); ours has no application icon (`IconURL` is not set). Not tried on pearOS.
+
 ## Not done
-- No prompt for the services without a purpose string key (screen capture, accessibility, folders, Apple events); such a request is denied.
+- No prompt for screen capture, accessibility or Apple events; such a request is denied.
+- Folders: the alert shows when a program asks tccd, but nothing on pearOS guards the folders, so opening a file there asks nothing.
 - No responsible-process attribution (a child of Terminal asks as itself), no `do_not_cache`.
 - AppleEvents rows with an indirect object, `TCCAccessSetOverride`, expiry (`expired`), MDM policies, `com.apple.tccd.events`.
 - A revoke does not terminate the running client.
