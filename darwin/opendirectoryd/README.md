@@ -13,3 +13,12 @@ The account services of pearOS, wire compatible with the `opendirectoryd` of mac
 Build: `sh build.sh OUTDIR` (FreeBSD: llvm21; elsewhere `CC=clang LD64=ld64.lld sh build.sh OUTDIR`).
 
 Tested on the Mac VM: Apple's libsystem_info against this daemon (job `com.pearos.t.od` as root, names redirected with `research/tools/opendirectory/odcap.dylib`, probes `odt` and `odraw` in the same folder) gives the Mac's reply shapes for every call above.  On the FreeBSD lab VM (darwinator): our launchd starts the job at the first look-up and the Mac's libsystem_info (dyld cache) gets the accounts of FreeBSD's files for getpwuid/getpwnam/getgrgid/getgrnam/getgrouplist/getpwent/getgrent and every mbr_* call of the probes.  The lab stacks of `d/session` still start `lsd-stub` with its own small libinfo part; do not give both the same name.
+
+## API service (passwords)
+
+`com.apple.system.opendirectoryd.api` (`od_api.c`) is the service of OpenDirectory.framework. Served: what `pam_opendirectory` calls (`checkpw`, authd): node create/release, record query of users by name or uid,
+authentication allowed, verify password against `/etc/master.passwd` (SHA-512 and SHA-256 crypt, FreeBSD's `upstream/freebsd-libcrypt`). Any other call is answered with error 10000.
+The framework takes the arguments of each call from `/System/Library/OpenDirectory/request-schema.plist` (without it every call fails with 4100, before anything is sent): `request-schema.plist` here has the served calls; the image installs it unless the Mac's file is there.
+Differences from the Mac: no password policy, so only an expired account (`expire` of master.passwd) is refused (5302, not measured on a Mac); `AuthenticationAuthority` is `;ShadowHash;` only.
+
+`test/mac.sh` runs `test/odapi.c` (Apple's framework) against Apple's opendirectoryd and, through `test/odrename.c`, against ours: the outputs are identical on macOS 26.7.2 (it creates and removes the user `auodtest`).

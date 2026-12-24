@@ -31,6 +31,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: odtest against Apple's opendirectoryd and ours
-        run: sh darwin/opendirectoryd/test/mac.sh "$RUNNER_TEMP/od" 2>&1 | tee mac.log
+        run: |
+          set -o pipefail
+          sh darwin/opendirectoryd/test/mac.sh "$RUNNER_TEMP/od" 2>&1 | tee mac.log
       - name: The two outputs are identical (except the TIME lines)
-        run: grep -q "IDENTICAL" mac.log
+        run: |
+          grep -q "^IDENTICAL (except" mac.log
+          grep -q "^IDENTICAL API" mac.log
