@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1351
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ dyld_stub_binder, __NSConcreteGlobalBlock, __NSConcreteStackBlock, __xpc_type_data, __xpc_type_dictionary, _close, _csent_bool, _dispatch_main, _free, _malloc, _open, _pread, _proc_listallpids, _proc_pidinfo, _proc_pidpath, _sysctl, _xpc_array_append_value, _xpc_array_create, _xpc_bool_get_value, _xpc_connection_cancel, _xpc_connection_copy_entitlement_value, _xpc_connection_create_mach_service, _xpc_connection_get_pid, _xpc_connection_resume, _xpc_connection_send_message, _xpc_connection_set_event_handler, _xpc_data_create, _xpc_data_get_bytes_ptr, _xpc_data_get_length, _xpc_date_create, _xpc_date_create_from_current, _xpc_dictionary_create, _xpc_dictionary_get_uint64, _xpc_dictionary_get_value, _xpc_get_type, _xpc_int64_create, _xpc_release, _xpc_string_create, _xpc_uint64_create ]
+...

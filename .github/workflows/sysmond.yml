@@ -1,0 +1,26 @@
+name: sysmond
+on:
+  push:
+    paths: ['darwin/sysmond/**', 'darwin/common/csent.*', '.github/workflows/sysmond.yml']
+  pull_request:
+    paths: ['darwin/sysmond/**', 'darwin/common/csent.*', '.github/workflows/sysmond.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
+      - name: Build the Mach-O daemon
+        run: CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1) sh darwin/sysmond/build.sh out
+      - name: Check the binary and the job
+        run: |
+          file out/sysmond | grep -q 'Mach-O 64-bit x86_64 executable'
+          python3 -c "import plistlib; d=plistlib.load(open('darwin/sysmond/launchd/com.apple.sysmond.plist','rb')); assert d['Label'] and d['MachServices']"
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The same request to Apple's sysmond and to ours
+        run: sh darwin/sysmond/test/mac.sh "$RUNNER_TEMP/sysmond"

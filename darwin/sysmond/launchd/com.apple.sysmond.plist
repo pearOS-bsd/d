@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- sysmond (github.com/pearOS-bsd/d, darwin/sysmond): the job of the Mac's /System/Library/LaunchDaemons/com.apple.sysmond.plist with our program -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.sysmond</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/sysmond</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.sysmond</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
