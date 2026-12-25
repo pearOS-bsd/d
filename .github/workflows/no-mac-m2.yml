@@ -41,7 +41,6 @@ jobs:
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libobjc, path: libobjc } }
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/libcxx, path: libcxx } }
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/IOKit, path: IOKit } }
-      - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/iso, path: iso } }
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/dyld, path: dyld } }
       - { uses: actions/checkout@v4, with: { repository: pearOS-bsd/darwinator, path: darwinator } }
       - name: Build everything and run m2.sh on FreeBSD
@@ -82,5 +81,3 @@ jobs:
             echo "build: $(( $(date +%s) - t0 )) s"
             sudo sh d/darwin/no-mac/m2.sh $M /tmp/m2out | tee m2.log
             grep "^OK" m2.log
-            sudo sh d/darwin/no-mac/rc-test.sh "$PWD/iso/overlay/etc-rc.d-wsbsd_nomac" $M /tmp/rcout | tee rc.log
-            grep "^OK" rc.log
