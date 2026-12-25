@@ -4,9 +4,10 @@ set -e
 H="$(cd "$(dirname "$0")" && pwd)"; W="$1"; mkdir -p "$W"; W="$(cd "$W" && pwd)"
 L=com.pearos.sysmondtest
 E=com.apple.sysmond.client
-clang -w -fblocks "$H/client.c" -o "$W/client"
-cp "$W/client" "$W/client-unentitled"
+clang -w -fblocks "$H/client.c" -o "$W/client-unentitled"
 sign() {
+	# a new file each time: the kernel keeps the old signature of a file that has run, and kills it
+	rm -f "$W/client"; cp "$W/client-unentitled" "$W/client"
 	printf '<plist version="1.0"><dict><key>%s</key><true/></dict></plist>\n' "$E" > "$W/ent.plist"
 	codesign -s - -f --entitlements "$W/ent.plist" "$W/client"
 }
