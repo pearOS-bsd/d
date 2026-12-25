@@ -127,9 +127,12 @@ static void serve(xpc_object_t peer, xpc_object_t request)
 	for (int i = 0; i < 3; i++) xpc_release(v[i]);
 }
 
+#ifndef ENTITLEMENT		/* the test changes it where AMFI refuses an ad-hoc signature with an entitlement of Apple */
+#define ENTITLEMENT "com.apple.sysmond.client"
+#endif
 static int entitled(xpc_object_t peer)
 {
-	xpc_object_t v = xpc_connection_copy_entitlement_value(peer, "com.apple.sysmond.client");
+	xpc_object_t v = xpc_connection_copy_entitlement_value(peer, ENTITLEMENT);
 	if (v) { int yes = xpc_bool_get_value(v); xpc_release(v); return yes; }
 	return csent_bool(xpc_connection_get_pid(peer), "com.apple.sysmond.client");
 }
