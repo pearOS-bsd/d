@@ -10,6 +10,7 @@
 #include <sys/types.h>
 #include <sys/ioctl.h>
 #include <sys/reboot.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
@@ -160,11 +161,90 @@ job_argv(const struct pl *d, const char **file)
 	return (argv);
 }
 
+/* the key of SoftResourceLimits / HardResourceLimits (launchd.plist(5)) and the limit it sets */
+static const struct {
+	const char	*key;
+	int		 resource;
+} limit_keys[] = {
+	{ "Core", RLIMIT_CORE },
+	{ "CPU", RLIMIT_CPU },
+	{ "Data", RLIMIT_DATA },
+	{ "FileSize", RLIMIT_FSIZE },
+	{ "MemoryLock", RLIMIT_MEMLOCK },
+	{ "NumberOfFiles", RLIMIT_NOFILE },
+	{ "NumberOfProcesses", RLIMIT_NPROC },
+	{ "ResidentSetSize", RLIMIT_RSS },
+	{ "Stack", RLIMIT_STACK },
+};
+
+/* the job's own limits, on top of those of the login class */
+static void
+job_limits(const struct pl *d)
+{
+	const struct pl *soft = pl_get(d, "SoftResourceLimits"), *hard = pl_get(d, "HardResourceLimits");
+
+	if (soft != NULL && soft->type != PL_DICT)
+		soft = NULL;
+	if (hard != NULL && hard->type != PL_DICT)
+		hard = NULL;
+	for (size_t i = 0; i < nitems(limit_keys); i++) {
+		long s = soft != NULL ? pl_int(soft, limit_keys[i].key, -1) : -1;
+		long h = hard != NULL ? pl_int(hard, limit_keys[i].key, -1) : -1;
+		struct rlimit r;
+
+		if ((s < 0 && h < 0) || getrlimit(limit_keys[i].resource, &r) != 0)
+			continue;
+		if (h >= 0)
+			r.rlim_max = h;
+		if (s >= 0)
+			r.rlim_cur = s;
+		if (r.rlim_cur > r.rlim_max)
+			r.rlim_cur = r.rlim_max;
+		if (setrlimit(limit_keys[i].resource, &r) != 0)
+			fprintf(stderr, "launchd: %s: %s\n", limit_keys[i].key, strerror(errno));
+	}
+}
+
+/*
+ * The user of a job (root without UserName) with the limits, priority and umask of the login class "daemon" of /etc/login.conf, as rc(8) gave them to every
+ * service (limits -C daemon); then what the property list itself says (Umask, Nice, *ResourceLimits).
+ */
+static void
+job_context(const struct pl *d)
+{
+	unsigned int flags = LOGIN_SETRESOURCES | LOGIN_SETPRIORITY | LOGIN_SETUMASK;
+	const char *user = pl_str(d, "UserName");
+	struct passwd *pw;
+	login_cap_t *lc;
+	long v;
+
+	pw = user != NULL ? getpwnam(user) : getpwuid(0);
+	if (pw == NULL && user != NULL)
+		_exit(78);		/* EX_CONFIG */
+	lc = login_getclass("daemon");
+	/* the limits of the plist may raise a hard limit: set them while still root */
+	if (setusercontext(lc, pw, 0, flags) != 0)
+		fprintf(stderr, "launchd: login class daemon: %s\n", strerror(errno));
+	job_limits(d);
+	if ((v = pl_int(d, "Umask", -1)) >= 0)
+		umask(v);
+	if ((v = pl_int(d, "Nice", 0)) != 0)
+		(void)setpriority(PRIO_PROCESS, 0, v);
+	if (user != NULL) {
+		if (setusercontext(NULL, pw, pw->pw_uid, LOGIN_SETGROUP | LOGIN_SETLOGIN | LOGIN_SETUSER) != 0)
+			_exit(78);
+		setenv("HOME", pw->pw_dir, 1);
+		setenv("USER", pw->pw_name, 1);
+		setenv("LOGNAME", pw->pw_name, 1);
+	}
+	login_close(lc);
+}
+
 static pid_t
 spawn(const struct pl *d, const char *label)
 {
 	const struct pl *env, *c;
-	const char *file, *user, *wd;
+	const char *file, *wd;
 	char **argv;
 	pid_t pid;
 
@@ -192,15 +272,7 @@ spawn(const struct pl *d, const char *label)
 		for (c = env->child; c != NULL; c = c->next)
 			if (c->key != NULL && c->type == PL_STRING)
 				setenv(c->key, c->str, 1);
-	if ((user = pl_str(d, "UserName")) != NULL) {
-		struct passwd *pw = getpwnam(user);
-
-		if (pw == NULL || setusercontext(NULL, pw, pw->pw_uid, LOGIN_SETGROUP | LOGIN_SETLOGIN | LOGIN_SETUSER) != 0)
-			_exit(78);		/* EX_CONFIG */
-		setenv("HOME", pw->pw_dir, 1);
-		setenv("USER", pw->pw_name, 1);
-		setenv("LOGNAME", pw->pw_name, 1);
-	}
+	job_context(d);
 	wd = pl_str(d, "WorkingDirectory");
 	(void)chdir(wd != NULL ? wd : "/");
 	execv(file, argv);
