@@ -660,8 +660,10 @@ static void
 shut_down(const struct pl *cfg, int howto)
 {
 	logmsg("shutting down (%#x)", howto);
-	stop_all();
+	/* the Shutdown tasks stop services in order while they still run; no job is started again meanwhile */
+	stopping = 1;
 	boot_tasks(cfg, "Shutdown", 0);
+	stop_all();
 	sync();
 	reboot(howto);
 	logmsg("reboot(2): %s", strerror(errno));
