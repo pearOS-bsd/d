@@ -60,9 +60,10 @@ jobs:
             sudo tar -xf /tmp/src.txz -C / usr/src/sys
             (cd darwinator && make SYSDIR=/usr/src/sys)
             sudo kldload "$PWD/darwinator/darwinator.ko"
+            # PEAR_EXTERNAL and libsystem_trace: libsystem_darwin imports _os_avoid_tail_call (Libc os/assumes.c) and _os_trace_basesystem_storage_available
             W=/tmp/oss; R=/tmp/root; M=/tmp/m2root; D=/tmp/dout; DY=$PWD/dyld
             t0=$(date +%s)
-            sh libsystem/tools/build.sh "$DY" $W $R > libsystem.log 2>&1 || { tail -40 libsystem.log; exit 1; }
+            PEAR_EXTERNAL=1 sh libsystem/tools/build.sh "$DY" $W $R > libsystem.log 2>&1 || { tail -40 libsystem.log; exit 1; }
             sh libobjc/tools/build.sh "$DY" $W $R > objc.log 2>&1 || { tail -40 objc.log; exit 1; }
             export PEAR_LDEXTRA="-needed_library $R/usr/lib/libobjc.A.dylib"
             sh libdispatch/tools/build.sh $W $R > dispatch.log 2>&1 || { tail -40 dispatch.log; exit 1; }
@@ -72,8 +73,8 @@ jobs:
             [ -d $W/llvm-libcxx ] || git clone -q --depth 1 --filter=blob:none --sparse --branch llvmorg-21.1.8 https://github.com/llvm/llvm-project $W/llvm-libcxx
             git -C $W/llvm-libcxx sparse-checkout set libcxx/include libcxx/src libcxx/vendor libcxxabi/include libcxxabi/src libunwind/include libunwind/src libc compiler-rt/lib/builtins compiler-rt/include
             sh libsystem/tools/compiler-rt.sh $W/llvm-libcxx $R $W > rt.log 2>&1 || { tail -40 rt.log; exit 1; }
-            sh libsystem/tools/small-libs.sh "$DY" $W $R libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl > small.log 2>&1 || { tail -40 small.log; exit 1; }
-            sh libsystem/tools/umbrella.sh "$DY" $W $R "libcompiler_rt libdispatch libxpc libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl" || exit 1
+            sh libsystem/tools/small-libs.sh "$DY" $W $R libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl libsystem_trace > small.log 2>&1 || { tail -40 small.log; exit 1; }
+            sh libsystem/tools/umbrella.sh "$DY" $W $R "libcompiler_rt libdispatch libxpc libmacho libsystem_collections libquarantine libsystem_notify libsystem_sandbox libsystem_darwin libsystem_asl libsystem_trace" || exit 1
             sh libcxx/tools/build.sh $W/llvm-libcxx $W $R > cxx.log 2>&1 || { tail -40 cxx.log; exit 1; }
             mkdir -p $D; (cd d/darwin && sh distnoted/build.sh $D && sh opendirectoryd/build.sh $D && sh runningboardd/build.sh $D && sh tccd/build.sh $D && sh lsd-stub/build.sh $D); sh IOKit/hid-stub/build.sh $D
             sh d/darwin/no-mac/assemble.sh $R "$PWD/d" $D $M "$PWD/IOKit" | tee assemble.log
