@@ -25,6 +25,14 @@ extern u32 mach_host_self(void);
 extern int host_set_special_port(u32 host, int which, u32 port);	/* MachServices <name> { HostSpecialPort N }: the kernel reaches the job by the number */
 extern int mach_port_move_member(u32 task, u32 member, u32 after);
 extern int mkdir(const char *path, unsigned short mode);
+extern int mkdirat(int fd, const char *path, unsigned short mode);
+extern int openat(int fd, const char *path, int flags, ...);
+extern int fchown(int fd, unsigned int uid, unsigned int gid);
+extern int fchmod(int fd, unsigned short mode);
+extern int fileport_makefd(u32 port);
+extern int fstatfs_inode64(int fd, void *buf) __asm("_fstatfs$INODE64");
+extern int *__error(void);
+extern int mach_port_deallocate(u32 task, u32 name);
 extern int chown(const char *path, unsigned int uid, unsigned int gid);
 extern unsigned long time(void *t);
 extern int chmod(const char *path, unsigned short mode);
@@ -1010,6 +1018,76 @@ suffix_dir(u32 uid, u32 gid, u32 which, const char *suffix, u32 slen, int make, 
 	return (0);
 }
 
+/*
+ * The message 0xb870 (dirhelper_create_relative: a fileport of a file of a volume, and which): the directory of the sender on that volume, one level at
+ * a time from the volume's mount point.  0: .TemporaryItems/folders.<uid>/TemporaryItems, 1: .Trashes/<uid>, 2: .TemporaryItems/folders.<uid>.
+ * The first level is root's, mode 01311; the others are the sender's, mode 0700.  Read from /usr/libexec/dirhelper of macOS 26.7.2.
+ */
+static int
+relative_component(u32 which, int level, u32 uid, char *path, u32 *plen)
+{
+	char part[24];
+	const char *fix = 0;
+	u32 n = 0, i;
+
+	if (which > 2)
+		return (level == 1 ? -22 : 0);
+	if (level == 1)
+		fix = which == 1 ? ".Trashes" : ".TemporaryItems";
+	else if (level == 3 && which == 0)
+		fix = "TemporaryItems";
+	else if (level != 2)
+		return (0);
+	if (fix) {
+		while (fix[n]) { part[n] = fix[n]; n++; }
+	} else {
+		char digits[11];
+		int k = 0;
+		u32 v = uid;
+
+		if (which != 1)
+			for (fix = "folders."; fix[n]; n++) part[n] = fix[n];
+		do digits[k++] = (char)('0' + v % 10); while ((v /= 10) != 0);
+		while (k) part[n++] = digits[--k];
+	}
+	if (*plen)
+		path[(*plen)++] = '/';
+	for (i = 0; i < n; i++) path[(*plen)++] = part[i];
+	path[*plen] = 0;
+	return (1);
+}
+
+static int
+create_relative(int fd, u32 which, u32 uid, u32 gid)
+{
+	static unsigned char sfs[2168];		/* struct statfs: f_mntonname is at 88 */
+	char path[96];
+	u32 len = 0;
+	int top, level, r, err = 0;
+
+	if (fstatfs_inode64(fd, sfs) != 0)
+		return (*__error());
+	top = open((const char *)sfs + 88, 0x20100000);		/* O_DIRECTORY | O_NOFOLLOW_ANY */
+	if (top < 0)
+		return (*__error());
+	for (level = 1; err == 0 && (r = relative_component(which, level, uid, path, &len)) != 0; level++) {
+		unsigned short mode = level == 1 ? 01311 : 0700;
+		int d;
+
+		if (r < 0) { err = -r; break; }
+		if (mkdirat(top, path, 0700) != 0 && *__error() != 17) { err = *__error(); break; }
+		d = openat(top, path, 0x20100000);
+		if (d < 0) { err = *__error(); break; }
+		if (fchown(d, level == 1 ? 0 : uid, level == 1 ? 0 : gid) != 0)
+			err = *__error();
+		if (fchmod(d, mode) != 0)
+			err = *__error();
+		close(d);
+	}
+	close(top);
+	return (err);
+}
+
 /* the answer of a MIG routine: the return code only */
 static void
 mig_reply_code(const struct hdr *q, u32 code)
@@ -1187,6 +1265,39 @@ main(int argc, char **argv, char **envp)
 			if (rq.h.id == 0xb86d) {
 				make_user_dirs(tr[6], tr[7]);
 				mig_reply_code(&rq.h, 0);
+			} else if (rq.h.id == 0xb86e) {		/* exit when idle: this task stays */
+				mig_reply_code(&rq.h, 0);
+			} else if (rq.h.id == 0xb870) {
+				const u32 *w = (const u32 *)&rq.h;
+
+				/* complex, 52 bytes: one port descriptor (w[7] the fileport, received as a send right), NDR, which */
+				if (!(rq.h.bits & 0x80000000u) || rq.h.size != 52 || w[6] != 1 || (w[9] >> 16 & 0xff) != 17) {
+					mig_reply_code(&rq.h, (u32)-304);		/* MIG_BAD_ARGUMENTS */
+					continue;
+				}
+				{
+					u32 *x = (u32 *)&rp.h;
+					u32 euid = tr[6], egid = tr[7];
+					int fd, err;
+
+					if (euid == 0) { euid = tr[8]; egid = tr[9]; }		/* root asks for its real user */
+					fd = fileport_makefd(w[7]);
+					if (fd < 0)
+						err = *__error();
+					else {
+						err = create_relative(fd, w[12], euid, egid);
+						close(fd);
+					}
+					mach_port_deallocate(mach_task_self_, w[7]);
+					if (rq.h.remote == 0)
+						continue;
+					rp.h.bits = 0x12; rp.h.remote = rq.h.remote; rp.h.local = 0; rp.h.voucher = 0; rp.h.id = rq.h.id + 100;
+					rp.h.size = 40;
+					x[6] = 0; x[7] = 1;		/* NDR record */
+					x[8] = 0;			/* RetCode */
+					x[9] = (u32)err;
+					mach_msg(&rp.h, MACH_SEND_MSG, 40, 0, 0, MACH_MSG_TIMEOUT_NONE, 0);
+				}
 			} else if (rq.h.id == 0xb872 && rq.h.size >= 48) {		/* (which, flags, suffix: a string, size of the answer): the directory of the process in the user directory, made if need be; the answer has its path */
 				const u32 *w = (const u32 *)&rq.h;
 				u32 which = w[8], slen = w[11], plen, i;
