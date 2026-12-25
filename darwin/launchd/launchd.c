@@ -1387,6 +1387,21 @@ main(int argc, char **argv, char **envp)
 			xbegin(&rq.h, 0); xdict(); xemptydict("attrs"); xsend();
 			continue;
 		}
+		if ((rq.h.id & 0xfff) == 0x338) {		/* _vprocmgr_switch_to_session (nohup, shutdown: _vprocmgr_detach_from_console): {type 7, domain-port, handle 0, session}.  On a Mac (26.7.2,
+								 * from an ssh login, from root and from Aqua) the call succeeds and neither the caller's bootstrap port nor its manager name changes; the sessions that differ
+								 * are not kept per process here, so there is nothing to move */
+			const u32 *s = xpc_find(&rq.h, xpc_start(&rq.h), "session");
+			static const char bg[] = "Background";
+			int i = 0;
+
+			if (s != 0 && (*s >> 12) == 9)
+				while (bg[i] != 0 && ((const char *)(s + 2))[i] == bg[i]) i++;
+			if (bg[i] == 0 && s != 0 && ((const char *)(s + 2))[i] == 0) {
+				xbegin(&rq.h, 0); xdict(); vouch(&rq.h); xsend();
+			} else
+				reply(&rq.h, 1, 45);	/* another session: not supported */
+			continue;
+		}
 		if ((rq.h.id & 0xfff) == 0xd3) {		/* bootstrap_get_root: the port of the root domain of this launchd */
 			reply_port_key(&rq.h, "rootport", doms[0].port, 20);
 			continue;
