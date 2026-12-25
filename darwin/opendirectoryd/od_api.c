@@ -4,7 +4,8 @@
  *
  * The third service of opendirectoryd: com.apple.system.opendirectoryd.api, what OpenDirectory.framework talks to.  Only the calls of
  * pam_opendirectory (checkpw, authd) are served: node, record query, authentication allowed, verify password.  The wire was recorded
- * from Apple's framework on macOS 26.7.2 (docs development/AUTHD.md):
+ * from Apple's framework on macOS 26.7.2 (docs development/AUTHD.md).  Also served: the read calls of pwpolicy (policies, expiry, node names)
+ * and ODNodeSetCredentials.
  *   message  { node: uuid, request: binary plist { funcname ... }, reqtype: uint64, session: uuid, client_id: uint64 }
  *   answers  plain messages on the connection (not xpc replies) { data: binary plist, error: uint64 (ODError), client_id, complete: bool }
  * A call that is not served is answered with kODErrorPluginOperationNotSupported (10000), never left waiting.
@@ -46,7 +47,8 @@ static struct {
 	unsigned long (*StringGetTypeID)(void), (*ArrayGetTypeID)(void), (*DictionaryGetTypeID)(void);
 	void (*Release)(cf);
 	const void *keycb, *valcb, *arraycb;
-	cf yes;
+	cf yes, no;
+	cf (*NumberCreate)(cf, cfi, const void *);
 } C;
 
 static int
@@ -67,10 +69,11 @@ cf_load(void)
 	SYM(ArrayCreateMutable, "CFArrayCreateMutable"); SYM(ArrayAppendValue, "CFArrayAppendValue"); SYM(ArrayGetCount, "CFArrayGetCount"); SYM(ArrayGetValueAtIndex, "CFArrayGetValueAtIndex");
 	SYM(StringCreateWithCString, "CFStringCreateWithCString"); SYM(StringGetCString, "CFStringGetCString");
 	SYM(GetTypeID, "CFGetTypeID"); SYM(StringGetTypeID, "CFStringGetTypeID"); SYM(ArrayGetTypeID, "CFArrayGetTypeID"); SYM(DictionaryGetTypeID, "CFDictionaryGetTypeID");
-	SYM(Release, "CFRelease");
+	SYM(Release, "CFRelease"); SYM(NumberCreate, "CFNumberCreate");
 	SYM(keycb, "kCFTypeDictionaryKeyCallBacks"); SYM(valcb, "kCFTypeDictionaryValueCallBacks"); SYM(arraycb, "kCFTypeArrayCallBacks");
 #undef SYM
 	if ((yes = dlsym(h, "kCFBooleanTrue")) == 0) ok = 0; else C.yes = *yes;
+	if ((yes = dlsym(h, "kCFBooleanFalse")) == 0) ok = 0; else C.no = *yes;
 	if (ok) done = 1;
 	return (ok);
 }
@@ -192,13 +195,22 @@ verify_password(const char *name, const char *pw)
 
 /* ---- the calls ---- */
 
+/* whether the query asked for the attribute; without "returnattribs" it asked for every one */
+static int
+wanted(cf q, const char *name)
+{
+	cf a = get(q, "returnattribs");
+
+	if (a == 0 || C.GetTypeID(a) != C.ArrayGetTypeID()) return (1);
+	return (has(q, "returnattribs", name) || has(q, "returnattribs", "dsAttributesAll") || has(q, "returnattribs", "dsAttributesStandardAll"));
+}
 /* one attribute of the record, when the query asked for it */
 static void
 attr(cf res, cf q, const char *name, const char *value)
 {
 	cf a, s;
 
-	if (!has(q, "returnattribs", name) && !has(q, "returnattribs", "dsAttributesAll") && !has(q, "returnattribs", "dsAttributesStandardAll")) return;
+	if (!wanted(q, name)) return;
 	a = C.ArrayCreateMutable(0, 0, C.arraycb);
 	s = str(value);
 	C.ArrayAppendValue(a, s);
@@ -206,19 +218,43 @@ attr(cf res, cf q, const char *name, const char *value)
 	C.Release(s); C.Release(a);
 }
 static void
-user_record(cf res, cf q, struct user *u)
+uuid_string(const unsigned char *pre, long id, char t[40])
 {
 	static const char hex[] = "0123456789ABCDEF";
 	unsigned char uu[16];
-	char t[40], n[24];
 	int i, j = 0;
 
-	uuid_make(uu, user_prefix, u->uid);
+	uuid_make(uu, pre, id);
 	for (i = 0; i < 16; i++) {
 		if (i == 4 || i == 6 || i == 8 || i == 10) t[j++] = '-';
 		t[j++] = hex[uu[i] >> 4]; t[j++] = hex[uu[i] & 15];
 	}
 	t[j] = 0;
+}
+/* the id of a UUID string that has the prefix (upper case, as given above); 0 when it is another one */
+static int
+uuid_parse(const char *t, const unsigned char *pre, long *id)
+{
+	char want[40];
+	long v = 0;
+	int i;
+
+	uuid_string(pre, 0, want);
+	for (i = 0; i < 28; i++) if (t[i] != want[i]) return (0);
+	for (i = 28; i < 36; i++) {
+		int d = t[i] >= '0' && t[i] <= '9' ? t[i] - '0' : t[i] >= 'A' && t[i] <= 'F' ? t[i] - 'A' + 10 : -1;
+		if (d < 0) return (0);
+		v = v * 16 + d;
+	}
+	*id = (long)(int)v;
+	return (t[36] == 0);
+}
+static void
+user_record(cf res, cf q, struct user *u)
+{
+	char t[40], n[24];
+
+	uuid_string(user_prefix, u->uid, t);
 	attr(res, q, "dsAttrTypeStandard:RecordName", u->name);
 	attr(res, q, "dsAttrTypeStandard:GeneratedUID", t);
 	numstr(u->uid, n); attr(res, q, "dsAttrTypeStandard:UniqueID", n);
@@ -226,13 +262,42 @@ user_record(cf res, cf q, struct user *u)
 	attr(res, q, "dsAttrTypeStandard:RealName", u->gecos);
 	attr(res, q, "dsAttrTypeStandard:NFSHomeDirectory", u->dir);
 	attr(res, q, "dsAttrTypeStandard:UserShell", u->shell);
+	attr(res, q, "dsAttrTypeStandard:Password", u->haspw ? "********" : "*");
 	attr(res, q, "dsAttrTypeStandard:RecordType", "dsRecTypeStandard:Users");
 	attr(res, q, "dsAttrTypeStandard:AppleMetaNodeLocation", "/Local/Default");
 	if (u->haspw) attr(res, q, "dsAttrTypeStandard:AuthenticationAuthority", ";ShadowHash;");
 }
+static void
+group_record(cf res, cf q, struct group *g)
+{
+	char t[40], n[24], *p = g->mem, *e;
+
+	uuid_string(group_prefix, g->gid, t);
+	attr(res, q, "dsAttrTypeStandard:RecordName", g->name);
+	attr(res, q, "dsAttrTypeStandard:GeneratedUID", t);
+	numstr(g->gid, n); attr(res, q, "dsAttrTypeStandard:PrimaryGroupID", n);
+	attr(res, q, "dsAttrTypeStandard:Password", "*");
+	attr(res, q, "dsAttrTypeStandard:RecordType", "dsRecTypeStandard:Groups");
+	attr(res, q, "dsAttrTypeStandard:AppleMetaNodeLocation", "/Local/Default");
+	if (*p && wanted(q, "dsAttrTypeStandard:GroupMembership")) {
+		cf a = C.ArrayCreateMutable(0, 0, C.arraycb);
+
+		while (*p) {
+			char c;
+
+			for (e = p; *e && *e != ','; e++) ;
+			c = *e; *e = 0;
+			if (*p) { cf s = str(p); C.ArrayAppendValue(a, s); C.Release(s); }
+			*e = c;
+			p = c ? e + 1 : e;
+		}
+		set(res, "dsAttrTypeStandard:GroupMembership", a);
+		C.Release(a);
+	}
+}
 
 /* ODQueryCreateWithNode: the query is acknowledged, then one ODQueryResponse per record and one without a result, which ends it.
- * Users by record name or uid, equal; anything else finds nothing. */
+ * Users and groups by record name, numeric id or GeneratedUID, equal; anything else finds nothing. */
 static void
 query(xpc_object_t peer, unsigned long long client, cf q)
 {
@@ -240,7 +305,7 @@ query(xpc_object_t peer, unsigned long long client, cf q)
 	char attrib[128], v[256];
 	cf values = get(q, "querylist"), d, qid;
 	cfi i, n = 0;
-	int byname, byuid;
+	int byname, byid, byuuid, users, groups;
 
 	arc4random_buf(id, sizeof(id));
 	qid = C.DataCreate(0, id, sizeof(id));
@@ -248,19 +313,33 @@ query(xpc_object_t peer, unsigned long long client, cf q)
 	answer(peer, client, d, OD_OK, 0);
 
 	getstr(q, "attribute", attrib, sizeof(attrib));
+	users = has(q, "recordlist", "dsRecTypeStandard:Users");
+	groups = has(q, "recordlist", "dsRecTypeStandard:Groups");
 	byname = streq(attrib, "dsAttrTypeStandard:RecordName");
-	byuid = streq(attrib, "dsAttrTypeStandard:UniqueID");
+	byid = streq(attrib, users ? "dsAttrTypeStandard:UniqueID" : "dsAttrTypeStandard:PrimaryGroupID");
+	byuuid = streq(attrib, "dsAttrTypeStandard:GeneratedUID");
 	/* matchtype: the framework sends kODMatchEqualTo (0x2001) for ODNodeCopyRecord; no other one is served */
-	if ((byname || byuid) && has(q, "recordlist", "dsRecTypeStandard:Users") && values && C.GetTypeID(values) == C.ArrayGetTypeID())
+	if ((byname || byid || byuuid) && (users || groups) && values && C.GetTypeID(values) == C.ArrayGetTypeID())
 		n = C.ArrayGetCount(values);
 	for (i = 0; i < n && i < 64; i++) {
 		struct user u;
+		struct group g;
+		long num_ = 0;
 		cf res;
 
 		if (!cstr(C.ArrayGetValueAtIndex(values, i), v, sizeof(v)) || v[0] == 0) continue;
-		if (!user_find(byuid, v, byuid ? num(v) : 0, &u)) continue;
-		res = newdict();
-		user_record(res, q, &u);
+		if (byid) num_ = num(v);
+		if (byuuid && !uuid_parse(v, users ? user_prefix : group_prefix, &num_)) continue;
+		if (users) {
+			if (!user_find(!byname, v, num_, &u)) continue;
+			res = newdict();
+			user_record(res, q, &u);
+		} else {
+			if (!group_find(!byname, v, num_, &g)) continue;
+			res = newdict();
+			group_record(res, q, &g);
+			group_done(&g);
+		}
 		d = body("ODQueryResponse"); set(d, "query", qid); set(d, "result", res);
 		C.Release(res);
 		answer(peer, client, d, OD_OK, 0);
@@ -302,7 +381,37 @@ api(xpc_object_t peer, xpc_object_t m)
 		answer(peer, client, 0, OD_OK, 1);
 	} else if (streq(fn, "ODQueryCreateWithNode")) {
 		query(peer, client, q);
-	} else if (streq(fn, "ODRecordAuthenticationAllowed") || streq(fn, "ODRecordVerifyPassword")) {
+	} else if (streq(fn, "ODSessionCopyNodeNames")) {
+		cf a = C.ArrayCreateMutable(0, 0, C.arraycb), v1 = str("/Local/Default"), v2 = str("/Search");
+
+		C.ArrayAppendValue(a, v1); C.ArrayAppendValue(a, v2);
+		d = body(fn); set(d, "array", a);
+		C.Release(v1); C.Release(v2); C.Release(a);
+		answer(peer, client, d, OD_OK, 1);
+	} else if (streq(fn, "ODNodeCopyPolicies") || streq(fn, "ODNodeCopyAccountPolicies") || streq(fn, "ODRecordCopyPolicies")) {
+		/* there is no password policy: empty */
+		cf p_ = newdict();
+
+		d = body(fn); set(d, "policies", p_); C.Release(p_);
+		answer(peer, client, d, OD_OK, 1);
+	} else if (streq(fn, "ODRecordCopyAccountPolicies")) {
+		answer(peer, client, body(fn), OD_OK, 1);	/* no "policies": the Mac's answer for a record without any */
+	} else if (streq(fn, "ODRecordCopyEffectivePolicies")) {
+		cf p_ = newdict();
+
+		set(p_, "isDisabled", C.no); set(p_, "newPasswordRequired", C.no);
+		d = body(fn); set(d, "policies", p_); C.Release(p_);
+		answer(peer, client, d, OD_OK, 1);
+	} else if (streq(fn, "ODRecordSecondsUntilPasswordExpires") || streq(fn, "ODRecordSecondsUntilAuthenticationsExpire")) {
+		long long never = -1;
+		cf x = C.NumberCreate(0, 4 /* kCFNumberSInt64Type */, &never);
+
+		d = body(fn); set(d, "expires_in", x); C.Release(x);
+		answer(peer, client, d, OD_OK, 1);
+	} else if (streq(fn, "ODRecordWillPasswordExpire") || streq(fn, "ODRecordWillAuthenticationsExpire")) {
+		d = body(fn); set(d, "boolean", C.no);
+		answer(peer, client, d, OD_OK, 1);
+	} else if (streq(fn, "ODRecordAuthenticationAllowed") || streq(fn, "ODRecordVerifyPassword") || streq(fn, "ODNodeSetCredentials")) {
 		struct user u;
 		long expire = 0;
 		char hash[256];
@@ -315,7 +424,7 @@ api(xpc_object_t peer, xpc_object_t m)
 			e = user_hash(name, hash, sizeof(hash), &expire) && expire > 0 && expire <= time(0) ? OD_EXPIRED : OD_OK;
 			if (e == OD_OK) set(d, "boolean", C.yes);
 		} else if (!cstr(get(q, "password"), pw, sizeof(pw))) e = OD_INVALID;
-		else e = verify_password(name, pw);
+		else { e = verify_password(name, pw); if (e == OD_OK && fn[2] == 'N') set(d, "boolean", C.yes); }
 		for (i = 0; i < (int)sizeof(pw); i++) ((volatile char *)pw)[i] = 0;
 		answer(peer, client, d, e, 1);
 	} else {
