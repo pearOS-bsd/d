@@ -24,3 +24,11 @@ jobs:
           cp darwin/containermanagerd/libSystem.tbd /tmp/before.tbd
           sh darwin/containermanagerd/gen-tbd.sh
           diff /tmp/before.tbd darwin/containermanagerd/libSystem.tbd
+  differential:
+    # Apple's libsystem_containermanager against Apple's containermanagerd and against ours
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare
+        run: sh darwin/containermanagerd/test/mac.sh "$RUNNER_TEMP/out"
