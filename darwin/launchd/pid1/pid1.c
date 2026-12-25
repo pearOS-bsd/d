@@ -6,6 +6,7 @@
  *
  * launchd -n [-r ROOT]   reads the lists under ROOT, prints what would run and exits (for the tests; no root needed)
  */
+#include <sys/param.h>
 #include <sys/types.h>
 #include <sys/ioctl.h>
 #include <sys/reboot.h>
@@ -83,6 +84,27 @@ logmsg(const char *fmt, ...)
 }
 
 /* ---- processes ---- */
+
+/*
+ * The kernel drops a signal that would kill or stop process 1 while its action is the default one (and those that are ignored by default), also while it is
+ * blocked: without a handler shutdown(8) (SIGINT, SIGUSR2 ...) and reboot(8) (SIGTSTP) are lost.  The handler never runs: the signals stay blocked and
+ * next_signal() takes them.
+ */
+static void
+caught(int sig __unused)
+{
+}
+
+static void
+catch_signals(void)
+{
+	static const int list[] = { SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, SIGTSTP, SIGINFO, SIGCHLD, SIGALRM, SIGEMT };
+	struct sigaction sa = { .sa_handler = caught };
+
+	sigfillset(&sa.sa_mask);
+	for (size_t i = 0; i < nitems(list); i++)
+		sigaction(list[i], &sa, NULL);
+}
 
 /* in the child: signals as a program expects them, a session of its own */
 static void
@@ -677,10 +699,15 @@ main(int argc, char **argv)
 	if (!dryrun) {
 		sigfillset(&all);
 		sigprocmask(SIG_SETMASK, &all, NULL);
+		catch_signals();
 		(void)setsid();
 		(void)setlogin("root");
 		umask(022);
 		(void)chdir("/");
+		/* the kernel gives process 1 no descriptor: 0, 1 and 2 must exist, or a later file takes their place */
+		for (int fd = 0; fd < 3; fd++)
+			if (fcntl(fd, F_GETFD) < 0)
+				(void)open("/dev/null", O_RDWR);
 		confd = open("/dev/console", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
 		logmsg("process 1%s", single ? ", single user" : "");
 	}
