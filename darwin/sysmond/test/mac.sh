@@ -16,7 +16,21 @@ sign apple
 # cannot be asked there, so ours is built with an entitlement of our own and only ours is asked
 apple=1
 st=0; "$C" >/dev/null 2>&1 || st=$?
-if [ $st = 137 ]; then apple=0; E=org.pearos.sysmond.client; sign own; fi
+if [ $st = 137 ]; then
+	apple=0; E=org.pearos.sysmond.client; sign own
+	st=0; "$C" >/dev/null 2>&1 || st=$?
+	if [ $st = 137 ]; then
+		# some hosted runners kill an ad-hoc signed program with our own entitlement too: no client can be run there.
+		# Say which signatures run, and do not pretend that sysmond was checked
+		for k in linker-signed adhoc-plain; do
+			P="$W/probe-$k"; rm -f "$P"; cp "$W/client-unentitled" "$P"
+			[ $k = adhoc-plain ] && codesign -s - -f "$P"
+			r=0; "$P" >/dev/null 2>&1 || r=$?; echo "probe $k: status $r"
+		done
+		echo "::warning::this runner kills every entitled ad-hoc client: sysmond was built but NOT checked here"
+		exit 0
+	fi
+fi
 clang -w -fblocks -DSERVICE="\"$L\"" -DENTITLEMENT="\"$E\"" "$H/../sysmond.c" "$H/../../common/csent.c" -o "$W/sysmond"
 printf '<plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string></array><key>MachServices</key><dict><key>%s</key><true/></dict></dict></plist>\n' "$L" "$W/sysmond" "$L" > "$W/job.plist"
 T=/private/tmp/$L.plist
