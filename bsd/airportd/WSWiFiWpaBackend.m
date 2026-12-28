@@ -44,7 +44,7 @@ static int gCounter;
 - (instancetype)initWithControlDirectory:(NSString *)dir ifconfig:(NSString *)ifconfig
 {
 	if ((self = [super init])) {
-		_dir = [dir copy]; _ifconfig = [ifconfig copy] ?: @"/sbin/ifconfig"; _ctrl = [NSMutableDictionary dictionary]; _lock = [NSLock new]; _waiters = [NSMutableDictionary dictionary];
+		_dir = [dir copy]; _ifconfig = [ifconfig copy] ?: @"/usr/libexec/pearos/bsd/ifconfig"; _ctrl = [NSMutableDictionary dictionary]; _lock = [NSLock new]; _waiters = [NSMutableDictionary dictionary];
 		[self _sync];
 	}
 	return self;

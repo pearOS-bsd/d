@@ -739,7 +739,7 @@ job_start(int idx, char **envp)
 		do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < 15);
 		for (k = 0; k < n; k++) gidstr[k] = t[n - 1 - k];
 		gidstr[n] = 0;
-		av[na++] = "/usr/sbin/chroot"; av[na++] = "-u"; av[na++] = j->user; av[na++] = "-g"; av[na++] = gidstr; av[na++] = "-G"; av[na++] = gidstr; av[na++] = "/";	/* -G: only the user's group, none of root's supplementary ones */
+		av[na++] = "/usr/libexec/pearos/bsd/chroot"; av[na++] = "-u"; av[na++] = j->user; av[na++] = "-g"; av[na++] = gidstr; av[na++] = "-G"; av[na++] = gidstr; av[na++] = "/";	/* -G: only the user's group, none of root's supplementary ones */
 	}
 	for (k = 0; k < j->nargs && na < 15; k++) av[na++] = j->args[k];
 	av[na] = 0;

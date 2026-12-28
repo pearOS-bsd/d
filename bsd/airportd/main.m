@@ -8,7 +8,7 @@ int main(int argc, char **argv)
 	@autoreleasepool {
 		const char *kind = getenv("WSBSD_WIFI_BACKEND"); struct stat st; const char *ctrl = getenv("WSBSD_WPA_CTRL") ?: "/var/run/wpa_supplicant";
 		BOOL wpa = !(kind && strcmp(kind, "sim") == 0); (void)st;
-		id<WSWiFiBackend> backend = wpa ? [[WSWiFiWpaBackend alloc] initWithControlDirectory: @(ctrl) ifconfig: @"/sbin/ifconfig"] : [[WSWiFiSimBackend alloc] init];
+		id<WSWiFiBackend> backend = wpa ? [[WSWiFiWpaBackend alloc] initWithControlDirectory: @(ctrl) ifconfig: @"/usr/libexec/pearos/bsd/ifconfig"] : [[WSWiFiSimBackend alloc] init];
 		WSAirportService *svc = [[WSAirportService alloc] initWithBackend: backend preferences: @(getenv("WSBSD_AIRPORT_PREFS") ?: "/Library/Preferences/com.apple.wifi.known-networks.plist")];
 		[svc startListening]; [[NSRunLoop currentRunLoop] run];
 	}
