@@ -6,6 +6,8 @@ Served: all of `RBSServiceLocalProtocol` of macOS 26.7.2 that a process which is
 
 `sh test/diff.sh` (on a Mac) runs `rbcli`, a client written on Apple's RunningBoardServices, against Apple's daemon and against this one and fails on any difference. 2026-12-24, macOS 26.7.2: 32 calls of a client without entitlements and 40 of an entitled client are identical. The entitled part needs a Mac that runs ad-hoc signed private entitlements (SIP off).
 
+A launch request starts the process as the caller, with the environment of the request and the launch context's arguments after the program's path (checked on pearOS with `LSOpenApplication` and two arguments, 2026-12-29).
+
 ## Known gaps
 
 * An assertion changes nothing in the scheduler: no jetsam priority, CPU/GPU role, App Nap or task suspension. These need kernel interfaces darwinator does not have.
