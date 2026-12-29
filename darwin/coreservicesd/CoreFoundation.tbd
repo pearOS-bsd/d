@@ -5,5 +5,5 @@ install-name:    '/System/Library/Frameworks/CoreFoundation.framework/Versions/A
 current-version: 1
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ _CFStringCreateWithCString, _CFDictionaryGetValue, _CFDictionarySetValue, _CFStringCompare, _CFStringGetCString, _CFRelease, _CFBooleanGetValue, _CFGetTypeID, _CFBooleanGetTypeID, _CFNumberGetTypeID, _CFStringGetTypeID, _CFDataGetTypeID, _CFStringCreateFromExternalRepresentation, _CFURLCreateWithString, _CFURLGetFileSystemRepresentation, _CFLocaleGetSystem, _CFLocaleGetIdentifier ]
+    symbols:         [ _CFStringCreateWithCString, _CFDictionaryGetValue, _CFDictionarySetValue, _CFStringCompare, _CFStringGetCString, _CFRelease, _CFBooleanGetValue, _CFGetTypeID, _CFBooleanGetTypeID, _CFNumberGetTypeID, _CFStringGetTypeID, _CFDataGetTypeID, _CFStringCreateFromExternalRepresentation, _CFURLCreateWithString, _CFURLGetFileSystemRepresentation, _CFLocaleGetSystem, _CFLocaleGetIdentifier, _CFNumberCreate, _CFArrayCreateMutable, _CFArrayAppendValue, _CFDictionaryCreate, _CFPropertyListCreateData, _CFDataGetLength, _CFDataGetBytePtr, _kCFTypeArrayCallBacks, _kCFTypeDictionaryKeyCallBacks, _kCFTypeDictionaryValueCallBacks, _CFDictionaryGetCount, _CFArrayGetCount, _CFArrayGetValueAtIndex, _CFNumberGetValue, _CFErrorGetCode, _CFErrorCopyUserInfo, _CFErrorGetDomain ]
 ...

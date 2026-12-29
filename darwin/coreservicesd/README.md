@@ -9,8 +9,8 @@ Plain C, raw Mach messages, no Apple header or code (same style as `../svc-stub`
 
 ## What it does (layout and the table of the routines: `research/docs/CORESERVICESD-WIRE.md`)
 Every routine of the four subsystems except ServerStatus 10051: the enumeration cache and the transactions of file operations (17036-17039), check-in, session uid, FindService, the shared universe with one
-record per mount and the node entries (non-ASCII names hashed as CarbonCore does), FileIDTree 17019-17035, CSSeed, the Cacheable routines (no factory is served: CarbonCore then builds its
-table itself).  Volumes follow mounts and unmounts.  The Dock and Finder of macOS behave the same on it as on the Mac's daemon, so the image runs it by default
+record per mount and the node entries (non-ASCII names hashed as CarbonCore does), FileIDTree 17019-17035, CSSeed, the Cacheable routines with the `FSReservation` factory (file name
+reservations; `ComponentMgr` and `CLVCacheable` are not served: CarbonCore then builds its table itself).  Volumes follow mounts and unmounts.  The Dock and Finder of macOS behave the same on it as on the Mac's daemon, so the image runs it by default
 (`wsbsd_coreservicesd_enable` in iso `etc-rc.conf`: AUTO = ours, own, mac, NO).
 
 ## Tools (lab VM, own directory)
@@ -18,6 +18,8 @@ table itself).  Volumes follow mounts and unmounts.  The Dock and Finder of macO
 - `csd-selftest [UID]`: our coreservicesd (a thread) and `csd-univ` in one process: no launchd, no service name; a launchd of your own is not possible on a lab VM that already has one (darwinator keeps one bootstrap port).
 - `csd-capi`: Apple's own CarbonCore (`FSPathMakeRef`, `FSGetVolumeInfo`, `FSGetCatalogInfo`) against ours: `CSD_THREAD=1` runs our server in a thread under a service name registered for the pid (`bootstrap_register2`) that `CORESERVICESD_SERVICE_NAME` makes CarbonCore use; without it the call goes to the Mac's coreservicesd, to diff.
 - `compare-universe.sh REFERENCE`: diff of `csd-selftest` against a dump of Apple's daemon (`research/docs/csd-universe/apple.txt`).
+- `csd-resv`: `FSReservationCreateWithPath` / `Acquire` / `Relinquish` through Apple's CarbonCore; `test/resv-mac.sh` (CI, on a Mac) diffs ours against
+  the Mac's daemon.
 - `csd-probe`, `compare.sh`: the raw requests against two running daemons (below).
 
 ## Test: same client against Apple's and ours

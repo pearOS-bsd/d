@@ -15,3 +15,5 @@ $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-
 $LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-selftest" "$O/csd-selftest.o" "$O/csd-lib.o" "$O/csd-univ-lib.o" -L"$H" -lSystem "$H/CoreFoundation.tbd" "$H/IOKit.tbd" "$H/DiskArbitration.tbd" "$H/CoreServices.tbd" "$H/libicucore.tbd"
 $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/csd-capi.c" -o "$O/csd-capi.o"
 $LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-capi" "$O/csd-capi.o" "$O/csd-lib.o" -L"$H" -lSystem "$H/CoreServices.tbd" "$H/CoreFoundation.tbd" "$H/IOKit.tbd" "$H/DiskArbitration.tbd" "$H/libicucore.tbd"
+$CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/csd-resv.c" -o "$O/csd-resv.o"
+$LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-resv" "$O/csd-resv.o" -L"$H" -lSystem "$H/CoreServices.tbd" "$H/CoreFoundation.tbd"

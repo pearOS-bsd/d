@@ -391,6 +391,14 @@ static int cap_word(const char *path, const u8 *st, u32 *out_flags, u32 *attrs_o
 /* ---- IOKit and DiskArbitration: _FSNode_FillIOKitProperties, __GetIOKitDeviceTypeFromDeviceID, _FSNode_FillIOKitDiskImageProperties ---------------------------------------------- */
 typedef const void *cfref;
 extern cfref CFStringCreateWithCString(cfref alloc, const char *s, u32 enc);
+extern cfref CFNumberCreate(cfref alloc, long type, const void *v);
+extern cfref CFArrayCreateMutable(cfref alloc, long cap, const void *cb);
+extern void CFArrayAppendValue(cfref a, cfref v);
+extern cfref CFDictionaryCreate(cfref alloc, const cfref *k, const cfref *v, long n, const void *kcb, const void *vcb);
+extern cfref CFPropertyListCreateData(cfref alloc, cfref plist, long format, unsigned long options, cfref *err);
+extern long CFDataGetLength(cfref d);
+extern const u8 *CFDataGetBytePtr(cfref d);
+extern const char kCFTypeArrayCallBacks, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks;
 extern cfref CFDictionaryGetValue(cfref d, cfref k);
 extern void CFDictionarySetValue(cfref d, cfref k, cfref v);
 extern long CFStringCompare(cfref a, cfref b, u64 opts);
@@ -1296,6 +1304,98 @@ static void reply_no_data(u32 *r, u32 *q, u32 n)
 	w[2 + n] = (u32)-50;					/* after the n counts */
 }
 
+/* FSReservation, the cacheable factory 6 of CarbonCore (FSReservationCacheable in 26.7.2; research/docs/CORESERVICESD-WIRE.md): file names reserved by
+ * the processes of a session.  CacheableControl 1 = acquire (a PackedFSReservationInfo, big-endian words), 2 = relinquish (the 8 bytes acquire gave).
+ * Type 1 is shared (conflicts with type 2 only), type 2 exclusive (conflicts with both).  A conflict answers -47 with a binary property list
+ * { kFSReservationPidArray: [ pid ] }.  The reservations of a process that died are dropped. */
+#define RESV_HANDLE 6
+#define NRESV 512
+static struct resv { u32 sess, type, pid; u64 id; char path[1024]; } resvs[NRESV];
+static u64 resv_next = 0x1000;
+
+static u32 be32(const u8 *b) { return ((u32)b[0] << 24 | (u32)b[1] << 16 | (u32)b[2] << 8 | b[3]); }
+
+static const void *resv_conflicts(u32 sess_port, u32 type, const char *path, u64 *len, cfref *data)
+{
+	static cfref key;
+	cfref pids = 0, dict, value;
+	int i;
+
+	for (i = 0; i < NRESV; i++) {
+		struct resv *v = &resvs[i];
+		cfref n;
+		int pid;
+
+		if (!v->id || v->sess != sess_port || (type != 2 && v->type != 2) || !streq(v->path, path)) continue;
+		if (!pids) pids = CFArrayCreateMutable(0, 0, &kCFTypeArrayCallBacks);
+		pid = (int)v->pid;
+		n = CFNumberCreate(0, 9 /* int */, &pid);
+		CFArrayAppendValue(pids, n);
+		CFRelease(n);
+	}
+	if (!pids) return (0);
+	if (!key) key = K("kFSReservationPidArray");
+	value = pids;
+	dict = CFDictionaryCreate(0, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	*data = CFPropertyListCreateData(0, dict, 200 /* binary */, 0, 0);
+	CFRelease(dict);
+	CFRelease(pids);
+	*len = *data ? (u64)CFDataGetLength(*data) : 0;
+	return (*data ? CFDataGetBytePtr(*data) : (const void *)"");
+}
+
+/* the status of CacheableControl; *out / *outlen: what goes back out of line */
+static int resv_control(u32 sess_port, u32 pid, u32 cmd, const u8 *in, u32 len, const void **out_, u64 *outlen, cfref *data)
+{
+	static u64 given;
+	int i, slot = -1;
+
+	for (i = 0; i < NRESV; i++) if (resvs[i].id && kill((int)resvs[i].pid, 0) != 0 && *__error() == 3 /* ESRCH */) resvs[i].id = 0;
+	if (cmd == 2) {
+		u64 id;
+
+		if (len != 8) return (-50);
+		mcopy(&id, in, 8);
+		for (i = 0; i < NRESV; i++) if (id && resvs[i].id == id && resvs[i].sess == sess_port) { resvs[i].id = 0; return (0); }
+		return (-51);
+	}
+	if (cmd != 1) return (-4);
+	/* kind 3 (a path) is what FSReservationAcquire sends; anything else makes no reservation: success with nothing back (the client reports ioErr) */
+	if (len < 0x19 || be32(in) != 3) return (0);
+	{
+		u32 type = be32(in + 4), plen = be32(in + 0xc), z;
+		const char *path = (const char *)in + 0x18;
+		const void *c;
+
+		if (!plen || plen > 1024 || plen > len - 0x18) return (0);
+		for (z = 0; z < plen && path[z]; z++) ;
+		if (z == plen) return (0);
+		c = resv_conflicts(sess_port, type, path, outlen, data);
+		if (c) { *out_ = c; return (-47); }
+		if (type != 1 && type != 2) return (-50);
+		for (i = 0; i < NRESV; i++) if (!resvs[i].id) { slot = i; break; }
+		if (slot < 0) return (0);
+		resvs[slot].sess = sess_port; resvs[slot].type = type; resvs[slot].pid = pid;
+		mcopy(resvs[slot].path, path, z + 1);
+		given = resvs[slot].id = resv_next++;
+		*out_ = &given; *outlen = 8;
+		return (0);
+	}
+}
+
+static void reply_control(u32 *r, u32 *q, int status, const void *d, u64 len)
+{
+	u64 a = 0;
+	int i;
+
+	for (i = 0; i < 32; i++) r[i] = 0;
+	if (len && !mach_vm_allocate(mach_task_self_, &a, len, 1)) mcopy((void *)a, d, len); else len = 0;
+	r[0] = 0x80000012; r[1] = 0x3c; r[2] = q[2]; r[5] = q[5] + 100; r[6] = 1;
+	mcopy(r + 7, &a, 8); r[9] = a ? 0x01000101 : 0x01000100; r[10] = (u32)len;	/* out of line, given away */
+	r[12] = 1;									/* NDR */
+	r[13] = (u32)len; r[14] = (u32)status;
+}
+
 static u32 *
 reply_simple(u32 *r, u32 *q, u32 size, int kr)	/* header + NDR + return code, the rest zero */
 {
@@ -1975,10 +2075,10 @@ csd_serve(u32 port)
 			reply_simple(rep, buf, 0x24, size == want[id - 13004] ? 5 : -304);
 			break;
 		}
-		case 10011:				/* CreateCacheableFromFrameworkSymbol(factory, name): no factory is served here; the answer is success with no handle, as when Apple's findOrCreateCacheable gives none */
+		case 10011:				/* CreateCacheableFromFrameworkSymbol(factory, name): only factory 6 (FSReservation) is served; for the others the answer is success with no handle, as when Apple's findOrCreateCacheable gives none */
 			if (size != 0x128) { reply_simple(rep, buf, 0x24, -304); break; }
 			if (logon) { out("csd: cacheable factory "); hex(buf[9], 8); out(" name "); out((const char *)(buf + 10)); out("\n"); }
-			reply_simple(rep, buf, 0x28, 0); break;
+			reply_simple(rep, buf, 0x28, 0); if (buf[9] == 6) rep[9] = RESV_HANDLE; break;
 		case 10012:				/* CacheableFlushCache(handle): -50, no such cacheable */
 			if (size != 0x28) { reply_simple(rep, buf, 0x24, -304); break; }
 			reply_simple(rep, buf, 0x28, 0); rep[9] = (u32)-50; break;
@@ -1992,7 +2092,17 @@ csd_serve(u32 port)
 			u32 want = id == 10016 ? 0x44 : id == 10017 ? 0x140 : 0x6c, descs = id == 10018 ? 3 : 1;
 
 			if (!(buf[0] & 0x80000000u) || buf[6] != descs || size != want) { reply_simple(rep, buf, 0x24, -304); mach_msg(rep, 1, rep[1], 0, 0, 0, 0); mach_msg_destroy(buf); continue; }
-			reply_no_data(rep, buf, id == 10018 ? 3 : 1);
+			if (id == 10016 && buf[14] == RESV_HANDLE) {
+				u64 addr, outlen = 0;
+				const void *o = 0;
+				cfref data = 0;
+				int st;
+
+				mcopy(&addr, buf + 7, 8);
+				st = resv_control(buf[3], pid, buf[15], (const u8 *)addr, addr && buf[16] <= buf[10] ? buf[16] : 0, &o, &outlen, &data);
+				reply_control(rep, buf, st, o, outlen);
+				if (data) CFRelease(data);
+			} else reply_no_data(rep, buf, id == 10018 ? 3 : 1);
 			mach_msg(rep, 1, rep[1], 0, 0, 0, 0);
 			buf[2] = 0;				/* the reply right is used */
 			mach_msg_destroy(buf); continue;

@@ -20,3 +20,9 @@ jobs:
           strings out/coreservicesd | grep -q 'com.apple.CoreServices.coreservicesd'
       - name: The job plist is valid and has the Mac's service name
         run: python3 -c "import plistlib; d=plistlib.load(open('darwin/coreservicesd/launchd/com.apple.coreservicesd.plist','rb')); assert d['Label']=='com.apple.coreservicesd' and 'com.apple.CoreServices.coreservicesd' in d['MachServices']"
+  fsreservation-mac:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: FSReservation through Apple's CarbonCore, the Mac's coreservicesd against ours
+        run: sh darwin/coreservicesd/test/resv-mac.sh out
