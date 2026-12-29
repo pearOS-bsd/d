@@ -90,6 +90,10 @@ main(void)
 	before = announced_system;
 	CHECK(set(OBJ_SYSTEM, FOURCC('d', 'O', 'u', 't'), GLOB, &other, 4) == 0 && default_output == 1 && announced_system > before);
 	CHECK(set(OBJ_SYSTEM, FOURCC('d', 'O', 'u', 't'), GLOB, &mic, 4) != 0);	/* not an output */
+	/* as a Mac: no names on the system object, 'powh' is there, and an id that names nothing is no object */
+	CHECK(get(OBJ_SYSTEM, FOURCC('l', 'n', 'a', 'm'), GLOB) != 0 && get(OBJ_SYSTEM, FOURCC('a', 'm', 's', 't'), GLOB) != 0);
+	CHECK(get(OBJ_SYSTEM, FOURCC('p', 'o', 'w', 'h'), GLOB) == 0);
+	CHECK(get(9999, FOURCC('c', 'l', 'a', 's'), GLOB) != 0);
 	CHECK(get(OBJ_IOCONTEXT, FOURCC('g', 'r', 'i', 'd'), OUTP) == 0 && v.len == 56);
 	CHECK(get(OBJ_IOCONTEXT, FOURCC('g', 'r', 'i', 'd'), INPT) == 0 && v.len == 0);
 	CHECK(get(0x20, FOURCC('c', 'l', 'a', 's'), GLOB) == FOURCC('!', 'o', 'b', 'j'));

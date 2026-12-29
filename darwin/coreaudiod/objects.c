@@ -227,7 +227,7 @@ obj_class(u32 obj, u32 *cls, u32 *base)
 		}
 		return (1);
 	}
-	if (obj >= OBJ_IOCONTEXT) {
+	if (obj >= OBJ_IOCONTEXT && io_device(obj) >= 0) {
 		*cls = FOURCC('i', 'o', 'c', 't');
 		return (1);
 	}
@@ -271,8 +271,6 @@ system_get(struct address a, const void *qual, u32 qlen, struct value *v)
 	case FOURCC('s', 't', 'd', 'v'): return (put32(v, 0));
 	case FOURCC('v', 'e', 'r', 's'): return (put32(v, 1));	/* the client asks the server for the default devices only when the server has a version */
 	case FOURCC('m', 'l', 'k', 'f'): return (put32(v, 0));
-	case FOURCC('l', 'm', 'a', 'k'): return (puts_(v, "pearOS"));
-	case FOURCC('l', 'n', 'a', 'm'): return (puts_(v, ""));
 	case FOURCC('p', 'l', 'g', '#'):
 	case FOURCC('b', 'o', 'x', '#'):
 	case FOURCC('t', 'm', 'g', '#'):
@@ -284,7 +282,7 @@ system_get(struct address a, const void *qual, u32 qlen, struct value *v)
 	case FOURCC('s', 'e', 'r', 'v'):
 	case FOURCC('s', 'l', 'e', 'p'):
 	case FOURCC('u', 'n', 'l', 'd'):
-	case FOURCC('a', 'm', 's', 't'):
+	case FOURCC('p', 'o', 'w', 'h'):
 	case FOURCC('p', 'm', 'u', 't'): return (put32(v, 0));
 	case FOURCC('u', 'i', 'd', 'd'): return (put32(v, qual && qlen >= 2 ? device_with_uid(qual, qlen / 2) : 0));
 	}
@@ -299,6 +297,7 @@ device_get(int i, struct address a, struct value *v)
 	static const u32 chans[] = { 1, 2 };
 	u32 scope = *scope_of(d);
 	int mine = a.scope == SC_GLOBAL || a.scope == scope || a.scope == FOURCC('*', '*', '*', '*');
+	int sided = mine && a.scope != SC_GLOBAL;	/* volume, mute: on the device's own side only, as a Mac's */
 
 	switch (a.selector) {
 	case FOURCC('l', 'n', 'a', 'm'):
@@ -353,25 +352,39 @@ device_get(int i, struct address a, struct value *v)
 	case FOURCC('s', 'l', 'a', 'y'): {	/* AudioBufferList: the number of buffers and, for each, channels, bytes, a null pointer */
 		struct { u32 count, pad, channels, bytes; u64 data; } l = { 1, 0, CHANNELS, 0, 0 };
 
-		if (!mine)
-			return (put32(v, 0));
+		l.bytes = d->frames * 4 * CHANNELS;
+
+		if (a.scope == SC_GLOBAL)
+			break;
+		if (!mine) {		/* the other side: a list with no buffers */
+			u32 none[2] = { 0, 0 };
+
+			return (put(v, none, sizeof(none)));
+		}
 		return (put(v, &l, sizeof(l)));
+	}
+	case FOURCC('d', 'u', 'c', 'k'): {	/* the Mac's client asks whether the device has it before it ducks: 16 bytes, settable */
+		u32 none[4] = { 0, 0, 0, 0 };
+
+		if (a.scope != FOURCC('o', 'u', 't', 'p') || !sided)
+			break;
+		return (put(v, none, sizeof(none)));
 	}
 	case FOURCC('v', 'o', 'l', 'm'):
 	case FOURCC('v', 'm', 'v', 'c'):
-		if (!mine || a.element)		/* the main volume only, on the scope of the device */
+		if (!sided || a.element)		/* the main volume only, on the scope of the device */
 			break;
 		return (putf32(v, oss_volume(d->unit, d->input)));
 	case FOURCC('v', 'o', 'l', 'd'):
-		if (!mine || a.element)
+		if (!sided || a.element)
 			break;
 		return (putf32(v, (oss_volume(d->unit, d->input) - 1.0f) * 64.0f));
 	case FOURCC('v', 'd', 'b', '#'):
-		if (!mine || a.element)
+		if (!sided || a.element)
 			break;
 		{ struct range r = { -64.0, 0.0 }; return (put(v, &r, sizeof(r))); }
 	case FOURCC('m', 'u', 't', 'e'):
-		if (!mine || a.element)
+		if (!sided || a.element)
 			break;
 		return (put32(v, (u32)oss_mute(d->unit, d->input)));
 	}
@@ -487,6 +500,7 @@ obj_settable(u32 obj, struct address a)
 	case FOURCC('v', 'o', 'l', 'm'): case FOURCC('v', 'm', 'v', 'c'): case FOURCC('v', 'o', 'l', 'd'): case FOURCC('m', 'u', 't', 'e'):
 	case FOURCC('l', 'c', 's', 'v'): case FOURCC('l', 'c', 'd', 'v'): case FOURCC('b', 'c', 'v', 'l'):
 	case FOURCC('n', 's', 'r', 't'): case FOURCC('f', 's', 'i', 'z'): case FOURCC('s', 'f', 'm', 't'): case FOURCC('p', 'f', 't', ' '):
+	case FOURCC('d', 'u', 'c', 'k'):
 		return (obj != OBJ_SYSTEM);
 	}
 	return (0);
@@ -534,6 +548,11 @@ obj_set(u32 obj, struct address a, const void *data, u32 len)
 {
 	int part = PART_DEVICE, i = -1;
 	struct device *d = device_of(obj, &part);
+	static struct value probe;
+
+	/* a property the object does not have cannot be set, as on a Mac */
+	if (obj_get(obj, a, 0, 0, &probe) == ERR_WHO)
+		return (ERR_WHO);
 
 	if (obj == OBJ_SYSTEM)
 		return (obj_settable(obj, a) && len >= 4 ? set_default(a.selector, *(const u32 *)data) : 0);
