@@ -15,7 +15,7 @@ jobs:
         run: |
           export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
           sh darwin/coreservicesd/build.sh out
-          file out/coreservicesd out/csd-probe out/csd-univ out/csd-selftest out/csd-capi
+          file out/coreservicesd out/csd-probe out/csd-univ out/csd-selftest out/csd-capi out/csd-cache
           strings out/csd-capi | grep -q CORESERVICESD_SERVICE_NAME
           strings out/coreservicesd | grep -q 'com.apple.CoreServices.coreservicesd'
       - name: The job plist is valid and has the Mac's service name
@@ -26,3 +26,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: FSReservation through Apple's CarbonCore, the Mac's coreservicesd against ours
         run: sh darwin/coreservicesd/test/resv-mac.sh out
+      - name: Component Manager through Apple's CarbonCore, the Mac's coreservicesd against ours
+        run: sh darwin/coreservicesd/test/comp-mac.sh out-comp

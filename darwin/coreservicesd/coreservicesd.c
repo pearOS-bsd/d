@@ -1873,6 +1873,26 @@ static int trans_end(u32 pid, u32 id, u32 result)
 }
 
 #include "clv.h"
+#include "compmgr.h"
+
+/* the reply of CacheableGetDataWithDomains: the system, local and user arrays, out of line */
+static void reply_arrays(u32 *r, u32 *q, struct carr *a, struct carr *b, struct carr *c)
+{
+	struct carr *v[3] = { a, b, c };
+	int i;
+
+	for (i = 0; i < 32; i++) r[i] = 0;
+	r[0] = 0x80000012; r[1] = 0x64; r[2] = q[2]; r[5] = q[5] + 100; r[6] = 3;
+	r[19] = 0; r[20] = 1;							/* NDR */
+	for (i = 0; i < 3; i++) {
+		u64 len = v[i]->p ? 16 + (u64)v[i]->room * v[i]->size : 0, m = 0;
+
+		if (len && !mach_vm_allocate(mach_task_self_, &m, len, 1)) mcopy((void *)m, v[i]->p, len); else len = 0;
+		mcopy(r + 7 + 4 * i, &m, 8);
+		r[9 + 4 * i] = m ? 0x01000101 : 0x01000100; r[10 + 4 * i] = (u32)len;
+		r[21 + i] = (u32)len;
+	}
+}
 
 /* ServerStatus (10051): the diagnostics text, or with "-extended" an XML property list; only root is answered with data (scserver_ServerStatusWithResult_rpc) */
 extern int getpid(void);
@@ -2184,24 +2204,38 @@ csd_serve(u32 port)
 			reply_simple(rep, buf, 0x24, size == want[id - 13004] ? 5 : -304);
 			break;
 		}
-		case 10011:				/* CreateCacheableFromFrameworkSymbol(factory, name): factories 3 (CLVCacheable) and 6 (FSReservation) are served; for the others the answer is success with no handle, as when Apple's findOrCreateCacheable gives none */
+		case 10011:				/* CreateCacheableFromFrameworkSymbol(factory, name): factories 0 (ComponentMgr), 3 (CLVCacheable) and 6 (FSReservation) are served; for the others the answer is success with no handle, as when Apple's findOrCreateCacheable gives none */
 			if (size != 0x128) { reply_simple(rep, buf, 0x24, -304); break; }
 			if (logon) { out("csd: cacheable factory "); hex(buf[9], 8); out(" name "); out((const char *)(buf + 10)); out("\n"); }
 			reply_simple(rep, buf, 0x28, 0);
 			if (buf[9] == 6) rep[9] = RESV_HANDLE;
+			else if (buf[9] == 0) { comp_scan(); rep[9] = COMP_HANDLE; }
 			else if (buf[9] == 3) { if (!clv_table) clv_scan(); rep[9] = CLV_HANDLE; }
 			break;
 		case 10012:				/* CacheableFlushCache(handle): the lazy values are read again; -50 for no such cacheable */
 			if (size != 0x28) { reply_simple(rep, buf, 0x24, -304); break; }
 			reply_simple(rep, buf, 0x28, 0);
-			if (buf[8] == CLV_HANDLE && clv_table) clv_scan(); else rep[9] = (u32)-50;
+			if (buf[9] == CLV_HANDLE && clv_table) clv_scan();
+			else if (buf[9] == COMP_HANDLE && comp_scanned) comp_scan();
+			else rep[9] = (u32)-50;
 			break;
 		case 10013: case 10015:		/* CacheableGetData(handle, ...), ...WithDomains */
 			if (size != 0x2c) { reply_simple(rep, buf, 0x24, -304); break; }
-			if (id == 10013 && buf[8] == CLV_HANDLE) {	/* {handle, process options, kind}: kind 1 is the table */
+			if (id == 10013 && buf[9] == CLV_HANDLE) {	/* {process options, handle, kind}: kind 1 is the table */
 				if (buf[10] != 1) reply_control(rep, buf, -50, 0, 0);
 				else reply_control(rep, buf, clv_table ? 0 : -108, clv_table, clv_size);
 				break;
+			}
+			if (buf[9] == COMP_HANDLE && comp_scanned) {	/* {process options, handle, command} */
+				u32 what = buf[10] & 0xfffffff;
+
+				if (id == 10013) {
+					if (what == 2 && buf[10] >> 28 < COMP_ARCHS) reply_control(rep, buf, 0, comp_dates.p, 16 + (u64)comp_dates.room * comp_dates.size);
+					else reply_control(rep, buf, -50, 0, 0);
+					break;
+				}
+				if (comp_select(buf[10], 0)) { reply_arrays(rep, buf, comp_select(buf[10], 0), comp_select(buf[10], 1), comp_select(buf[10], 2)); break; }
+				reply_simple(rep, buf, 0x24, -50); break;
 			}
 			reply_no_data(rep, buf, id == 10013 ? 1 : 3); break;
 		case 10014:				/* CacheableGetDataWithStringKey(handle, key[256]) */
