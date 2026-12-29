@@ -42,7 +42,7 @@ jobs:
       - name: A killed job comes back on the same port (the source asks for the receive right back; the run-time test needs pearOS)
         run: |
           sh -n darwin/launchd/test/demand.sh
-          grep -q 'svc_keep(sv)' darwin/launchd/launchd.c
+          grep -q 'svc_keep(sv,' darwin/launchd/launchd.c
           grep -q '_mach_port_request_notification' darwin/launchd/libSystem.tbd
   demand-mac:
     # the same test against the Mac's own launchd: what ours is compared with
