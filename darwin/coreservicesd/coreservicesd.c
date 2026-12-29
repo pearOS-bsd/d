@@ -907,7 +907,7 @@ static void universe_sync(struct univ *U)
 /* A node entry is 0x28 bytes (the volume record itself is the entry of node 1): [0] hash | length, [1] reference of the name (not terminated), [2] previous and [3] next entry of the same
    directory (sorted by [0]), [4] flags (type in the low bits, 0x10000000 ASCII hash, 0x40000000 case-sensitive), [5] reference of the volume record, [6] reference of the first child
    (or of a node of the children tree), [7] file id.  The children of a directory are a chain sorted by [0]; Apple splits a chain of more than 16 entries into a tree by the top
-   nibbles of the hash (_InsertEntryInChildrenTree), which is not done here (CarbonCore reads both). */
+   nibbles of the hash (_InsertEntryInChildrenTree, below). */
 /* UTF-8 to UTF-16 as _CalculateHashValue and _CompareNames convert names: an ill-formed sequence becomes "?" and ends the name, at most 255 units */
 static u32 utf8_units(const u8 *s, u32 len, u16 *d)
 {
@@ -1011,32 +1011,97 @@ static u8 *node_by_id(struct univ *U, u8 *vrec, u32 id, u32 *refp)
 	if (refp) *refp = ref;
 	return (ref ? univ_addr(U, ref) : 0);
 }
-/* the child of the directory whose first-child word is *root; prev / next: the neighbours by hash order (references) */
-static u8 *find_child(struct univ *U, u32 *root, const u8 *name, u32 len, u32 hash, u32 flags, u32 *prevref, u32 *nextref)
+/* The children of a directory are one chain sorted by hash.  A first-child word (the slot) is the first entry, or with bit 31 a node of 16 slots indexed by the next nibble
+ * of the hash (_InsertEntryInChildrenTree); the slot of a node is the first entry of the chain with that prefix, or a further node.  At most 8 levels. */
+static u32 *slot_of(struct univ *U, u8 *parent, u32 hash, u32 *depth)
 {
-	u32 ref = *root, prev = 0;
+	u32 *slot = (u32 *)(parent + 0x18), d = 0;
+
+	while ((int)*slot < 0 && d < 8) {
+		u32 *n = (u32 *)univ_addr(U, *slot & 0x7fffffffu);
+
+		if (!n) break;
+		slot = &n[(hash >> (28 - 4 * d)) & 0xf];
+		d++;
+	}
+	if (depth) *depth = d;
+	return (slot);
+}
+/* the first entry of the chain below a slot */
+static u32 first_entry(struct univ *U, u32 ref, int depth)
+{
+	u32 i, r, *n;
+
+	if ((int)ref >= 0) return (ref);
+	n = depth < 8 ? (u32 *)univ_addr(U, ref & 0x7fffffffu) : 0;
+	for (i = 0; n && i < 16; i++) if (n[i] && (r = first_entry(U, n[i], depth + 1)) != 0) return (r);
+	return (0);
+}
+static u32 first_child(struct univ *U, u8 *dir) { return (first_entry(U, *(u32 *)(dir + 0x18), 0)); }
+static u8 *find_child(struct univ *U, u8 *parent, const u8 *name, u32 len, u32 hash, u32 flags)
+{
+	u32 ref = *slot_of(U, parent, hash, 0);
 
 	while (ref && (int)ref >= 0) {
 		u32 *e = (u32 *)univ_addr(U, ref);
 		const u8 *en;
 
-		if (!e) break;
-		if (hash < e[0]) break;
-		if (e[0] == hash && (((e[4] ^ flags) >> 28) & 1) == 0 && (en = (const u8 *)univ_addr(U, e[1])) != 0 && names_equal(en, e[0] & 0x3ff, name, len, flags)) {
-			if (prevref) *prevref = prev;
-			if (nextref) *nextref = e[3];
+		if (!e || hash < e[0]) break;
+		if (e[0] == hash && (((e[4] ^ flags) >> 28) & 1) == 0 && (en = (const u8 *)univ_addr(U, e[1])) != 0 && names_equal(en, e[0] & 0x3ff, name, len, flags))
 			return ((u8 *)e);
-		}
-		prev = ref;
 		ref = e[3];
 	}
-	if (prevref) *prevref = prev;
-	if (nextref) *nextref = ref;
 	return (0);
+}
+/* links the entry into the chain after the entries with a smaller or equal hash, and splits a slot that now has more than 16 entries with its prefix
+ * (at the top level the shift of Apple's 32-bit code is 32, which is 0: only equal hashes count there) */
+static void child_insert(struct univ *U, u8 *parent, u32 eref)
+{
+	u32 *e = (u32 *)univ_addr(U, eref), hash = e[0], depth = 0, *slot = slot_of(U, parent, hash, &depth);
+	u32 prev = 0, next = *slot ? *slot : first_child(U, parent), first[16], n = 0, i, ref;
+
+	if (*slot) prev = *(u32 *)(univ_addr(U, next) + 8);
+	while (next) {
+		u32 *x = (u32 *)univ_addr(U, next);
+
+		if (!x || hash < x[0]) break;
+		prev = next;
+		next = x[3];
+	}
+	e[2] = prev; e[3] = next;
+	if (prev) *(u32 *)(univ_addr(U, prev) + 0xc) = eref;
+	if (next) *(u32 *)(univ_addr(U, next) + 8) = eref;
+	if (!*slot || *slot == next) *slot = eref;
+	if (depth > 7) return;
+	for (i = 0; i < 16; i++) first[i] = 0;
+	for (ref = *slot; ref; ) {
+		u32 *x = (u32 *)univ_addr(U, ref);
+
+		if (!x || (x[0] ^ hash) >> (depth ? 32 - 4 * depth : 0)) break;
+		n++;
+		i = (x[0] >> (28 - 4 * depth)) & 0xf;
+		if (!first[i]) first[i] = ref;
+		ref = x[3];
+	}
+	if (n > 16) {
+		u32 nref = 0, *node = (u32 *)univ_alloc(U, 0x40, &nref);
+
+		if (!node) return;
+		mcopy(node, first, sizeof first);
+		*slot = nref | 0x80000000u;
+	}
+}
+static void node_unlink(struct univ *U, u8 *parent, u8 *node)
+{
+	u32 prev = *(u32 *)(node + 8), next = *(u32 *)(node + 0xc), *slot = slot_of(U, parent, *(u32 *)node, 0);
+
+	if (*slot && univ_addr(U, *slot) == node) *slot = next && slot_of(U, parent, *(u32 *)univ_addr(U, next), 0) == slot ? next : 0;
+	if (prev) *(u32 *)(univ_addr(U, prev) + 0xc) = next;
+	if (next) *(u32 *)(univ_addr(U, next) + 8) = prev;
 }
 /* the file id of a new entry: the system universe counts (+0xc4 of the volume record, from 2; 0x10 at least below the root), a user universe asks the system universe (_SystemFileIDAllocator) */
 static u8 *child_get(struct univ *U, u8 *vrec, u32 vref, u8 *parent, const u8 *name, u32 len, u32 opts, u32 hflags, int create, u32 *idout);
-static u8 *add_child(struct univ *U, u8 *vrec, u32 vref, u8 *parent, const u8 *name, u32 len, u32 hash, u32 flags, u32 prevref, u32 nextref, u32 opts, u32 hflags)
+static u8 *add_child(struct univ *U, u8 *vrec, u32 vref, u8 *parent, const u8 *name, u32 len, u32 hash, u32 flags, u32 opts, u32 hflags)
 {
 	u32 eref = 0, id, *slot;
 	u32 *e = (u32 *)univ_alloc(U, 0x28, &eref), *w[1];
@@ -1072,20 +1137,16 @@ static u8 *add_child(struct univ *U, u8 *vrec, u32 vref, u8 *parent, const u8 *n
 	}
 	e[7] = id;
 	*slot = eref;
-	/* _InsertEntryInChildrenTree */
-	e[2] = prevref; e[3] = nextref;
-	if (prevref) *(u32 *)(univ_addr(U, prevref) + 0xc) = eref;
-	if (nextref) *(u32 *)(univ_addr(U, nextref) + 0x8) = eref;
-	if (!prevref) *(u32 *)(parent + 0x18) = eref;
+	child_insert(U, parent, eref);
 	return ((u8 *)e);
 }
 /* _FileIDTree_GetChildIDFromNameInternal / one step of _FSNodeEntry_GetByRelativePath */
 static u8 *child_get(struct univ *U, u8 *vrec, u32 vref, u8 *parent, const u8 *name, u32 len, u32 opts, u32 hflags, int create, u32 *idout)
 {
-	u32 hf = 0, hash = name_hash(name, len, vol_case_sensitive(vrec), &hf), flags = opts | (hflags ? hf : 0), prev = 0, next = 0;
-	u8 *c = find_child(U, (u32 *)(parent + 0x18), name, len, hash, flags, &prev, &next);
+	u32 hf = 0, hash = name_hash(name, len, vol_case_sensitive(vrec), &hf), flags = opts | (hflags ? hf : 0);
+	u8 *c = find_child(U, parent, name, len, hash, flags);
 
-	if (!c && create) c = add_child(U, vrec, vref, parent, name, len, hash, flags, prev, next, opts, hflags);
+	if (!c && create) c = add_child(U, vrec, vref, parent, name, len, hash, flags, opts, hflags);
 	if (c && idout) *idout = *(u32 *)(c + 0x1c);
 	return (c);
 }
@@ -1631,7 +1692,7 @@ static int enum_update(struct univ *U, int vref, u32 dir, const char *name)
 /* depth-first search of the node with an id below `dir`: its parent, and the path of names from `dir` */
 static u8 *node_search(struct univ *U, u8 *dir, u32 id, u8 **parent, char *path, u32 len, u32 max, int depth)
 {
-	u32 ref = *(u32 *)(dir + 0x18);
+	u32 ref = first_child(U, dir);
 
 	if (depth > 64) return (0);
 	while (ref && (int)ref >= 0) {
@@ -1677,13 +1738,13 @@ static u8 *node_of_path(struct univ *U, u8 *v, const char *p, u8 **parent)
 	u8 *cur = node_by_id(U, v, 2, 0), *up = 0;
 
 	while (cur && *p) {
-		u32 len = 0, hf = 0, prev, next;
+		u32 len = 0, hf = 0;
 
 		while (p[len] && p[len] != '/') len++;
 		if (len) {
 			up = cur;
 			u32 h = name_hash((const u8 *)p, len, vol_case_sensitive(v), &hf);
-			cur = find_child(U, (u32 *)(cur + 0x18), (const u8 *)p, len, h, hf, &prev, &next);
+			cur = find_child(U, cur, (const u8 *)p, len, h, hf);
 		}
 		p += len;
 		while (*p == '/') p++;
@@ -1691,16 +1752,9 @@ static u8 *node_of_path(struct univ *U, u8 *v, const char *p, u8 **parent)
 	if (parent) *parent = up;
 	return (cur);
 }
-static void node_unlink(struct univ *U, u8 *parent, u8 *node)
-{
-	u32 prev = *(u32 *)(node + 8), next = *(u32 *)(node + 0xc);
-
-	if (prev) *(u32 *)(univ_addr(U, prev) + 0xc) = next; else *(u32 *)(parent + 0x18) = next;
-	if (next) *(u32 *)(univ_addr(U, next) + 8) = prev;
-}
 static void node_forget(struct univ *U, u8 *v, u8 *node, int depth)	/* the ids of an entry and of everything below it leave the id tree */
 {
-	u32 ref = *(u32 *)(node + 0x18), *slot;
+	u32 ref = first_child(U, node), *slot;
 
 	while (depth < 64 && ref && (int)ref >= 0) {
 		u8 *e = univ_addr(U, ref);
@@ -1715,7 +1769,7 @@ static void node_forget(struct univ *U, u8 *v, u8 *node, int depth)	/* the ids o
 /* a file operation that succeeded: without a second path the object is gone, with one it was renamed or moved; the entry keeps its id and children */
 static void object_changed(struct univ *U, int vref, const char *from, const char *to)
 {
-	u32 vr = 0, len, hf = 0, hash, prev = 0, next = 0, eref, nref = 0, at;
+	u32 vr = 0, len, hf = 0, hash, eref, nref = 0, at;
 	u8 *v = vol_of_vref(U, vref, &vr), *node, *parent = 0, *np, *nm;
 	const char *base = to;
 	static char dir[1024];
@@ -1724,7 +1778,8 @@ static void object_changed(struct univ *U, int vref, const char *from, const cha
 	{ long tv[2] = { 0, 0 }; gettimeofday(tv, 0); *(u32 *)(v + 0xdc) = (u32)tv[0]; *(u32 *)(v + 0xe0) = (u32)tv[1] * 1000; }
 	node = node_of_path(U, v, from, &parent);
 	if (!node || !parent) return;
-	eref = *(u32 *)(node + 8) ? *(u32 *)(univ_addr(U, *(u32 *)(node + 8)) + 0xc) : *(u32 *)(parent + 0x18);
+	eref = tree_find(U, (u32 *)(v + 0x28), *(u32 *)(node + 0x1c));
+	if (!eref) return;
 	if (!to || !*to) {
 		node_unlink(U, parent, node);
 		node_forget(U, v, node, 0);
@@ -1744,18 +1799,14 @@ static void object_changed(struct univ *U, int vref, const char *from, const cha
 	node_unlink(U, parent, node);
 	hash = name_hash((const u8 *)base, len, vol_case_sensitive(v), &hf);
 	{	/* an entry already under the new name is replaced */
-		u8 *old = find_child(U, (u32 *)(np + 0x18), (const u8 *)base, len, hash, hf, &prev, &next);
+		u8 *old = find_child(U, np, (const u8 *)base, len, hash, hf);
 
 		if (old && old != node) { node_unlink(U, np, old); node_forget(U, v, old, 0); }
-		find_child(U, (u32 *)(np + 0x18), (const u8 *)base, len, hash, hf, &prev, &next);
 	}
 	*(u32 *)node = hash;
 	*(u32 *)(node + 4) = nref;
 	*(u32 *)(node + 0x10) = (*(u32 *)(node + 0x10) & ~0x50000000u) | hf;
-	*(u32 *)(node + 8) = prev;
-	*(u32 *)(node + 0xc) = next;
-	if (prev) *(u32 *)(univ_addr(U, prev) + 0xc) = eref; else *(u32 *)(np + 0x18) = eref;
-	if (next) *(u32 *)(univ_addr(U, next) + 8) = eref;
+	child_insert(U, np, eref);
 }
 
 #define NTRANS 256
@@ -1821,6 +1872,38 @@ static int trans_end(u32 pid, u32 id, u32 result)
 	return (0);
 }
 
+#include "clv.h"
+
+/* ServerStatus (10051): the diagnostics text, or with "-extended" an XML property list; only root is answered with data (scserver_ServerStatusWithResult_rpc) */
+extern int getpid(void);
+extern cfref CFStringCreateWithFormat(cfref alloc, cfref options, cfref format, ...);
+extern cfref CFStringCreateExternalRepresentation(cfref alloc, cfref s, u32 enc, u8 loss);
+static u32 msgs_handled;
+
+static cfref status_data(const char *args)
+{
+	cfref f, s, d;
+	int pid = getpid(), n = (int)msgs_handled;
+
+	if (clv_has(args, "-extended")) {
+		cfref num[2], key[2], server, top, k;
+
+		num[0] = CFNumberCreate(0, 9, &pid); num[1] = CFNumberCreate(0, 9, &n);
+		key[0] = K("pid"); key[1] = K("ctMsgs");
+		server = CFDictionaryCreate(0, key, num, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		k = K("server");
+		top = CFDictionaryCreate(0, &k, &server, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		d = CFPropertyListCreateData(0, top, 100 /* XML */, 0, 0);
+		CFRelease(top); CFRelease(k); CFRelease(server); CFRelease(key[0]); CFRelease(key[1]); CFRelease(num[0]); CFRelease(num[1]);
+		return (d);
+	}
+	f = K("Server pid: %d, %d session messages\n    %d msgs handled\n");
+	s = CFStringCreateWithFormat(0, 0, f, pid, n, n);
+	d = CFStringCreateExternalRepresentation(0, s, 0 /* MacRoman */, '.');
+	CFRelease(s); CFRelease(f);
+	return (d);
+}
+
 /* the request loop on a receive right (the service port, checked in with launchd by main, or made by csd-selftest) */
 int
 csd_serve(u32 port)
@@ -1846,6 +1929,7 @@ csd_serve(u32 port)
 		uid = trailer[6]; pid = trailer[10];		/* audit token: euid = val[1], pid = val[5] (trailer: type, size, seqno, sender x2, then the token) */
 		if (logon) { out("csd: id "); hex(id, 8); out(" size "); hex(size, 8); out(" uid "); hex(uid, 8); out(" pid "); hex(pid, 8); out("\n"); }
 		if (buf[2] == 0) continue;
+		msgs_handled++;
 		switch (id) {
 		case 10050: {				/* ServerCheckin: the session of the caller's uid as a send right; flag 1 */
 			u32 sp = session_for_uid(uid);
@@ -1871,6 +1955,31 @@ csd_serve(u32 port)
 			reply_simple(rep, buf, 0x28, 0);
 			rep[9] = (streq(n, "FileIDTreeStorage") || streq(n, "CSSeed")) ? 0 : (u32)-50;
 			break;
+		}
+		case 10051: {				/* ServerStatus(arguments): reply reuses the layout of CacheableControl's: out-of-line data, its count, a flag byte */
+			u64 addr;
+
+			if (!(buf[0] & 0x80000000u) || buf[6] != 1 || size != 0x38 || ((const u8 *)buf)[0x27] != 1 || buf[10] != buf[13]) {
+				reply_simple(rep, buf, 0x24, -300);
+				mach_msg(rep, 1, rep[1], 0, 0, 0, 0); mach_msg_destroy(buf); continue;
+			}
+			mcopy(&addr, buf + 7, 8);
+			if (uid != 0 && trailer[8] != 0) reply_control(rep, buf, 0, 0, 0);	/* neither euid nor ruid root: no data, flag 0 */
+			else {
+				static char args[0x2000];
+				cfref d = 0;
+
+				if (buf[10] < 0x2000) {
+					if (buf[10]) mcopy(args, (const void *)addr, buf[10]);
+					args[buf[10]] = 0;
+					d = status_data(args);
+				}
+				reply_control(rep, buf, 1, d ? CFDataGetBytePtr(d) : 0, d ? (u64)CFDataGetLength(d) : 0);
+				if (d) CFRelease(d);
+			}
+			if (addr && buf[10]) mach_vm_deallocate(mach_task_self_, addr, buf[10]);
+			mach_msg(rep, 1, rep[1], 0, 0, 0, 0);
+			continue;
 		}
 		case 10053: {				/* UniverseDisconnect(uid): the connection of this process for that uid is released; flag 1 when there was one */
 			struct conn *c = conn_find(pid, buf[8]);
@@ -2075,15 +2184,25 @@ csd_serve(u32 port)
 			reply_simple(rep, buf, 0x24, size == want[id - 13004] ? 5 : -304);
 			break;
 		}
-		case 10011:				/* CreateCacheableFromFrameworkSymbol(factory, name): only factory 6 (FSReservation) is served; for the others the answer is success with no handle, as when Apple's findOrCreateCacheable gives none */
+		case 10011:				/* CreateCacheableFromFrameworkSymbol(factory, name): factories 3 (CLVCacheable) and 6 (FSReservation) are served; for the others the answer is success with no handle, as when Apple's findOrCreateCacheable gives none */
 			if (size != 0x128) { reply_simple(rep, buf, 0x24, -304); break; }
 			if (logon) { out("csd: cacheable factory "); hex(buf[9], 8); out(" name "); out((const char *)(buf + 10)); out("\n"); }
-			reply_simple(rep, buf, 0x28, 0); if (buf[9] == 6) rep[9] = RESV_HANDLE; break;
-		case 10012:				/* CacheableFlushCache(handle): -50, no such cacheable */
+			reply_simple(rep, buf, 0x28, 0);
+			if (buf[9] == 6) rep[9] = RESV_HANDLE;
+			else if (buf[9] == 3) { if (!clv_table) clv_scan(); rep[9] = CLV_HANDLE; }
+			break;
+		case 10012:				/* CacheableFlushCache(handle): the lazy values are read again; -50 for no such cacheable */
 			if (size != 0x28) { reply_simple(rep, buf, 0x24, -304); break; }
-			reply_simple(rep, buf, 0x28, 0); rep[9] = (u32)-50; break;
+			reply_simple(rep, buf, 0x28, 0);
+			if (buf[8] == CLV_HANDLE && clv_table) clv_scan(); else rep[9] = (u32)-50;
+			break;
 		case 10013: case 10015:		/* CacheableGetData(handle, ...), ...WithDomains */
 			if (size != 0x2c) { reply_simple(rep, buf, 0x24, -304); break; }
+			if (id == 10013 && buf[8] == CLV_HANDLE) {	/* {handle, process options, kind}: kind 1 is the table */
+				if (buf[10] != 1) reply_control(rep, buf, -50, 0, 0);
+				else reply_control(rep, buf, clv_table ? 0 : -108, clv_table, clv_size);
+				break;
+			}
 			reply_no_data(rep, buf, id == 10013 ? 1 : 3); break;
 		case 10014:				/* CacheableGetDataWithStringKey(handle, key[256]) */
 			if (size != 0x128) { reply_simple(rep, buf, 0x24, -304); break; }
@@ -2102,7 +2221,8 @@ csd_serve(u32 port)
 				st = resv_control(buf[3], pid, buf[15], (const u8 *)addr, addr && buf[16] <= buf[10] ? buf[16] : 0, &o, &outlen, &data);
 				reply_control(rep, buf, st, o, outlen);
 				if (data) CFRelease(data);
-			} else reply_no_data(rep, buf, id == 10018 ? 3 : 1);
+			} else if (id == 10016 && buf[14] == CLV_HANDLE) reply_control(rep, buf, -417, 0, 0);	/* CLVCacheable::Control */
+			else reply_no_data(rep, buf, id == 10018 ? 3 : 1);
 			mach_msg(rep, 1, rep[1], 0, 0, 0, 0);
 			buf[2] = 0;				/* the reply right is used */
 			mach_msg_destroy(buf); continue;

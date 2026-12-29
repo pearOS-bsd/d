@@ -55,8 +55,73 @@ static void dump(const char *what, u8 *p, u32 n)
 	}
 }
 
+/* a directory's entries live in one chain sorted by hash; above 16 entries Apple indexes the chain by a tree of hash nibbles (bit 31 of a reference: a 16-way node) */
+static u32 first_entry(u32 ref, int depth)
+{
+	u32 i, r;
+	u32 *n;
+
+	if ((int)ref >= 0 || depth > 8) return (ref);
+	n = (u32 *)addr_of(ref & 0x7fffffffu);
+	for (i = 0; n && i < 16; i++) if (n[i] && (r = first_entry(n[i], depth + 1)) != 0) return (r);
+	return (0);
+}
+static void show_tree(u32 ref, int depth)
+{
+	u32 i;
+	u32 *n;
+
+	if ((int)ref >= 0 || depth > 8) return;
+	n = (u32 *)addr_of(ref & 0x7fffffffu);
+	for (i = 0; n && i < 16; i++) if (n[i]) {
+		u32 *e = (int)n[i] >= 0 ? (u32 *)addr_of(n[i]) : 0;
+		out("    depth "); hex(depth, 1); out(" nibble "); hex(i, 1);
+		if (e) { out(" first hash "); hex(e[0], 8); }
+		out((int)n[i] < 0 ? " subtree\n" : "\n");
+		show_tree(n[i], depth + 1);
+	}
+}
+/* 40 entries below csdmany: the head reference of the directory, its tree and the chain */
+static void many(u32 *m, u8 *vr)
+{
+	u32 i, k, n, *e, ref, c = 0;
+	u8 *dir = 0;
+
+	for (k = 0; k < 40; k++) {
+		char path[] = "csdmany/f00";
+		u32 pl = 11;
+
+		path[9] = (char)('0' + k / 10); path[10] = (char)('0' + k % 10);
+		for (i = 0; i < 1024; i++) m[i] = 0; m[8] = uid; m[9] = 0xff9c; m[10] = 2; m[12] = pl + 1;
+		for (i = 0; i < pl; i++) ((char *)(m + 13))[i] = path[i];
+		rpc(m, sess, 0x38 + ((pl + 4) & ~3u), 17033, 0x1513);
+	}
+	ref = vr ? first_entry(*(u32 *)(addr_of(*(u32 *)(vr + 0x18)) + 0x18), 0) : 0;
+	for (n = 0; ref && n < 200; n++) {
+		e = (u32 *)addr_of(ref);
+		if (!e) break;
+		if ((e[0] & 0x3ff) == 7) { u8 *nm = addr_of(e[1]); if (nm && nm[0] == 'c' && nm[3] == 'm') dir = (u8 *)e; }
+		ref = e[3];
+	}
+	if (!dir) { out("csdmany not found\n"); return; }
+	out("csdmany head "); out((int)*(u32 *)(dir + 0x18) < 0 ? "tree\n" : "chain\n");
+	show_tree(*(u32 *)(dir + 0x18), 0);
+	ref = first_entry(*(u32 *)(dir + 0x18), 0);
+	while (ref && c < 100) {
+		u8 *nm;
+
+		e = (u32 *)addr_of(ref);
+		if (!e) break;
+		nm = addr_of(e[1]);
+		out("  "); hex(e[0], 8); out(" "); if (nm) for (i = 0; i < (e[0] & 0x3ff) && i < 8; i++) { char ch[2]; ch[0] = (char)nm[i]; ch[1] = 0; out(ch); }
+		out("\n"); ref = e[3]; c++;
+	}
+	out("entries "); hex(c, 4); out("\n");
+}
+
 /* addresses of a universe differ per run: print refs and the contents, with pointers into the universe not printed */
 #ifdef CSD_LIB
+int csd_univ_many;
 int csd_univ_run(u32 service, u32 u)
 #else
 int main(int argc, char **argv)
@@ -91,7 +156,7 @@ int main(int argc, char **argv)
 	if (kr || !(m[9] | m[10])) return (0);
 	H = (u64 *)(((u64)m[10] << 32) | m[9]);
 #ifndef CSD_LIB
-	if (argc > 3 && argv[3][0] != '/') {	/* scan: header-only requests for ids 17019 .. 17040: which ones answer, with what size */
+	if (argc > 3 && argv[3][0] != '/' && argv[3][0] != 'm') {	/* scan: header-only requests for ids 17019 .. 17040: which ones answer, with what size */
 		u32 id;
 
 		for (id = 17019; id < 17041; id++) {
@@ -165,7 +230,10 @@ int main(int argc, char **argv)
 		{
 			const char *path = "System/Library/CoreServices/Finder.app";
 #ifndef CSD_LIB
+			if (argc > 3 && argv[3][0] == 'm') { many(m, v ? addr_of(v) : 0); return (0); }
 			if (argc > 3) path = argv[3] + 1;	/* /a/path: the path to make entries of (below "/") */
+#else
+			if (csd_univ_many) { many(m, v ? addr_of(v) : 0); return (0); }
 #endif
 			u32 n = 0; while (path[n]) n++; n++;
 			u32 al = (n + 3) & ~3u, par, ref;
@@ -183,7 +251,7 @@ int main(int argc, char **argv)
 				u32 len = 0, c = 0;
 
 				while (p[len] && p[len] != '/') len++;
-				ref = *(u32 *)(cur + 0x18);
+				ref = first_entry(*(u32 *)(cur + 0x18), 0);
 				out("  chain below node "); hex(*(u32 *)(cur + 0x1c), 4); out(":");
 				cur = 0;
 				while (ref && (int)ref >= 0 && c < 8) {
