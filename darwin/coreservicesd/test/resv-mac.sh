@@ -24,5 +24,6 @@ trap 'launchctl bootout "$D/$NAME" 2>/dev/null || true' EXIT
 CORESERVICESD_SERVICE_NAME=$NAME "$O/csd-resv" > "$O/ours.txt"
 echo "== Apple's coreservicesd"; cat "$O/apple.txt"
 # our daemon must really have served the run
+echo "== ours"; cat "$O/ours.txt"; echo "== our log"; cat "$O/coreservicesd.log" 2>/dev/null || echo "(none)"; launchctl print "$D/$NAME" | grep -E "state|last exit|runs" || true
 grep -q 'csd: cacheable factory 00000006' "$O/coreservicesd.log" || { echo "FAIL: our daemon was not asked for the factory"; exit 1; }
 diff -u "$O/apple.txt" "$O/ours.txt" && echo "IDENTICAL"
