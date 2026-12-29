@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: CoreFoundation beside this checkout (the pasteboard core)
+        run: git clone -q --depth 1 https://github.com/pearOS-bsd/CoreFoundation "$GITHUB_WORKSPACE/../CoreFoundation"
       - name: Install clang and lld
         run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
       - name: Protocol core test (mock XPC)
@@ -24,6 +26,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: CoreFoundation beside this checkout (the pasteboard core)
+        run: git clone -q --depth 1 https://github.com/pearOS-bsd/CoreFoundation "$GITHUB_WORKSPACE/../CoreFoundation"
       - uses: actions/checkout@v4
         with: { repository: pearOS-bsd/CoreFoundation, path: cf }
       - run: |
@@ -38,6 +42,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: CoreFoundation beside this checkout (the pasteboard core)
+        run: git clone -q --depth 1 https://github.com/pearOS-bsd/CoreFoundation "$GITHUB_WORKSPACE/../CoreFoundation"
       - run: |
           mkdir -p "$RUNNER_TEMP/w"; cd darwin/pboard/test
           clang -fblocks -O1 -w -undefined dynamic_lookup -o "$RUNNER_TEMP/w/pbwire" pbwire.c ../pbcore.c -framework CoreFoundation

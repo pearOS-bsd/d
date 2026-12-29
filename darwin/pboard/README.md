@@ -2,7 +2,7 @@
 
 The pasteboard server of pearOS: Mach service `com.apple.pasteboard.1`, the daemon behind CFPasteboard / NSPasteboard (copy and paste, drag and drop, Services).  Wire compatible with Apple's `/usr/libexec/pboard` of macOS 26.7.2, which today runs from the cache disk (`launchd/com.apple.pboard.plist`); this one is the replacement that needs no Apple file (`launchd/com.apple.pboard.own.plist`).  Plain C, raw XPC, no Apple header.
 
-- `pbcore.c`: the protocol (header comment = the wire, from the decompiled client and server of CoreFoundation 5026.6.7.5).  `pboard.c`: the listener.
+- `pbcore.c`: includes CoreFoundation/src/CFPearPasteboardCore.c (sibling checkout), the protocol (header comment = the wire, from the decompiled client and server of CoreFoundation 5026.6.7.5).  `pboard.c`: the listener.
 - Compared with Apple's pboard on a live macOS 26.7.2 (2026-12-24) with CoreFoundation's `tests/parity/pasteboard.c` (all the calls Foundation,
   AppKit and HIServices make: copy and paste, several items, error codes, promises and their resolving, file promise records, batching,
   another process taking over): the same lines with Apple's CoreFoundation as client of either daemon.
