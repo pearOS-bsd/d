@@ -19,3 +19,5 @@ $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-
 $LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-resv" "$O/csd-resv.o" -L"$H" -lSystem "$H/CoreServices.tbd" "$H/CoreFoundation.tbd"
 $CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/csd-cache.c" -o "$O/csd-cache.o"
 $LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-cache" "$O/csd-cache.o" "$O/csd-lib.o" -L"$H" -lSystem "$H/CoreServices.tbd" "$H/CoreFoundation.tbd" "$H/IOKit.tbd" "$H/DiskArbitration.tbd" "$H/libicucore.tbd"
+$CC --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c "$H/csd-comp.c" -o "$O/csd-comp.o"
+$LD64 -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o "$O/csd-comp" "$O/csd-comp.o" -L"$H" -lSystem "$H/CoreServices.tbd"

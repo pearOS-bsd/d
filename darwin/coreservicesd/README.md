@@ -8,9 +8,10 @@ The Mac's `coreservicesd` is a 27 KB `main` that calls `_CoreServicesServerMain`
 Plain C, raw Mach messages, no Apple header or code (same style as `../svc-stub`): `sh build.sh OUT` gives `OUT/coreservicesd` and `OUT/csd-probe` (FreeBSD VM: clang + ld64.lld; CI: `CC=clang LD64=ld64.lld`).
 
 ## What it does (layout and the table of the routines: `research/docs/CORESERVICESD-WIRE.md`)
-Every routine of the four subsystems except ServerStatus 10051: the enumeration cache and the transactions of file operations (17036-17039), check-in, session uid, FindService, the shared universe with one
-record per mount and the node entries (non-ASCII names hashed as CarbonCore does), FileIDTree 17019-17035, CSSeed, the Cacheable routines with the `FSReservation` factory (file name
-reservations; `ComponentMgr` and `CLVCacheable` are not served: CarbonCore then builds its table itself).  Volumes follow mounts and unmounts.  The Dock and Finder of macOS behave the same on it as on the Mac's daemon, so the image runs it by default
+Every routine of the four subsystems: ServerStatus (root only; a subset of Apple's text and plist, no per-session dumps), the enumeration cache and the transactions of file operations (17036-17039), check-in, session uid, FindService, the shared universe with one
+record per mount and the node entries (non-ASCII names hashed as CarbonCore does), FileIDTree 17019-17035, CSSeed, the Cacheable routines with the three factories: `FSReservation` (file name
+reservations), `CLVCacheable` (the CarbonLazyValues table) and `ComponentMgr` (the components of `/System/Library/Components` and `/Library/Components`; without it a client
+registers no system component). Directories of more than 16 entries are split into a tree by the hash, as Apple's.  Volumes follow mounts and unmounts.  The Dock and Finder of macOS behave the same on it as on the Mac's daemon, so the image runs it by default
 (`wsbsd_coreservicesd_enable` in iso `etc-rc.conf`: AUTO = ours, own, mac, NO).
 
 ## Tools (lab VM, own directory)
@@ -20,6 +21,8 @@ reservations; `ComponentMgr` and `CLVCacheable` are not served: CarbonCore then 
 - `compare-universe.sh REFERENCE`: diff of `csd-selftest` against a dump of Apple's daemon (`research/docs/csd-universe/apple.txt`).
 - `csd-resv`: `FSReservationCreateWithPath` / `Acquire` / `Relinquish` through Apple's CarbonCore; `test/resv-mac.sh` (CI, on a Mac) diffs ours against
   the Mac's daemon.
+- `csd-comp`: Apple's Component Manager (`FindNextComponent`, `OpenDefaultComponent`); `test/comp-mac.sh` (CI, on a Mac) diffs ours against the Mac's daemon.
+- `csd-cache [SERVICE [FILE [comp]]]`: the cacheable requests of CarbonCore's client and ServerStatus, raw; no SERVICE (or "") = our server in a thread; FILE receives the tables.  Apple's 26.7.2 daemon exits on a cacheable handle it does not know.
 - `csd-probe`, `compare.sh`: the raw requests against two running daemons (below).
 
 ## Test: same client against Apple's and ours
