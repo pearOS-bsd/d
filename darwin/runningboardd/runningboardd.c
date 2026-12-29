@@ -40,7 +40,7 @@ extern int xpc_connection_get_pid(xpc_object_t c);
 extern unsigned int xpc_connection_get_euid(xpc_object_t c);
 extern void xpc_connection_get_audit_token(xpc_object_t c, void *token);
 extern void *xpc_get_type(xpc_object_t o);
-extern const struct _xpc_type_s _xpc_type_connection, _xpc_type_dictionary;
+extern const struct _xpc_type_s _xpc_type_connection, _xpc_type_dictionary, _xpc_type_array;
 extern dq dispatch_queue_create(const char *label, void *attr);
 extern void dispatch_main(void);
 extern long write(int fd, const void *buf, unsigned long n);
@@ -59,6 +59,7 @@ extern void free(void *p);
 
 extern int fork(void);
 extern char *getenv(const char *name);
+extern void *calloc(unsigned long n, unsigned long size);
 extern int execve(const char *path, char *const argv[], char *const envp[]);
 extern void _exit(int status) __attribute__((noreturn));
 extern int setuid(unsigned int uid);
@@ -306,7 +307,7 @@ join(const char *a, const char *sep, const char *b)
 
 /*
  * A new process for an application (what Launch Services asks when an application is opened from the Dock or the Finder; the request as captured on pearOS: _context has
- * __overrideExecutablePath, __additionalEnvironment, _identity {_applicationJobLabel}).  The Mac's runningboardd hands the job to launchd; our launchd takes no jobs while it runs, so the
+ * __overrideExecutablePath, __additionalEnvironment, _identity {_applicationJobLabel}; _arguments, an array of strings without the program's own name, when the caller gives some).  The Mac's runningboardd hands the job to launchd; our launchd takes no jobs while it runs, so the
  * process is made here: as the user who asked (the audit identity of the connection, never one named in the request), with the environment of the request and the window server's socket, in a
  * session of its own; its pid goes into the job's pid file, which gives it the identity of a launchd job (handshake).  Returns the pid, 0 when nothing was started.
  */
@@ -318,7 +319,9 @@ spawn_application(xpc_object_t peer, xpc_object_t cx)
 	xpc_object_t env = xpc_dictionary_get_value(cx, "__additionalEnvironment"), id = xpc_dictionary_get_value(cx, "_identity");
 	unsigned int uid = xpc_connection_get_euid(peer);
 	struct rb_passwd *pw = getpwuid(uid);
-	char *argv[2], *user, *home;
+	xpc_object_t args = xpc_dictionary_get_value(cx, "_arguments");
+	char **argv, *user, *home;
+	unsigned long na = args && xpc_get_type(args) == (void *)&_xpc_type_array ? xpc_array_get_count(args) : 0, k_arg, nargv = 1;
 	__block int n = 0;
 	int pid, i;
 
@@ -344,7 +347,14 @@ spawn_application(xpc_object_t peer, xpc_object_t cx)
 	if (libs && !haslibs && n < 250) envp[n++] = join("DYLD_LIBRARY_PATH", "=", libs);
 	envp[n++] = join("WS_SOCKET", "=", "/var/run/WindowServer.sock");	/* pearOS: where the window server of this machine listens; a later one wins over one of the request */
 	envp[n] = 0;
-	argv[0] = (char *)path; argv[1] = 0;
+	/* the strings stay those of the request, which lives until the process has been started */
+	if (na > 4096 || !(argv = calloc(na + 2, sizeof *argv))) { out("runningboardd: launch request with too many arguments\n"); return 0; }
+	argv[0] = (char *)path;
+	for (k_arg = 0; k_arg < na; k_arg++) {
+		const char *v = xpc_string_get_string_ptr(xpc_array_get_value(args, k_arg));
+		if (v) argv[nargv++] = (char *)v;
+	}
+	argv[nargv] = 0;
 	/* the standard descriptors of the application: nothing to read, its messages to one log (opened here, by root; an application whose 0..2 are closed would get them for the first files it opens) */
 	int nul = open("/dev/null", 2 /* O_RDWR */), log = open("/var/log/applications.log", 0x209 /* O_WRONLY | O_CREAT | O_APPEND */, 0644);
 	/* the groups are looked up here: between fork and execve only system calls (initgroups asks opendirectory over Mach, which a forked child cannot: it waited for ever) */
@@ -362,7 +372,7 @@ spawn_application(xpc_object_t peer, xpc_object_t cx)
 	if (nul >= 0) close(nul);
 	if (log >= 0) close(log);
 	for (i = 0; i < n; i++) free(envp[i]);
-	free(user); free(home);
+	free(user); free(home); free(argv);
 	if (pid <= 0) { out("runningboardd: fork failed\n"); return 0; }
 	if (label) {
 		char *base = join("/var/run/pearos-jobs/", "", label), *file = base ? join(base, "", ".pid") : 0, num[16], rev[16];
