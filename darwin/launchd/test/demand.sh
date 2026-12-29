@@ -17,12 +17,14 @@ P
 }
 job $W/a.plist $S.a ""
 job $W/b.plist $S.b "<key>KeepAlive</key><true/>"
+job $W/c.plist $S.c ""
+sed "s|<key>$S.c</key><true/>|<key>$S.c</key><dict><key>ResetAtClose</key><true/></dict>|" $W/c.plist > $W/c.tmp && mv $W/c.tmp $W/c.plist
 if [ "$2" = mac ]; then
 	U=gui/$(id -u)
-	for n in a b; do launchctl bootstrap $U $W/$n.plist || exit 1; done
+	for n in a b c; do launchctl bootstrap $U $W/$n.plist || exit 1; done
 	run() { "$D/demand" "$@"; }
 else
-	daemon -f -p $W/launchd.pid -o $W/launchd.log $D/launchd -D $W/state $W/a.plist $W/b.plist
+	daemon -f -p $W/launchd.pid -o $W/launchd.log $D/launchd -D $W/state $W/a.plist $W/b.plist $W/c.plist
 	i=0; while [ $i -lt 40 ] && ! grep -q "serving the bootstrap" $W/launchd.log 2>/dev/null; do sleep 0.25; i=$((i + 1)); done
 	run() { $D/bsexec -p $(cat $W/launchd.pid) $D/demand "$@"; }
 fi
@@ -31,8 +33,12 @@ for t in "client $S.a" "queued $S.a" "client $S.b" "queued $S.b"; do
 	echo "$out" | sed 's/^/     | /'
 	sleep 2
 done
+# ResetAtClose: the port dies with the job, the client sees a dead name
+out=$(run client $S.c 2>&1)
+if echo "$out" | grep -q "dead name 1"; then echo "ok   ResetAtClose: dead name"; else echo "FAIL ResetAtClose"; fail=1; fi
+echo "$out" | sed 's/^/     | /'
 if [ "$2" = mac ]; then
-	for n in a b; do launchctl bootout $U/$S.$n; done
+	for n in a b c; do launchctl bootout $U/$S.$n; done
 else
 	kill $(cat $W/launchd.pid)
 	sed 's/^/     launchd | /' $W/launchd.log | tail -30

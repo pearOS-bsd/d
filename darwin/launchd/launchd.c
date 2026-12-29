@@ -339,6 +339,18 @@ domain_of(u32 pid)
 	return ("System");
 }
 
+static void
+domain_add(int pid, const char *dm)
+{
+	int i, q;
+
+	for (i = 0; i < 32 && jobs[i].pid; i++) ;
+	if (i == 32) return;
+	jobs[i].pid = pid;
+	for (q = 0; dm[q] && q < 15; q++) jobs[i].domain[q] = dm[q];
+	jobs[i].domain[q] = 0;
+}
+
 struct svc { int used, own, pre, claimed, job, hidden, dom; char name[96]; u32 port; int hsp; int kept, reset; };	/* kept: the receive right comes back when the job lets go of it (the port stays, see svc_keep); reset: ResetAtClose, the port dies with the job; hsp: the HostSpecialPort number (0: none); job: index in ljobs + 1 (0: none); hidden: HideUntilCheckIn (not found by a look-up before the check-in) */		/* pre: made at the start (the MachServices of a plist without HideUntilCheckIn: look-ups work before the check-in) */
 static struct svc svcs[256];
 static void demand_tick(char **envp);
@@ -467,7 +479,7 @@ pid_path(char *buf, int max, const char *label)
  * started through chroot(8) -u -g / (in the foreground, the same pid); a check-in for one of its names is accepted from that user's processes).
  */
 /* 2026-12-19: paths of 160 bytes cut the program path of a deep XPC service (HIServices .../XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/... is 203): chroot then ran the .xpc directory (Permission denied) and the access(X_OK) check passed on the cut path. */
-struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][320]; int nenv; char out[320], err[320]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; };
+struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][320]; int nenv; char out[320], err[320]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; int checkedin, cmdline; };	/* checkedin: the running instance has checked in a name; cmdline: a program of the command line, not a property list */
 /* The slots 0 .. JSTATIC-1 are the jobs of the plists (nljobs of them); JSTATIC .. NJOBS-1 are the instances of an XPC service with _MultipleInstances (WebKit's WebContent, Networking, GPU):
  * each look-up of the service by its bundle identifier (0x324) starts a new process with a port of its own (isinst, tmpl = the job it is a copy of, iport = its port). */
 #define	JSTATIC	128
@@ -697,10 +709,15 @@ hsp_register(struct svc *s, int which)
  * to the demand nature of the job"), ask for it back: when the job ends or destroys it, the right returns with the queued messages (MACH_NOTIFY_PORT_DESTROYED), the send
  * rights of the clients stay good, and the next message starts the job again (demand_tick).  Without the kernel's answer (an old darwinator) the port dies as before. */
 static void
-svc_keep(struct svc *s)
+svc_keep(struct svc *s, u32 pid)
 {
 	u32 prev = 0;
+	int i;
 
+	for (i = 0; !s->job && i < nljobs; i++)		/* a name of the fixed list or of no plist: the program of the command line that checks it in is its job from now on */
+		if (ljobs[i].cmdline && ljobs[i].pid == (int)pid) { s->job = i + 1; s->pre = 1; }
+	if (s->job)
+		ljobs[s->job - 1].checkedin = 1;
 	if (s->job && !s->reset && mach_port_request_notification(mach_task_self_, s->port, 69, 0, pd_port, 21 /* MAKE_SEND_ONCE */, &prev) == 0)
 		s->kept = 1;
 }
@@ -728,6 +745,7 @@ job_fail_ports(int idx)
 {
 	int i, any = 0;
 
+	if (ljobs[idx].checkedin) return;
 	for (i = 0; i < 256; i++) if (svcs[i].used && svcs[i].job == idx + 1 && svcs[i].claimed) any = 1;
 	if (any) return;
 	for (i = 0; i < 256; i++) {
@@ -794,7 +812,10 @@ job_start(int idx, char **envp)
 		}
 	}
 	j->pid = j->started ? pid : 0;
+	j->checkedin = 0;
 	j->started_at = time(0); j->restart_at = 0;
+	if (j->started && j->cmdline)
+		domain_add(pid, j->nargs > 1 && same(j->args[j->nargs - 1], "agent") ? "Aqua" : "System");
 	if (j->started && !j->isinst) {	/* the spawned process is the job's (chroot execs it) */
 		int fd = open(pidfile, 0x1 | 0x200 | 0x400, 0644), n = 0;	/* O_WRONLY | O_CREAT | O_TRUNC */
 		char b[16]; unsigned int v = (unsigned int)pid;
@@ -1195,7 +1216,7 @@ main(int argc, char **argv, char **envp)
 			if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0) {
 				struct svc *ps = svc_add(pre[pi], pp, 0, 0);
 
-				if (ps) ps->pre = 1;
+				if (ps) { ps->pre = 1; ps->reset = same(pre[pi], "com.apple.iohideventsystem"); }	/* ResetAtClose on a Mac: clients learn of a restart by the port's death */
 			}
 		}
 	}
@@ -1212,8 +1233,8 @@ main(int argc, char **argv, char **envp)
 			given[i] = 0; progs = given;
 		}
 		for (i = 0; i < n && progs[i]; i++) {
-			int pid = 0, na = 0, k;
-			char buf[256], *av[8];
+			int na = 0, k;
+			char buf[256];
 
 			/* options (an argument that starts with a dash): -s the plists that follow are loaded into the system domain (the default), -u UID into user/UID, -g UID into gui/UID;
 			 * -D DIR the directory of the pid files of the jobs (default /var/run/pearos-jobs: two launchds must not share it) */
@@ -1238,27 +1259,25 @@ main(int argc, char **argv, char **envp)
 			for (k = 0; progs[i][k] && k < 255; k++) buf[k] = progs[i][k];
 			buf[k] = 0;
 			if (k > 6 && same(buf + k - 6, ".plist")) { job_load(buf); continue; }	/* a launchd property list: a job */
-			for (k = 0; buf[k] && na < 7; ) {		/* "path arg arg": the words are separated by spaces */
-				av[na++] = &buf[k];
-				while (buf[k] && buf[k] != ' ') k++;
-				if (buf[k] == ' ') buf[k++] = 0;
-			}
-			av[na] = 0;
-			if (posix_spawn(&pid, av[0], 0, 0, av, envp) == 0) {
-				int j;
+			{		/* "path arg arg": the words are separated by spaces.  A job like any other, started at load and again after an exit that failed */
+				struct ljob *j = &ljobs[nljobs];
+				int q, base = 0;
 
-				for (j = 0; j < 32 && jobs[j].pid; j++) ;
-				if (j < 32) {
-					const char *dm = na > 1 && same(av[na - 1], "agent") ? "Aqua" : "System";
-					int q;
-
-					jobs[j].pid = pid;
-					for (q = 0; dm[q]; q++) jobs[j].domain[q] = dm[q];
-					jobs[j].domain[q] = 0;
+				if (nljobs >= JSTATIC) { out("launchd: cannot start "); out(progs[i]); out("\n"); continue; }
+				for (k = 0; buf[k] && na < 7; na++) {
+					for (q = 0; buf[k] && buf[k] != ' ' && q < (int)sizeof(j->args[0]) - 1; ) j->args[na][q++] = buf[k++];
+					j->args[na][q] = 0;
+					while (buf[k] == ' ') k++;
 				}
-				out("launchd: started "); out(progs[i]); out("\n");
+				if (na == 0 || access(j->args[0], 1 /* X_OK */) != 0) { out("launchd: cannot start "); out(progs[i]); out("\n"); continue; }
+				j->nargs = na;
+				for (q = 0; j->args[0][q]; q++) if (j->args[0][q] == '/') base = q + 1;
+				for (q = 0; j->args[0][base + q] && q < (int)sizeof(j->label) - 3; q++) j->label[q] = j->args[0][base + q];
+				if (na > 1) { j->label[q++] = '.'; j->label[q++] = (char)('0' + nljobs % 10); }	/* lsd-stub runs twice */
+				j->label[q] = 0;
+				j->uid = (int)getuid(); j->cmdline = 1; j->runatload = 1; j->keepalive = 2; j->throttle = 10;
+				nljobs++;
 			}
-			else { out("launchd: cannot start "); out(progs[i]); out("\n"); }
 		}
 	}
 	{
@@ -1533,7 +1552,7 @@ main(int argc, char **argv, char **envp)
 
 					if ((rt == 0xce || rt == 0x325) && sv != 0 && sv->pre && !sv->claimed && (sv->job == 0 || tr_uid(&rq.h) == 0 || (int)tr_uid(&rq.h) == ljobs[sv->job - 1].uid)) {	/* a job's name: its user only */	/* the check-in of a service that was made at the start: the receive right goes to it */
 						sv->claimed = 1;
-						svc_keep(sv);
+						svc_keep(sv, trailer_of(&rq.h)[10]);
 						reply_port(&rq.h, sv->port, 16);
 						continue;
 					}
@@ -1549,7 +1568,7 @@ main(int argc, char **argv, char **envp)
 								out("launchd:   check-in again (the previous instance exited)\n");
 								sv->port = p; sv->claimed = 1;
 								hsp_register(sv, sv->hsp);
-								svc_keep(sv);
+								svc_keep(sv, trailer_of(&rq.h)[10]);
 								reply_port(&rq.h, sv->port, 16);
 								continue;
 							}

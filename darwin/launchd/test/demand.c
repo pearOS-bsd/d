@@ -3,7 +3,8 @@
  * (no header: libSystem.tbd).  test/demand.sh runs it.  BSD-2-Clause, pearOS.
  *   demand server NAME [exit]   the job: checks NAME in and answers every request with its pid (exit: ends after one answer)
  *   demand client NAME          looks NAME up once, asks, kills the server, asks again on the SAME send right
- *   demand queued NAME          as client, but looks at the port type only after the answer (the request is sent right after the kill) */
+ *   demand queued NAME          as client, but looks at the port type only after the answer (the request is sent right after the kill)
+ *   demand poke NAME PID        any job of the system: takes NAME's port, kills PID, sends an empty message on the SAME send right (that must start the job again) */
 typedef unsigned int u32;
 struct msg { u32 bits, size, remote, local, voucher; int id; int pid; char trailer[80]; };
 extern u32 mach_task_self_, bootstrap_port;
@@ -65,6 +66,18 @@ main(int argc, char **argv)
 	kr = bootstrap_look_up(bootstrap_port, argv[2], &svc);
 	printf("look-up 0x%x\n", kr);
 	if (kr) return (1);
+	if (same(argv[1], "poke")) {
+		struct msg m = { 0 };
+
+		for (pid = 0; argc > 3 && *argv[3]; argv[3]++) pid = pid * 10 + *argv[3] - '0';
+		if (pid > 1) kill(pid, 9);
+		sleep(2);
+		mach_port_type(mach_task_self_, svc, &ty);
+		m.bits = 19; m.size = 24; m.remote = svc; m.id = 4242;
+		kr = mach_msg(&m, 1 | 0x10, 24, 0, 0, 3000, 0);
+		printf("after the kill: dead name %d, send 0x%x\n", (ty & 0x100000) != 0, kr);
+		return ((ty & 0x100000) != 0 || kr != 0);
+	}
 	if ((pid = ask(svc, "first")) <= 0) return (1);
 	kill(pid, 9);
 	if (!same(argv[1], "queued")) {

@@ -13,9 +13,9 @@
 	<key>MachServices</key>
 	<dict>
 		<key>com.apple.audio.audiohald</key>
-		<true/>
+		<dict><key>ResetAtClose</key><true/></dict>
 		<key>com.apple.audio.coreaudiod</key>
-		<true/>
+		<dict><key>ResetAtClose</key><true/></dict>
 	</dict>
 </dict>
 </plist>
