@@ -10,7 +10,8 @@ Plain C, raw Mach messages, no Apple header or code (same style as `../svc-stub`
 ## What it does (layout and the table of the routines: `research/docs/CORESERVICESD-WIRE.md`)
 Every routine of the four subsystems: ServerStatus (root only; a subset of Apple's text and plist, no per-session dumps), the enumeration cache and the transactions of file operations (17036-17039), check-in, session uid, FindService, the shared universe with one
 record per mount and the node entries (non-ASCII names hashed as CarbonCore does), FileIDTree 17019-17035, CSSeed, the Cacheable routines with the three factories: `FSReservation` (file name
-reservations), `CLVCacheable` (the CarbonLazyValues table) and `ComponentMgr` (the components of `/System/Library/Components` and `/Library/Components`; without it a client
+reservations), `CLVCacheable` (the CarbonLazyValues table) and `ComponentMgr` (the components of `/System/Library/Components` and `/Library/Components`, and those of each user's
+`~/Library/Components`, which the client scans and pushes; without it a client
 registers no system component). Directories of more than 16 entries are split into a tree by the hash, as Apple's.  Volumes follow mounts and unmounts.  The Dock and Finder of macOS behave the same on it as on the Mac's daemon, so the image runs it by default
 (`wsbsd_coreservicesd_enable` in iso `etc-rc.conf`: AUTO = ours, own, mac, NO).
 
