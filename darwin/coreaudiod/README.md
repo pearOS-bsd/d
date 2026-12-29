@@ -4,6 +4,7 @@ The audio daemon of pearOS: it serves `com.apple.audio.audiohald` with the MIG m
 
 ## What it does
 * Devices: every card of `sound(4)` is an output device and, when it records, an input device (`/dev/sndstat`, rescanned: a plugged USB card appears); the default ones can be changed by a client.  Ids, classes and sizes as a Mac answers (`objects.c`).
+* The same answers to the cache's client and to our framework ([`CoreAudio`](https://github.com/pearOS-bsd/CoreAudio), `tests/pearos/run.sh`), and as a Mac's daemon where that test found a difference (2026-12-29: no names on the system object, `'powh'`, no object for an id that names nothing, `'who?'` for setting an unknown property, `'duck'`, volume and mute on the device's own side only).  The test kernel needs a `darwinator` with `io_service_add_notification`: without it the cache's client dies at its first IO.
 * Volume and mute of each through its mixer (`oss.c`), with the listeners told (the Mac's message 1010500, `notify.c`), also when another program (`mixer(8)`, the Control Center of today) changes them.
 * The IO contexts: the shared memory (status page, buffer table, buffers) and the cycle, woken by two semaphores or by messages, whichever `Start` the client uses; playing and recording; 44.1, 48, 88.2, 96 kHz; client buffers of 128 to 4096 frames (`io.c`).
 * One real-time engine thread per device that does IO: it wakes the clients, mixes their buffers (a ring per client) and lets the card's queue set the pace.
