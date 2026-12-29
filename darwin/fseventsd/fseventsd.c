@@ -91,6 +91,8 @@ enum { ARG_VNODE = 1, ARG_STRING, ARG_PATH, ARG_INT32, ARG_INT64, ARG_RAW, ARG_I
 #define QUEUE_SLOTS 0x1c9
 #define QUEUE_SLOTS_FULLHISTORY 0x2000
 #define CF_FULLHISTORY 0x80u
+#define CF_EXTENDED 0x40u
+#define CF_DOCID 0x100u
 #define EVENT_CHUNK 32
 #define SEND_GIVE_UP_MS 10000
 #define SEND_WAIT_MS 200	/* one thread serves all clients here: it waits this long at most, once, for a client's queue */
@@ -301,7 +303,7 @@ static void page_flush(vol_t *v) {
 }
 
 /* ---------- streams ---------- */
-typedef struct { u64 id, eno; u32 flags; char *path; } pend_t;
+typedef struct { u64 id, eno; u32 flags; char *path; u64 ino; u32 docid; } pend_t;
 typedef struct { int used; u32 d2f, priv, pid, uid, dev; u32 flags; u64 since; double latency; int np, nx; char *paths[64], *excl[64]; int filter, ngroups; int groups[64]; audit_token_t token; int history, live, dropped; u64 dropped_id, blocked_ms, queued_id; pend_t *pend; int npend, cpend; u64 firstms, lastsend, lastdelivered; int historydone_sent; } stream_t;
 static stream_t streams[MAXSTREAM]; static u32 pset;
 
@@ -311,9 +313,13 @@ static int send_batch(stream_t *s, pend_t *pe, int n) {
 	u32 wait = s->blocked_ms ? 0 : SEND_WAIT_MS;
 	lg("send at ms %ld (%ld events)", now_ms() % 100000, n);
 	u32 *off = malloc(4 * n + 4), *fl = malloc(4 * n + 4); u64 *ids = malloc(8 * n + 8); u64 tot = 0; int i; char *blob; u8 m[128]; u32 *w = (u32 *)m; u64 z;
-	for (i = 0; i < n; i++) tot += strlen(pe[i].path) + 1;
+	unsigned long tail = (s->flags & CF_DOCID) ? 12 : (s->flags & CF_EXTENDED) ? 8 : 0;
+	for (i = 0; i < n; i++) tot += strlen(pe[i].path) + 1 + tail;
 	blob = malloc(tot + 1); tot = 0;
-	for (i = 0; i < n; i++) { unsigned long l = strlen(pe[i].path) + 1; off[i] = tot; memcpy(blob + tot, pe[i].path, l); tot += l; fl[i] = pe[i].flags; ids[i] = pe[i].id; }
+	for (i = 0; i < n; i++) { unsigned long l = strlen(pe[i].path) + 1; off[i] = tot; memcpy(blob + tot, pe[i].path, l);
+		if (tail) memcpy(blob + tot + l, &pe[i].ino, 8);	/* the client takes a file id and a document id from after the path's NUL */
+		if (tail == 12) memcpy(blob + tot + l + 8, &pe[i].docid, 4);
+		tot += l + tail; fl[i] = pe[i].flags; ids[i] = pe[i].id; }
 	lg("deliver batch of %ld events (blob %ld bytes)", n, tot);
 	if (logon) for (i = 0; i < n; i++) { char t[1300]; snprintf(t, sizeof t, "   [%d] id %lu flags 0x%x off %u %s\n", i, (unsigned long)ids[i], fl[i], off[i], blob + off[i]); out(t); }
 	memset(m, 0, sizeof m);
@@ -336,7 +342,7 @@ static void take(stream_t *s, int n) {	/* the first n pending events are gone */
  * a UserDropped event (path: the first watched path, id: the first event that was lost) goes before the rest (0x10000fc10) */
 static void stream_flush(stream_t *s) {
 	if (s->dropped && s->np) {
-		pend_t d = { s->dropped_id, 0, W_USERDROP, s->paths[0] }; int kr = send_batch(s, &d, 1);
+		pend_t d = { s->dropped_id, 0, W_USERDROP, s->paths[0], 0, 0 }; int kr = send_batch(s, &d, 1);
 		if (!kr) { s->dropped = 0; s->dropped_id = 0; }	/* not delivered: it stays announced, the queued events are tried anyway (client_buffer_flush 0x1000137e6) */
 	}
 	while (s->npend) {
@@ -353,12 +359,12 @@ static void stream_flush(stream_t *s) {
 	s->firstms = 0;
 }
 /* one event per log entry (eno); without one (history, directory level) per path.  Nothing merges with what stands before a HistoryDone */
-static void stream_queue(stream_t *s, u64 id, u32 flags, const char *path, u64 eno) {
+static void stream_queue(stream_t *s, u64 id, u32 flags, const char *path, u64 eno, u64 ino, u32 docid) {
 	int i;
-	if (!(flags & W_HISTORYDONE)) for (i = s->npend - 1; i >= 0 && !(s->pend[i].flags & W_HISTORYDONE); i--) if (eno ? s->pend[i].eno == eno : !strcmp(s->pend[i].path, path)) { s->pend[i].flags |= flags; if (id > s->pend[i].id) s->pend[i].id = id; if (id > s->queued_id) s->queued_id = id; return; }
+	if (!(flags & W_HISTORYDONE)) for (i = s->npend - 1; i >= 0 && !(s->pend[i].flags & W_HISTORYDONE); i--) if (eno ? s->pend[i].eno == eno : !strcmp(s->pend[i].path, path)) { s->pend[i].flags |= flags; if (id > s->pend[i].id) s->pend[i].id = id; if (id > s->queued_id) s->queued_id = id; if (ino) s->pend[i].ino = ino; if (docid) s->pend[i].docid = docid; return; }
 	if (s->historydone_sent && s->live >= ((s->flags & CF_FULLHISTORY) ? QUEUE_SLOTS_FULLHISTORY : QUEUE_SLOTS) - 1) { if (!s->dropped) { s->dropped = 1; s->dropped_id = id; } return; }
 	if (s->npend == s->cpend) { s->cpend = s->cpend ? s->cpend * 2 : 64; s->pend = realloc(s->pend, s->cpend * sizeof *s->pend); }
-	s->pend[s->npend].id = id; s->pend[s->npend].eno = eno; s->pend[s->npend].flags = flags; s->pend[s->npend].path = dupstr(path); s->npend++; if (!s->firstms) s->firstms = now_ms();
+	s->pend[s->npend].id = id; s->pend[s->npend].eno = eno; s->pend[s->npend].flags = flags; s->pend[s->npend].path = dupstr(path); s->pend[s->npend].ino = ino; s->pend[s->npend].docid = docid; s->npend++; if (!s->firstms) s->firstms = now_ms();
 	if (s->historydone_sent) s->live++; else s->history++;
 	if (id > s->queued_id) s->queued_id = id;	/* what a FlushSync may wait for: never an event that was dropped */
 	if (s->live >= QUEUE_SLOTS / 2 && !s->blocked_ms) stream_flush(s);	/* a half full queue does not wait for the latency (Apple's delivery thread is woken) */
@@ -393,7 +399,7 @@ static const char *on_disk(const char *p) {
 	u8 st[144]; char d[1100]; unsigned long i;
 	if (strncmp(p, "/System/Volumes/Data/", 21)) return p;
 	strlcpy(d, p, sizeof d); for (i = 21; d[i] && d[i] != '/'; i++) {} d[i] = 0;
-	return stat_(d, st) ? p + 20 : p;
+	return stat_(d + 20, st) ? p : p + 20;
 }
 /* a watched path is kept with its symbolic links resolved, as the kernel names the files: a stream on a link to a directory hears of the files under the
  * directory, under their real names (seen on macOS 26.7.2: a stream on a link reports the directory's paths).  What does not exist yet keeps its name
@@ -438,9 +444,9 @@ static void deliver_entry(stream_t *s, ent_t *e, int history) {
 	if (!(s->flags & CF_FILEEVENTS)) {	/* directory level: the containing directory, trailing slash, and only the flags Apple keeps for it (mask 0x7e23f800, fseventsd 0x100004e17) */
 		char d[1100]; strlcpy(d, p, sizeof d); char *sl = strrchr(d, '/'); if (!sl) return; sl[1] = 0;
 		if (check) { char full[1100]; snprintf(full, sizeof full, "%s%s", mnt, d); unsigned long l = strlen(full); if (l > 1) full[l - 1] = 0; if (!visible(s, full, root)) return; }
-		stream_queue(s, e->id, fl & 0x7e23f800u, d, 0); return; }
+		stream_queue(s, e->id, fl & 0x7e23f800u, d, 0, 0, 0); return; }
 	if (check && !visible(s, e->path, root)) return;
-	stream_queue(s, e->id, fl, p, history ? 0 : e->eno);
+	stream_queue(s, e->id, fl, p, history ? 0 : e->eno, e->ino, e->docid);
 }
 
 static void ring_put(ent_t *e) { ent_t *r = &ring[ringhead % RING]; if (r->path) free(r->path); *r = *e; r->path = dupstr(e->path); ringhead++; }
@@ -500,7 +506,7 @@ static void handle_record(int type, u32 pid, grp_t *g, int ng) {
 	int i; if (type == FSE_ACTIVITY || type == FSE_UNMOUNT_PENDING) return;
 	if (type == FSE_EVENTS_DROPPED) {	/* the kernel's queue overflowed: every stream has to look again at what it watches */
 		u64 id = nextid++;
-		for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].historydone_sent && streams[i].np) stream_queue(&streams[i], id, W_MUSTSCAN | W_KERNDROP, streams[i].paths[0], 0);
+		for (i = 0; i < MAXSTREAM; i++) if (streams[i].used && streams[i].historydone_sent && streams[i].np) stream_queue(&streams[i], id, W_MUSTSCAN | W_KERNDROP, streams[i].paths[0], 0, 0, 0);
 		return;
 	}
 	if ((type == FSE_RENAME || type == FSE_EXCHANGE || type == FSE_CLONE) && ng >= 2) { for (i = 0; i < 2; i++) if (g[i].path[0]) log_event(g[i].dev ? g[i].dev : g[0].dev, pid, g[i].path, flags_for(type, i, g[i].mode ? g[i].mode : g[0].mode), type == FSE_RENAME ? g[0].ino : g[i].ino, g[i].docid); return; }	/* after a rename the object at the new name is the source's inode: the next event of that name is the same entry */
@@ -569,7 +575,7 @@ static void replay(stream_t *s) {
 		while ((de = readdir_(d))) { u64 nm; if (hexname((char *)de + 21, &nm) && nm > s->since) { char f[1400]; snprintf(f, sizeof f, "%s/%s", v->dir, (char *)de + 21); each_record(f, rep_cb, &r); } } closedir(d); if (r.maxid > last) last = r.maxid; }
 	for (k = 0; k < (int)n; k++) { ent_t *e = &ring[(ringhead - n + k) % RING]; if (e->path && e->id > s->since) { deliver_entry(s, e, 1); if (e->id > last) last = e->id; } }
 	if (s->npend > 1) qsort(s->pend, s->npend, sizeof *s->pend, cmp_pend);
-	stream_queue(s, last ? last : lastid(), W_HISTORYDONE, s->dev ? "/" : s->paths[0], 0);
+	stream_queue(s, last ? last : lastid(), W_HISTORYDONE, s->dev ? "/" : s->paths[0], 0, 0, 0);
 	s->historydone_sent = 1;
 }
 
@@ -685,13 +691,13 @@ static int do_register(u32 *q, const u32 *token, u32 uid, u32 pid, u32 *rep) {
 	  for (i = 0; i < (int)nx && i < 64; i++) { if (o3[i] >= s4) goto bad; s->excl[s->nx++] = dupstr(b4 + o3[i]); }
 	  if (mach_port_allocate(mach_task_self_, 1, &priv)) goto bad;
 	  mach_port_insert_member(mach_task_self_, priv, pset); mach_port_request_notification(mach_task_self_, priv, 70, 1, priv, 0x15, &prev); if (prev) mach_port_deallocate(mach_task_self_, prev);
-	  memcpy(&lat, &latbits, 8); s->used = 1; s->d2f = d2f; s->priv = priv; s->pid = pid; s->uid = uid; s->dev = dev; s->flags = flags; s->since = since; s->latency = lat; memcpy(&s->token, token, sizeof s->token);
+	  lat = (double)latbits / 1e6; s->used = 1; s->d2f = d2f; s->priv = priv; s->pid = pid; s->uid = uid; s->dev = dev; s->flags = flags; s->since = since; s->latency = lat; memcpy(&s->token, token, sizeof s->token);
 	  s->filter = uid != 0 && !entitled(pid);
 	  if (s->filter) { u8 *pw = getpwuid(uid); s->ngroups = 64; if (!pw || getgrouplist(*(char **)pw, *(int *)(pw + 20), s->groups, &s->ngroups) < 0) s->ngroups = 0; }
 	  if (since == ~0UL) s->historydone_sent = 1; else replay(s);
 	  for (i = 0; i < 16; i++) rep[i] = 0; rep[0] = 0x80000012; rep[1] = 0x28; rep[2] = q[2]; rep[5] = 66100; rep[6] = 1; rep[7] = priv; rep[9] = 0x00140000;
 	  if (a1) vm_deallocate(mach_task_self_, a1, s1); if (a2) vm_deallocate(mach_task_self_, a2, s2); if (a3) vm_deallocate(mach_task_self_, a3, s3); if (a4) vm_deallocate(mach_task_self_, a4, s4);
-	  lg("registered stream %ld at ms %ld", slot, now_ms() % 100000); lg("  since 0x%lx flags 0x%lx", since, flags); lg("  latency bits 0x%lx dev %ld", latbits, dev); if (logon) { out("  path0 "); out(s->paths[0]); out("\n"); } return 0;
+	  lg("registered stream %ld at ms %ld", slot, now_ms() % 100000); lg("  since 0x%lx flags 0x%lx", since, flags); lg("  latency %ld us dev %ld", latbits, dev); if (logon) { out("  path0 "); out(s->paths[0]); out("\n"); } return 0;
 bad:	  stream_free(s); }
 fail:	if (a1) vm_deallocate(mach_task_self_, a1, s1); if (a2) vm_deallocate(mach_task_self_, a2, s2); if (a3) vm_deallocate(mach_task_self_, a3, s3); if (a4) vm_deallocate(mach_task_self_, a4, s4);
 	if (d2f) mach_port_deallocate(mach_task_self_, d2f);

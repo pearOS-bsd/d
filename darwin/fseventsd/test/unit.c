@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
 	  mach_port_allocate(mach_task_self_, 1, &port); mach_port_insert_right(mach_task_self_, port, port, 20 /* MAKE_SEND */);
 	  { u32 limit = 5; mach_port_set_attributes(mach_task_self_, port, 1 /* MACH_PORT_LIMITS_INFO */, &limit, 1); }	/* a Mac's default; darwinator's is larger */
 	  s.used = 1; s.d2f = port; s.historydone_sent = 1; s.np = 1; s.paths[0] = "/w";
-	  for (i = 1; i <= 200000 && !s.dropped; i++) {	/* until the port and then the queue are full */ snprintf(p, sizeof p, "/w/f%d", i); stream_queue(&s, i, W_CREATED | W_FILE, p, i); }
+	  for (i = 1; i <= 200000 && !s.dropped; i++) {	/* until the port and then the queue are full */ snprintf(p, sizeof p, "/w/f%d", i); stream_queue(&s, i, W_CREATED | W_FILE, p, i, 0, 0); }
 	  CHECK(s.dropped && s.live == QUEUE_SLOTS - 1, "queue of a stalled client is full at 456 events");
 	  CHECK(s.queued_id < s.dropped_id, "a flush does not wait for a dropped event");
 	  u64 lost = s.dropped_id;
