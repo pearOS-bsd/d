@@ -8,15 +8,20 @@
  *   description (type, subtype, manufacturer, flags, mask), version, register flags, u16 icon family, then name, icon and info (type, u16 id).
  * File reference (2308): u32 index, u32 bundle, u32 length of the flattened FSRef, bundle identifier[256], flattened FSRef: the 'path' form
  *   (u32 size, 'path', the path), which __FSFlattenFSRef itself writes for volumes without persistent file ids and __FSUnflattenFSRef reads.
- * Not served: the legacy 'thng' files outside bundles, 'thn#' lists, and the user's domain (the client scans ~/Library/Components itself). */
+ * The user's domain: the daemon does not read home directories.  The client compares the dates of its component directories with the ones the daemon
+ * holds (GetData command 2); when they differ it scans them itself and pushes three arrays (records, file references, dates) with ControlWithDomains
+ * command 3 (SCComponentsCacheable::ControlWithDomains), which are kept per uid and platform and served as the third domain.
+ * Not served: the legacy 'thng' files outside bundles and 'thn#' lists. */
 
 #define COMP_HANDLE 100
 #define COMP_REC 228
 #define COMP_REF 2308
 #define COMP_ARCHS 5		/* platform codes 5..9; 8 is x86_64 */
 struct carr { u8 *p; u32 count, room, size; };
-static struct comp_domain { struct carr comps[COMP_ARCHS], refs; } comp_dom[3];	/* system, local, user (empty) */
-static struct carr comp_dates;
+static struct comp_domain { struct carr comps[COMP_ARCHS], refs; } comp_dom[3];	/* system, local, and the empty arrays of a user who pushed nothing */
+static struct carr comp_dates;	/* no dates: the client then scans and pushes */
+#define COMP_USERS 8
+static struct comp_user { int used; u32 uid; struct carr a[COMP_ARCHS][3]; } comp_users[COMP_USERS];	/* records, file references, dates */
 static u32 comp_seed, comp_scanned;
 
 static u32 rd32(const u8 *p) { return ((u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]); }
@@ -219,10 +224,46 @@ static void comp_scan(void)
 }
 
 /* GetData (command 2) and GetDataWithDomains (commands 0 and 1): command = (platform code - 5) << 28 | what */
-static struct carr *comp_select(u32 command, u32 domain)
+static struct carr *comp_user_array(u32 uid, u32 arch, int which)	/* 0 when this user pushed nothing for the platform */
+{
+	int i;
+
+	for (i = 0; i < COMP_USERS; i++)
+		if (comp_users[i].used && comp_users[i].uid == uid) return (comp_users[i].a[arch][which].p ? &comp_users[i].a[arch][which] : 0);
+	return (0);
+}
+/* ControlWithDomains command 3: the client's own arrays for one platform.  0, or -50 (another command, or arrays that do not hold what they say) */
+static int comp_push(u32 uid, u32 command, const u8 *const p[3], const u32 len[3])
+{
+	static const u32 size[3] = { COMP_REC, COMP_REF, 8 };
+	u32 arch = command >> 28;
+	struct comp_user *u = 0;
+	int i;
+
+	if ((command & 0xfffffff) != 3 || arch >= COMP_ARCHS) return (-50);
+	for (i = 0; i < 3; i++)
+		if (!p[i] || len[i] < 16 || len[i] > (8 << 20) || rd32(p[i] + 12) != size[i] || rd32(p[i] + 4) > rd32(p[i] + 8) || rd32(p[i] + 8) > (len[i] - 16) / size[i]) return (-50);
+	for (i = 0; i < COMP_USERS && !u; i++) if (comp_users[i].used && comp_users[i].uid == uid) u = &comp_users[i];
+	for (i = 0; i < COMP_USERS && !u; i++) if (!comp_users[i].used) u = &comp_users[i];
+	if (!u) return (-50);
+	u->used = 1; u->uid = uid;
+	for (i = 0; i < 3; i++) {
+		struct carr *a = &u->a[arch][i];
+		u32 room = rd32(p[i] + 8);
+		u8 *n = malloc(16 + (unsigned long)room * size[i]);
+
+		if (!n) return (-50);
+		mcopy(n, p[i], 16 + (unsigned long)room * size[i]);
+		if (a->p) free(a->p);
+		a->p = n; a->count = rd32(n + 4); a->room = room; a->size = size[i];
+	}
+	return (0);
+}
+static struct carr *comp_select(u32 command, u32 domain, u32 uid)
 {
 	u32 a = command >> 28, what = command & 0xfffffff;
 
 	if (a >= COMP_ARCHS || what > 1) return (0);
+	if (domain == 2) { struct carr *v = comp_user_array(uid, a, (int)what); if (v) return (v); }
 	return (what ? &comp_dom[domain].refs : &comp_dom[domain].comps[a]);
 }

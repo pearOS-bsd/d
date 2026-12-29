@@ -2230,11 +2230,16 @@ csd_serve(u32 port)
 				u32 what = buf[10] & 0xfffffff;
 
 				if (id == 10013) {
-					if (what == 2 && buf[10] >> 28 < COMP_ARCHS) reply_control(rep, buf, 0, comp_dates.p, 16 + (u64)comp_dates.room * comp_dates.size);
+					if (what == 2 && buf[10] >> 28 < COMP_ARCHS) {
+						struct carr *d = comp_user_array(uid, buf[10] >> 28, 2);
+
+						if (!d) d = &comp_dates;
+						reply_control(rep, buf, 0, d->p, 16 + (u64)d->room * d->size);
+					}
 					else reply_control(rep, buf, -50, 0, 0);
 					break;
 				}
-				if (comp_select(buf[10], 0)) { reply_arrays(rep, buf, comp_select(buf[10], 0), comp_select(buf[10], 1), comp_select(buf[10], 2)); break; }
+				if (comp_select(buf[10], 0, uid)) { reply_arrays(rep, buf, comp_select(buf[10], 0, uid), comp_select(buf[10], 1, uid), comp_select(buf[10], 2, uid)); break; }
 				reply_simple(rep, buf, 0x24, -50); break;
 			}
 			reply_no_data(rep, buf, id == 10013 ? 1 : 3); break;
@@ -2245,7 +2250,21 @@ csd_serve(u32 port)
 			u32 want = id == 10016 ? 0x44 : id == 10017 ? 0x140 : 0x6c, descs = id == 10018 ? 3 : 1;
 
 			if (!(buf[0] & 0x80000000u) || buf[6] != descs || size != want) { reply_simple(rep, buf, 0x24, -304); mach_msg(rep, 1, rep[1], 0, 0, 0, 0); mach_msg_destroy(buf); continue; }
-			if (id == 10016 && buf[14] == RESV_HANDLE) {
+			/* 10018 {3 descriptors at 0x1c, 0x2c, 0x3c; NDR; process options 0x54, handle 0x58, command 0x5c}: the ComponentMgr push, answered like GetData command 0 */
+			if (id == 10018 && buf[22] == COMP_HANDLE && comp_scanned) {
+				const u8 *p[3];
+				u32 len[3], cmd = buf[23];
+				int k;
+
+				for (k = 0; k < 3; k++) {
+					u64 addr;
+
+					mcopy(&addr, buf + 7 + 4 * k, 8);
+					p[k] = (const u8 *)addr; len[k] = buf[10 + 4 * k];
+				}
+				if (comp_push(uid, cmd, p, len)) reply_simple(rep, buf, 0x24, -50);
+				else reply_arrays(rep, buf, comp_select(cmd & 0x70000000, 0, uid), comp_select(cmd & 0x70000000, 1, uid), comp_select(cmd & 0x70000000, 2, uid));
+			} else if (id == 10016 && buf[14] == RESV_HANDLE) {
 				u64 addr, outlen = 0;
 				const void *o = 0;
 				cfref data = 0;

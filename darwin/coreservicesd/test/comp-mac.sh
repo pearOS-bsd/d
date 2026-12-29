@@ -16,12 +16,20 @@ cat > "$O/$NAME.plist" <<PLIST
 <key>StandardErrorPath</key><string>$O/coreservicesd.log</string>
 </dict></plist>
 PLIST
+# a component of the user's domain: the client scans ~/Library/Components itself and pushes what it found to the daemon
+U="$HOME/Library/Components/PearTest.component"
+[ -e "$U" ] && { echo "FAIL: $U exists already"; exit 1; }
+mkdir -p "$HOME/Library/Components"
+python3 -I "$H/test/mkcomp.py" "$HOME/Library/Components"
+rmuser() { rm -f "$U/Contents/Info.plist" "$U/Contents/Resources/PearTest.rsrc"; rmdir "$U/Contents/Resources" "$U/Contents" "$U"; }
+trap rmuser EXIT
 "$O/csd-comp" > "$O/apple.txt"
+grep -q "'tst ''pear''pear'" "$O/apple.txt" || { echo "FAIL: the user's component is not listed with Apple's daemon"; cat "$O/apple.txt"; exit 1; }
 # a daemon of the system domain, as coreservicesd is (a job of a user domain is not visible to a runner's shell)
 P=/Library/LaunchDaemons/$NAME.plist
 sudo install -o root -g wheel -m 644 "$O/$NAME.plist" "$P"
 sudo launchctl bootstrap system "$P"
-trap 'sudo launchctl bootout system/$NAME 2>/dev/null || true; sudo rm -f "$P"' EXIT
+trap 'sudo launchctl bootout system/$NAME 2>/dev/null || true; sudo rm -f "$P"; rmuser' EXIT
 CORESERVICESD_SERVICE_NAME=$NAME "$O/csd-comp" > "$O/ours.txt"
 echo "== Apple's coreservicesd"; cat "$O/apple.txt"
 # our daemon must really have served the run
