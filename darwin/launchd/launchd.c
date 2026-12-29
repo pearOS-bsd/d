@@ -47,6 +47,7 @@ extern int unlink(const char *path);
 extern int close(int fd);
 extern int access(const char *path, int mode);
 extern int mach_port_destroy(u32 task, u32 name);
+extern int mach_port_request_notification(u32 task, u32 name, int id, u32 sync, u32 notify, u32 disp, u32 *previous);
 extern int sysctlbyname(const char *name, void *oldp, unsigned long *oldlenp, void *newp, unsigned long newlen);
 
 #define	MACH_SEND_MSG	1
@@ -338,9 +339,9 @@ domain_of(u32 pid)
 	return ("System");
 }
 
-struct svc { int used, own, pre, claimed, job, hidden, dom; char name[96]; u32 port; int hsp; };	/* hsp: the HostSpecialPort number (0: none); job: index in ljobs + 1 (0: none); hidden: HideUntilCheckIn (not found by a look-up before the check-in) */		/* pre: made at the start (the MachServices of a plist without HideUntilCheckIn: look-ups work before the check-in) */
+struct svc { int used, own, pre, claimed, job, hidden, dom; char name[96]; u32 port; int hsp; int kept, reset; };	/* kept: the receive right comes back when the job lets go of it (the port stays, see svc_keep); reset: ResetAtClose, the port dies with the job; hsp: the HostSpecialPort number (0: none); job: index in ljobs + 1 (0: none); hidden: HideUntilCheckIn (not found by a look-up before the check-in) */		/* pre: made at the start (the MachServices of a plist without HideUntilCheckIn: look-ups work before the check-in) */
 static struct svc svcs[256];
-static void hsp_tick(char **envp);
+static void demand_tick(char **envp);
 static void hsp_register(struct svc *s, int which);
 
 /*
@@ -359,6 +360,7 @@ static void hsp_register(struct svc *s, int which);
 struct dom { int used, kind, id, parent; u32 port; };	/* id: the uid, or the pid; parent: index of the domain that is searched after this one (-1: none); port: 0 for a pid domain */
 static struct dom doms[ND];
 static u32 pset;						/* the port set that the domain ports are in */
+static u32 pd_port;						/* MACH_NOTIFY_PORT_DESTROYED messages: the receive rights of services whose holder let go */
 
 static int
 dom_find(int kind, int id)
@@ -650,7 +652,7 @@ job_load(const char *path)
 			if (pl_find(plbuf + i, 0, "<dict>") == 6) { depth++; i += 6; continue; }
 			if (pl_find(plbuf + i, 0, "</dict>") == 7) { depth--; i += 7; continue; }
 			if (depth == 1 && pl_find(plbuf + i, 0, "<key>") == 5) {
-				char name[96]; int k = 0, hide = 0, hsp = 0; u32 pp = 0; struct svc *ps;
+				char name[96]; int k = 0, hide = 0, hsp = 0, reset = 0; u32 pp = 0; struct svc *ps;
 
 				i += 5;
 				while (plbuf[i] && plbuf[i] != '<' && k < 95) name[k++] = plbuf[i++];
@@ -663,6 +665,7 @@ job_load(const char *path)
 						else if (pl_find(plbuf + v, 0, "</dict>") == 7) { if (d == 0) break; if (--d == 0) break; }
 						else if (d == 0 && v > i + 6 && pl_find(plbuf + v, 0, "<key>") == 5) break;
 						else if (d == 1 && pl_find(plbuf + v, 0, "<key>HideUntilCheckIn</key>") == 27) { int t = pl_find(plbuf, v + 27, "<"); hide = t >= 0 && plbuf[t] == 't'; }
+						else if (d == 1 && pl_find(plbuf + v, 0, "<key>ResetAtClose</key>") == 23) { int t = pl_find(plbuf, v + 23, "<"); reset = t >= 0 && plbuf[t] == 't'; }
 						else if (d == 1 && pl_find(plbuf + v, 0, "<key>HostSpecialPort</key>") == 26) {
 							int t = pl_find(plbuf, v + 26, "<integer>");
 
@@ -671,8 +674,8 @@ job_load(const char *path)
 						v++;
 					}
 				}
-				if ((ps = svc_find(name, ldom)) != 0) { ps->job = nljobs; ps->hidden = hide; hsp_register(ps, hsp); continue; }	/* a name made at the start (the fixed list): it now belongs to the job */
-				if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0 && (ps = svc_add(name, pp, 0, ldom)) != 0) { ps->pre = 1; ps->job = nljobs; ps->hidden = hide; hsp_register(ps, hsp); }
+				if ((ps = svc_find(name, ldom)) != 0) { ps->job = nljobs; ps->hidden = hide; ps->reset = reset; hsp_register(ps, hsp); continue; }	/* a name made at the start (the fixed list): it now belongs to the job */
+				if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0 && (ps = svc_add(name, pp, 0, ldom)) != 0) { ps->pre = 1; ps->job = nljobs; ps->hidden = hide; ps->reset = reset; hsp_register(ps, hsp); }
 				continue;
 			}
 			i++;
@@ -690,6 +693,33 @@ hsp_register(struct svc *s, int which)
 	if (host_set_special_port(mach_host_self(), which, s->port) != 0) { out("launchd: cannot set the host special port of "); out(s->name); out("\n"); }
 }
 
+/* The receive right of a job's service goes to the job at check-in.  As the Mac's launchd does (MachServices: "the port is recycled, thus leaving clients to remain oblivious
+ * to the demand nature of the job"), ask for it back: when the job ends or destroys it, the right returns with the queued messages (MACH_NOTIFY_PORT_DESTROYED), the send
+ * rights of the clients stay good, and the next message starts the job again (demand_tick).  Without the kernel's answer (an old darwinator) the port dies as before. */
+static void
+svc_keep(struct svc *s)
+{
+	u32 prev = 0;
+
+	if (s->job && !s->reset && mach_port_request_notification(mach_task_self_, s->port, 69, 0, pd_port, 21 /* MAKE_SEND_ONCE */, &prev) == 0)
+		s->kept = 1;
+}
+
+/* a receive right came back: the port descriptor follows the header and the descriptor count */
+static void
+svc_returned(u32 name)
+{
+	int i;
+
+	for (i = 0; i < 256; i++)
+		if (svcs[i].used && svcs[i].kept && svcs[i].port == name) {
+			svcs[i].claimed = 0;
+			out("launchd: the port of "); out(svcs[i].name); out(" is back\n");
+			return;
+		}
+	mach_port_destroy(mach_task_self_, name);		/* its service is gone (a domain that ended) */
+}
+
 /* A job that ended (or could not be spawned) without having checked in: the requests that wait in the ports of its names will never be answered.  The ports are destroyed
  * (the messages go with them: the send-once right of every waiting request dies, so a client that waits for a reply gets an error at once, as it does when the Mac's launchd
  * cannot run a job) and made again, so the next look-up starts the job again.  A job that has checked in a name keeps that name: it is a normal exit. */
@@ -703,7 +733,7 @@ job_fail_ports(int idx)
 	for (i = 0; i < 256; i++) {
 		u32 p = 0;
 
-		if (!svcs[i].used || svcs[i].job != idx + 1 || svcs[i].own) continue;
+		if (!svcs[i].used || svcs[i].job != idx + 1 || svcs[i].own || svcs[i].kept) continue;	/* kept: the clients hold send rights, the requests wait for the next instance */
 		if (mach_port_destroy(mach_task_self_, svcs[i].port) != 0) continue;
 		if (mach_port_allocate(mach_task_self_, 1, &p) == 0 && mach_port_insert_right(mach_task_self_, p, p, 20) == 0) {
 			svcs[i].port = p; svcs[i].claimed = 0; ljobs[idx].started = 0;	/* the next look-up starts the job again */
@@ -777,30 +807,33 @@ job_start(int idx, char **envp)
 }
 
 
-/* Nobody looks a HostSpecialPort service up: the kernel sends to it.  So the job starts when a message waits in the port (a receive with no room leaves it queued:
- * MACH_RCV_LARGE answers MACH_RCV_TOO_LARGE), and a port that died with the job's process is made again. */
+/* A job starts when a message waits in a port that launchd holds (a receive with no room leaves it queued: MACH_RCV_LARGE answers MACH_RCV_TOO_LARGE).  That is how a
+ * HostSpecialPort service starts (nobody looks it up: the kernel sends to it) and how a job comes back on demand: the clients of a service whose job ended or was killed
+ * still hold send rights to the same port (svc_keep).  Not sooner than ThrottleInterval after the last start.  A HostSpecialPort that died with the job is made again. */
 static void
-hsp_tick(char **envp)
+demand_tick(char **envp)
 {
 	int i;
 
 	for (i = 0; i < 256; i++) {
 		struct svc *s = &svcs[i];
+		struct ljob *j;
 		u32 ty = 0, h[24], p = 0;
 
-		if (!s->used || !s->hsp || !s->job || ljobs[s->job - 1].pid > 0)
+		if (!s->used || !(s->hsp || s->kept) || !s->job || (j = &ljobs[s->job - 1])->pid > 0)
 			continue;
 		if (mach_port_type(mach_task_self_, s->port, &ty) != 0)
 			continue;
 		if (ty & 0x100000) {		/* dead name */
-			if (mach_port_allocate(mach_task_self_, 1, &p) != 0 || mach_port_insert_right(mach_task_self_, p, p, 20) != 0)
+			if (!s->hsp || mach_port_allocate(mach_task_self_, 1, &p) != 0 || mach_port_insert_right(mach_task_self_, p, p, 20) != 0)
 				continue;
-			s->port = p; s->claimed = 0;
+			s->port = p; s->claimed = 0; s->kept = 0;
 			hsp_register(s, s->hsp);
 			continue;
 		}
-		if (!s->claimed && mach_msg(h, MACH_RCV_MSG | MACH_RCV_LARGE | 0x100 /* MACH_RCV_TIMEOUT */, 0, 24, s->port, 0, 0) == 0x10004004) {
-			ljobs[s->job - 1].started = 0;
+		if (!s->claimed && !(j->started_at && (unsigned long)time(0) < j->started_at + (unsigned long)j->throttle) &&
+		    mach_msg(h, MACH_RCV_MSG | MACH_RCV_LARGE | 0x100 /* MACH_RCV_TIMEOUT */, 0, 24, s->port, 0, 0) == 0x10004004) {
+			j->started = 0;
 			job_start(s->job - 1, envp);
 		}
 	}
@@ -1129,6 +1162,8 @@ main(int argc, char **argv, char **envp)
 	    (kr = mach_port_allocate(mach_task_self_, 3, &set)) != 0 ||
 	    (kr = mach_port_move_member(mach_task_self_, port, set)) != 0 ||
 	    (kr = mach_port_move_member(mach_task_self_, dir_port, set)) != 0 ||
+	    (kr = mach_port_allocate(mach_task_self_, 1, &pd_port)) != 0 ||
+	    (kr = mach_port_move_member(mach_task_self_, pd_port, set)) != 0 ||
 	    (kr = task_set_special_port(mach_task_self_, 4, port)) != 0) {
 		out("launchd: no bootstrap port, error "); outx((u32)kr); out("\n");
 		return (1);
@@ -1237,7 +1272,7 @@ main(int argc, char **argv, char **envp)
 
 		kr = mach_msg(&rq.h, MACH_RCV_MSG | MACH_RCV_LARGE | 0x100 /* MACH_RCV_TIMEOUT */ | (3u << 24), 0, sizeof(rq), set, 1000, 0);
 		reap(envp);
-		hsp_tick(envp);
+		demand_tick(envp);
 		if (kr == 0x10004003)				/* MACH_RCV_TIMED_OUT: only the reaping */
 			continue;
 		if (kr == 0x10004004) {				/* MACH_RCV_TOO_LARGE: rq.h.size is the size of the message; take it off the queue, or every receive returns the same error */
@@ -1253,6 +1288,11 @@ main(int argc, char **argv, char **envp)
 		}
 		if (rq.h.size > 8192) { out("launchd: large message of "); outx(rq.h.size); out(" bytes, id "); outx(rq.h.id); out("\n"); }
 		tr = (const u32 *)(rq.raw + ((rq.h.size + 3) & ~3u));	/* the trailer: type, size, seqno, security token (2 words), audit token (auid euid egid ruid rgid pid ...) */
+		if (rq.h.local == pd_port) {
+			if (rq.h.id == 69)
+				svc_returned(*(const u32 *)(rq.raw + 28));
+			continue;
+		}
 		if (rq.h.local == dir_port) {			/* the dirhelper: the directories of the sender */
 			out("launchd: dirhelper request "); outx(rq.h.id); out(" uid "); outx(tr[6]); out("\n");
 			if (rq.h.id != 0xb86d) {
@@ -1493,6 +1533,7 @@ main(int argc, char **argv, char **envp)
 
 					if ((rt == 0xce || rt == 0x325) && sv != 0 && sv->pre && !sv->claimed && (sv->job == 0 || tr_uid(&rq.h) == 0 || (int)tr_uid(&rq.h) == ljobs[sv->job - 1].uid)) {	/* a job's name: its user only */	/* the check-in of a service that was made at the start: the receive right goes to it */
 						sv->claimed = 1;
+						svc_keep(sv);
 						reply_port(&rq.h, sv->port, 16);
 						continue;
 					}
@@ -1508,6 +1549,7 @@ main(int argc, char **argv, char **envp)
 								out("launchd:   check-in again (the previous instance exited)\n");
 								sv->port = p; sv->claimed = 1;
 								hsp_register(sv, sv->hsp);
+								svc_keep(sv);
 								reply_port(&rq.h, sv->port, 16);
 								continue;
 							}
@@ -1522,7 +1564,7 @@ main(int argc, char **argv, char **envp)
 						reply(&rq.h, 1, 1);		/* known already, or not allowed: BOOTSTRAP_NOT_PRIVILEGED-like */
 						continue;
 					}
-					if ((rt >= 0x320 || rt == 0xcf) && sv && sv->hidden && !sv->claimed) sv = 0;	/* HideUntilCheckIn: not there yet */
+					if ((rt >= 0x320 || rt == 0xcf) && sv && sv->hidden && !sv->claimed && !sv->kept) sv = 0;	/* HideUntilCheckIn: not there yet */
 					if ((rt >= 0x320 || rt == 0xcf) && sv && sv->job) {	/* a job's name: start the job on demand; a job that exited gets a new port (the messages wait in it until the check-in) */
 						u32 ty = 0, p = 0;
 

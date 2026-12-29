@@ -14,7 +14,7 @@ jobs:
       - name: Build launchd and lookuptest (Mach-O programs, cross compiled)
         run: |
           cd darwin/launchd
-          make CC=clang LD=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1) launchd lookuptest xpcmulti
+          make CC=clang LD=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1) launchd lookuptest xpcmulti demand
           file launchd lookuptest xpcmulti | grep -c 'Mach-O 64-bit x86_64 executable' | grep -qx 3
       - name: One instance per job label (the guard is in the source, the test script is valid)
         run: |
@@ -39,6 +39,20 @@ jobs:
           sh -n darwin/launchd/test/many-jobs.sh
           grep -q 'define.JSTATIC.128' darwin/launchd/launchd.c
           grep -q 'given\[300\]' darwin/launchd/launchd.c
+      - name: A killed job comes back on the same port (the source asks for the receive right back; the run-time test needs pearOS)
+        run: |
+          sh -n darwin/launchd/test/demand.sh
+          grep -q 'svc_keep(sv)' darwin/launchd/launchd.c
+          grep -q '_mach_port_request_notification' darwin/launchd/libSystem.tbd
+  demand-mac:
+    # the same test against the Mac's own launchd: what ours is compared with
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: A killed job comes back at the next message, the client keeps its send right
+        run: |
+          clang -w darwin/launchd/test/demand.c -o demand
+          sh darwin/launchd/test/demand.sh . mac
   pid1:
     # launchd as process 1 (native FreeBSD program): builds and the dry run (boot tasks, job lists)
     runs-on: ubuntu-24.04
