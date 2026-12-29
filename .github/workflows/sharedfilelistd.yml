@@ -1,0 +1,16 @@
+name: sharedfilelistd
+on:
+  push:
+    paths: ["darwin/sharedfilelistd/**", ".github/workflows/sharedfilelistd.yml"]
+  pull_request:
+    paths: ["darwin/sharedfilelistd/**", ".github/workflows/sharedfilelistd.yml"]
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: the framework of the repository CoreServices (same branch, else main)
+        run: git clone --depth 1 --branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" https://github.com/pearOS-bsd/CoreServices ../CoreServices || git clone --depth 1 https://github.com/pearOS-bsd/CoreServices ../CoreServices
+      - name: both ways against Apple's framework and daemon
+        run: D=$PWD/darwin/sharedfilelistd sh ../CoreServices/SharedFileList/test/run.sh $PWD/out
