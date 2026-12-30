@@ -9,11 +9,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: CoreServices (the md03 codec is Metadata.framework's; same branch, else main)
+        run: git clone --depth 1 --branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" https://github.com/pearOS-bsd/CoreServices ../CoreServices || git clone --depth 1 https://github.com/pearOS-bsd/CoreServices ../CoreServices
       - name: Install clang and lld
         run: sudo apt-get update -q && sudo apt-get install -y -q clang lld llvm
       - name: Build the Mach-O daemon
         run: |
-          export CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+          export MDPLIST=$PWD/../CoreServices/Metadata CC=clang LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
           sh darwin/mds/build.sh out
           file out/mds
           strings out/mds | grep -q 'com.apple.metadata.mds'
@@ -25,9 +27,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: CoreServices (the codec)
+        run: git clone --depth 1 --branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" https://github.com/pearOS-bsd/CoreServices ../CoreServices || git clone --depth 1 https://github.com/pearOS-bsd/CoreServices ../CoreServices
       - name: Encoder against Apple's (byte for byte)
         run: |
-          cc -fblocks -Wno-everything -o plist_test darwin/mds/test/plist_test.c -framework CoreFoundation -lobjc
+          cc -fblocks -Wno-everything -I ../CoreServices/Metadata -o plist_test darwin/mds/test/plist_test.c -framework CoreFoundation -lobjc
           ./plist_test | tee out.txt
           ! grep -q DIFF out.txt
       - name: The configuration client builds

@@ -8,7 +8,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 typedef unsigned int u32; typedef unsigned long u64; typedef unsigned char u8; typedef unsigned short u16; typedef long i64;
-#include "../mdplist.h"
+#include "mdplist.h"
 static void *(*cm)(CFAllocatorRef, long); static void (*ap)(void *, CFTypeRef); static void *(*cr)(CFAllocatorRef, const void *, unsigned, int); static CFTypeRef (*cp)(void *, long);
 static int bad;
 static CFTypeRef cfs(const char *s) { return CFStringCreateWithCString(0, s, kCFStringEncodingUTF8); }

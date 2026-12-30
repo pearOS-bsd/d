@@ -14,6 +14,15 @@ Apple's real `Metadata.framework` (MDQuery, MDItem, MDConfig) talks to it unchan
 
 - Importers run in `mdworker` (job `com.apple.mdworker.shared`), which speaks Apple's `mds` / `mdworker_shared` protocol (`mdwire.h`, MDS.md 3.7): Apple's `mds` can drive it, and our `mds` can drive Apple's worker.
 
+## Client side and codec
+`Metadata.framework` of pearOS is in the repository `CoreServices` (`Metadata/`), with the md03 codec (`mdplist.h`):
+`build.sh` takes it from a checkout beside this repository (or `MDPLIST=dir`).
+
+Live queries (`kMDQueryIsLive`: added, changed and removed results), the values of the requested attributes in the
+results, `storeProperties`, `StoreAttributes` / `RemoveAttributes`, attributes users set (`com.apple.metadata:*`
+extended attributes) and `com.apple.metadata.mdwrite` (date of last use) are in `live.h`.  Live queries are evaluated
+again over the whole index, at most once a second after file events.
+
 ## Build and test
     sh build.sh OUT                       # FreeBSD VM: clang + ld64.lld; CI: CC=clang LD64=ld64.lld
     cc -fblocks -o plist_test test/plist_test.c -framework CoreFoundation -lobjc && ./plist_test     # on a Mac: encoder against Apple's

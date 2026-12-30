@@ -160,6 +160,7 @@ static ent_t *fsc_put(u32 tok, const char *path, const u8 *st) {
 /* ---------- FetchItems / FetchAttributeNames ---------- */
 static ent_t *ix_find_ino(u32 dev, u64 ino) { int i; for (i = hoid[hnum(ino)]; i; i = ix[i - 1].onext) if (ix[i - 1].path && ix[i - 1].oid == ino && ix[i - 1].dev == dev) return &ix[i - 1]; return NULL; }
 static const char *kind_class(const ent_t *e) { if (ent_isdir(e)) return ext_hidden(e) ? "app" : conforms(e, "com.apple.package") ? "file" : "dir"; if (conforms(e, "public.image")) return "image"; if (conforms(e, "public.audio")) return "audio"; if (conforms(e, "com.adobe.pdf")) return "pdf"; return "file"; }
+static void xattr_names(const ent_t *e, node *r);
 static node *names_for(const ent_t *e, int fsonly) {
 	node *r = n_arr(); const char *const *t = NULL; int i;
 	if (!fsonly) { const char *c = kind_class(e); t = !strcmp(c, "dir") ? NM_DIR : !strcmp(c, "image") ? NM_IMAGE : !strcmp(c, "audio") ? NM_AUDIO : !strcmp(c, "pdf") ? NM_PDF : !strcmp(c, "app") ? NM_APP : NM_FILE;
@@ -168,19 +169,23 @@ static node *names_for(const ent_t *e, int fsonly) {
 	if (!fsonly && e->imp) { node *d = plist_decode(e->imp, e->implen, NULL); int k, j; if (d && d->type == N_DICT) for (k = 0; k + 1 < d->nkid; k += 2) { const char *nm = d->kid[k]->s; if (!nm || !strcmp(nm, "kMDItemTextContent")) continue;	/* what the importer set; mdls does not list the text */
 		for (j = 0; j < r->nkid && strcmp(r->kid[j]->s, nm); j++) {}
 		if (j == r->nkid) add(r, n_str(nm)); } }
+	if (!fsonly) xattr_names(e, r);
 	for (i = 0; i < 15; i++) add(r, n_str(NM_FS[i])); return r;
 }
-/* {message: FetchItems, fetchParams (md03 [path]), timeout}: reply {status, oids}; one sequence per path: store << 32 | 0xadd << 16 | 1, then the file id (the inode) */
+/* {message: FetchItems, fetchParams (md03 [path]), timeout}: reply {status, oids}; one sequence per path: store << 32 | 0xadd << 16 | 1, then the file id (the inode); a path without an item is answered with store 0 and oid 0 */
 static void items_reply(xpc_object_t m, xpc_object_t r) {
 	unsigned long fl = 0; const void *fp = xpc_dictionary_get_data(m, "fetchParams", &fl); node *paths = fp ? plist_decode(fp, fl, NULL) : NULL; u64 w[64]; u32 nw = 0, k; xpc_dictionary_set_int64(r, "status", 0);
 	ixlock();
 	for (k = 0; paths && k < (u32)paths->nkid && nw + 2 <= 64; k++) {
 		const char *p = paths->kid[k]->s; u8 st[144]; ent_t *e; int v; u32 tok; char alt[2048]; if (!p) continue;
-		if (stat_(p, st)) { if (!strncmp(p, "/System/Volumes/Data/", 21) && !stat_(p + 20, st)) p += 20; else continue; }
+		if (!lstat_(p, st) && (*(u16 *)(st + 4) & 0xf000) == 0xa000) goto none;	/* a symbolic link itself: not found, as on the Mac */
+		if (stat_(p, st)) { if (!strncmp(p, "/System/Volumes/Data/", 21) && !stat_(p + 20, st)) p += 20; else goto none; }
 		e = ix_find_ino(*(u32 *)st, *(u64 *)(st + 8)); v = e ? (int)e->vol : vol_prefix(!strncmp(p, "/System/Volumes/Data/", 21) ? p + 20 : p); (void)alt;
 		if (v < 0) { u32 i; for (i = 0; i < (u32)nvols; i++) if (vols[i].dev == *(u32 *)st) { v = (int)i; break; } } if (v < 0) v = 0;
 		if (e) tok = store_token(v); else { tok = store_token(v) | FS_TOKEN; fsc_put(tok, p, st); }
-		w[nw++] = (u64)tok << 32 | 0xaddUL << 16 | 1; w[nw++] = *(u64 *)(st + 8);
+		w[nw++] = (u64)tok << 32 | 0xaddUL << 16 | 1; w[nw++] = *(u64 *)(st + 8); continue;
+	none:	/* not found keeps its place: store 0, one oid, 0 */
+		w[nw++] = 0xaddUL << 16 | 1; w[nw++] = 0;
 	}
 	ixunlock(); if (nw) xpc_dictionary_set_data(r, "oids", w, nw * 8UL);
 }

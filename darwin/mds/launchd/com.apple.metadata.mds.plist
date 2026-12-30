@@ -43,6 +43,8 @@
 		<true/>
 		<key>com.apple.metadata.mds.xpcs</key>
 		<true/>
+		<key>com.apple.metadata.mdwrite</key>
+		<true/>
 	</dict>
 </dict>
 </plist>

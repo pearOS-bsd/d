@@ -26,13 +26,14 @@ extern char *getenv(const char *); extern u32 arc4random(void);
 
 /* XPC: the client's first call is an XPC message {message = "GetClientPort"} to com.apple.metadata.mds (Metadata.framework, __MDAccessCopyClientPort): libxpc is Apple's/ours, not hand-rolled */
 typedef void *xpc_object_t; typedef void (^xpc_handler_t)(xpc_object_t);
-extern void *dispatch_source_create(const void *, unsigned long, unsigned long, void *); extern char _dispatch_source_type_mach_recv; extern void dispatch_source_set_event_handler(void *, void (^)(void)); extern void dispatch_resume(void *); extern void dispatch_main(void); extern void dispatch_async(void *, void (^)(void));
+extern void *dispatch_source_create(const void *, unsigned long, unsigned long, void *); extern char _dispatch_source_type_mach_recv; extern void dispatch_source_set_event_handler(void *, void (^)(void)); extern void dispatch_resume(void *); extern void dispatch_main(void); extern void dispatch_async(void *, void (^)(void)); extern u64 dispatch_time(u64, i64); extern void dispatch_after(u64, void *, void (^)(void));
+extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
 extern xpc_object_t xpc_connection_create_mach_service(const char *, void *, u64); extern void xpc_connection_set_event_handler(xpc_object_t, xpc_handler_t); extern void xpc_connection_resume(xpc_object_t);
 extern void *xpc_get_type(xpc_object_t); extern const char *xpc_dictionary_get_string(xpc_object_t, const char *); extern xpc_object_t xpc_dictionary_create_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, u32); extern void xpc_connection_send_message(xpc_object_t, xpc_object_t); extern void xpc_release(xpc_object_t);
 extern xpc_object_t xpc_connection_create_from_endpoint(xpc_object_t); extern xpc_object_t xpc_dictionary_get_value(xpc_object_t, const char *); extern xpc_object_t xpc_dictionary_create(const char *const *, const xpc_object_t *, unsigned long);
 extern void xpc_dictionary_set_string(xpc_object_t, const char *, const char *); extern void xpc_dictionary_set_int64(xpc_object_t, const char *, i64); extern void xpc_dictionary_set_data(xpc_object_t, const char *, const void *, unsigned long);
-extern char *xpc_copy_description(xpc_object_t); extern const void *xpc_dictionary_get_data(xpc_object_t, const char *, unsigned long *); extern char _xpc_type_connection, _xpc_type_dictionary;
+extern char *xpc_copy_description(xpc_object_t); extern void xpc_connection_set_target_queue(xpc_object_t, void *); extern u32 xpc_connection_get_euid(xpc_object_t); extern const void *xpc_dictionary_get_data(xpc_object_t, const char *, unsigned long *); extern char _xpc_type_connection, _xpc_type_dictionary;
 extern int mach_port_insert_right(u32, u32, u32, u32);
 extern int pthread_mutex_lock(void *); extern int pthread_mutex_unlock(void *);
 static u8 ixmtx[64] = { 0xa7, 0xab, 0xaa, 0x32 };	/* PTHREAD_MUTEX_INITIALIZER of libpthread: signature 0x32AAABA7 */
@@ -250,17 +251,18 @@ static void ix_walk(u32 vol, const char *dir, int depth) {
 	void *d = opendir(dir); u8 *de; if (!d || depth > 40) { if (d) closedir(d); return; }
 	while ((de = readdir_(d))) {
 		const char *nm = (const char *)de + 21; char p[2048]; u8 st[144]; int isd; if (!strcmp(nm, ".") || !strcmp(nm, "..") || !strcmp(nm, ".Spotlight-V100") || !strcmp(nm, ".fseventsd")) continue;
-		snprintf(p, sizeof p, "%s%s%s", dir, !strcmp(dir, "/") ? "" : "/", nm); if (lstat_(p, st) || never_index(p)) continue; isd = (*(u16 *)(st + 4) & 0xf000) == 0x4000;
+		snprintf(p, sizeof p, "%s%s%s", dir, !strcmp(dir, "/") ? "" : "/", nm); if (lstat_(p, st) || never_index(p) || (*(u16 *)(st + 4) & 0xf000) == 0xa000) continue;	/* a symbolic link has no item on the Mac */
+		isd = (*(u16 *)(st + 4) & 0xf000) == 0x4000;
 		ixlock(); ix_add(vol, p, st); isd = isd && !pkg_dir(p) && !other_volume(vol, p); ixunlock();
 		if (isd) ix_walk(vol, p, depth + 1);
 	}
 	closedir(d);
 }
-static void *scanq; static void import_users(void);
+static void *scanq; static void import_users(void); static void live_changed(void);
 static void ix_scan(void) {	/* the initial scan and the scan after lost events or `mdutil -E`: one at a time, on the scan queue */
 	int i; u8 st[144]; ixlock(); ix_clear(); ixunlock();
 	for (i = 0; i < nvols; i++) { if (i == datavol && datashared) continue; if (!stat_(vols[i].mnt, st)) { ixlock(); ix_add(i, vols[i].mnt, st); ixunlock(); } ix_walk(i, vols[i].mnt, 0); }
-	lg("index: %ld entries", nix, 0); dispatch_async(scanq, ^{ import_users(); }); if (logon) { u32 k; for (k = 0; k < nix && k < 12; k++) { char t[1300]; ixlock(); if (ix[k].path) { snprintf(t, sizeof t, "mds:   %s size %ld mode %o oid %lx\n", ix[k].path, (u64)ix[k].size, ix[k].mode, ix[k].oid); out(t); } ixunlock(); } }
+	lg("index: %ld entries", nix, 0); live_changed(); dispatch_async(scanq, ^{ import_users(); }); if (logon) { u32 k; for (k = 0; k < nix && k < 12; k++) { char t[1300]; ixlock(); if (ix[k].path) { snprintf(t, sizeof t, "mds:   %s size %ld mode %o oid %lx\n", ix[k].path, (u64)ix[k].size, ix[k].mode, ix[k].oid); out(t); } ixunlock(); } }
 }
 extern void *dispatch_queue_create(const char *, void *);
 static void ix_build(void) { dispatch_async(scanq, ^{ ix_scan(); }); }
@@ -275,11 +277,12 @@ static int vol_prefix(const char *p) { int i, best = -1; unsigned long bl = 0; i
 /* one path changed: look at the file system again.  A directory is only walked (and what was below it only searched for) when it is new, gone or replaced; returns the directory to walk */
 static int ix_refresh(const char *p) {
 	int v = vol_prefix(p); u8 st[144]; ent_t *e; int gone, isd, wasd; if (v < 0 || never_index(p) || in_package(p) || under(p, "/System/Volumes")) return -1;
-	gone = lstat_(p, st) != 0; e = ix_by_path(p); wasd = e && (e->mode & 0xf000) == 0x4000; isd = !gone && (*(u16 *)(st + 4) & 0xf000) == 0x4000;
+	gone = lstat_(p, st) != 0 || (*(u16 *)(st + 4) & 0xf000) == 0xa000; e = ix_by_path(p); wasd = e && (e->mode & 0xf000) == 0x4000; isd = !gone && (*(u16 *)(st + 4) & 0xf000) == 0x4000;
 	if (gone) { if (e) { if (wasd) ix_remove_tree(p); else ix_kill(e); } return -1; }
 	if (e && e->oid == *(u64 *)(st + 8) && wasd == isd) { ix_set(e, st); return -1; }
 	if (wasd) ix_remove_tree(p); ix_add((u32)v, p, st); return isd && !pkg_dir(p) && !other_volume((u32)v, p) ? v : -1;
 }
+static void live_changed(void);
 static u64 fs_events_seen;
 static void fs_cb(void *s, void *info, unsigned long n, void *paths, const u32 *flags, const u64 *ids) {
 	char **pp = paths; unsigned long i; (void)s; (void)info; (void)ids;
@@ -289,7 +292,7 @@ static void fs_cb(void *s, void *info, unsigned long n, void *paths, const u32 *
 		if (strstr(p, "/.Spotlight-V100") || strstr(p, "/.fseventsd")) continue;
 		{ int w = ix_refresh(p); fs_events_seen++; if (w >= 0) { char *d = strdup_(p); dispatch_async(scanq, ^{ ix_walk((u32)w, d, 0); free(d); }); } } }
 	dispatch_async(scanq, ^{ import_users(); });
-	ix_compact(); ixunlock(); lg("fsevents: %ld events, index now %ld entries", n, nix - ndead);
+	ix_compact(); ixunlock(); lg("fsevents: %ld events, index now %ld entries", n, nix - ndead); dispatch_async(scanq, ^{ live_changed(); });	/* after the walks of new folders */
 }
 static void fs_start(void) {
 	int i; void *arr, *strs[MAXVOL]; void *st;
@@ -359,7 +362,7 @@ static int dyn_name(const ent_t *e, char *out, unsigned long cap) {
 	while (nb && bits[nb - 1] == '0') nb--; while (nb % 5) bits[nb++] = '0'; if (4 + nb / 5 + 1 > cap) return 0;
 	memcpy(out, "dyn.", 4); for (i = 0; i < nb / 5; i++) { int v = 0; for (k = 0; k < 5; k++) v = v * 2 + (bits[i * 5 + k] == '1'); out[4 + i] = sym[v]; } out[4 + nb / 5] = 0; return 1;
 }
-static node *extra_value(const ent_t *e, const char *a); static node *fs_value(const ent_t *e, const char *a); static node *imp_value(const ent_t *e, const char *a);
+static node *xattr_value(const ent_t *e, const char *a); static node *extra_value(const ent_t *e, const char *a); static node *fs_value(const ent_t *e, const char *a); static node *imp_value(const ent_t *e, const char *a);
 /* the Mac reports file names decomposed (NFD: "u" + U+0308) in kMDItemFSName / DisplayName, whatever the file system returns (measured: a file created as NFC "ue.nnn" is NFD in mdls) */
 extern void *CFStringCreateMutableCopy(void *, long, const void *); extern void CFStringNormalize(void *, long); extern unsigned char CFStringGetCString(const void *, char *, long, u32); extern void CFRelease(const void *);
 static int name_ascii(const char *s) { for (; *s; s++) if ((unsigned char)*s >= 0x80) return 0; return 1; }
@@ -393,7 +396,7 @@ static node *attr_value(const ent_t *e, const char *attr) {	/* NULL = no such at
 	if (!strcmp(a, "kMDItemFSLabel") || !strcmp(a, "kMDItemFSFinderFlags") || !strcmp(a, "kMDItemDocumentIdentifier")) return n_int(0);
 	if (!strcmp(a, "kMDItemFSCreatorCode") || !strcmp(a, "kMDItemFSTypeCode")) return n_int(0);	/* the Mac stores 0 (mdls prints ""); the 4 bytes of a type code are not set on our files */
 	if (!strcmp(a, "kMDItemFSNodeCount")) return isdir ? n_int(node_count(e)) : NULL;
-	return extra_value(e, a);
+	{ node *v = extra_value(e, a); return v ? v : xattr_value(e, a); }
 }
 
 /* ---------- queries: kMDQueryString (predicate: attr ==|!=|<|>|<=|>= value[cdw], &&, ||, !, parentheses; * and ? wildcards) ---------- */
@@ -460,44 +463,26 @@ static int in_scope(const ent_t *e, node *scopes) {
 static node *dget(node *d, const char *k) { int i; for (i = 0; i + 1 < d->nkid; i += 2) if (d->kid[i]->s && !strcmp(d->kid[i]->s, k)) return d->kid[i + 1]; return NULL; }
 
 /* ---------- stream to the client ---------- */
-static xpc_object_t stream_conn;
-static void send_seqs(xpc_object_t c, const u64 *w, u32 nw, node **plists, u32 np) {	/* {message: queryResults, status, oidVector, valueArray (one md03 plist per sequence)} */
+static void send_seqs(xpc_object_t c, const u64 *w, u32 nw, node **plists, u32 np, int status) {	/* {message: queryResults, status, oidVector, valueArray (one md03 plist per sequence)}; status 35: more may follow */
 	u8 *all = NULL; u32 tot = 0, i, l; xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0);
 	for (i = 0; i < np; i++) { u8 *b = plist_bytes(plists[i], &l); all = realloc(all, tot + l); memcpy(all + tot, b, l); tot += l; free(b); }
-	xpc_dictionary_set_string(d, "message", "queryResults"); xpc_dictionary_set_int64(d, "status", 0); xpc_dictionary_set_data(d, "oidVector", w, nw * 8UL); xpc_dictionary_set_data(d, "valueArray", all, tot);
+	xpc_dictionary_set_string(d, "message", "queryResults"); xpc_dictionary_set_int64(d, "status", status); xpc_dictionary_set_data(d, "oidVector", w, nw * 8UL); xpc_dictionary_set_data(d, "valueArray", all, tot);
 	xpc_connection_send_message(c, d); xpc_release(d); free(all);
 }
-static void open_query(xpc_object_t m) {
-	unsigned long pl = 0; const void *pd = xpc_dictionary_get_data(m, "params", &pl); node *params, *qs, *sc, *at; pred_t *pr; pp_t q; u32 used, i, nattr;
-	xpc_object_t ep = xpc_dictionary_get_value(m, "streamConnection"); xpc_object_t c; u64 *w; node **pls; u32 nw = 0, np = 0, v; u32 *cnt; u32 **sel;
-	if (!ep || !pd) return; params = plist_decode(pd, pl, &used); if (!params) return;
-	c = xpc_connection_create_from_endpoint(ep); if (!c) return; xpc_connection_set_event_handler(c, ^(xpc_object_t e) { (void)e; }); xpc_connection_resume(c); stream_conn = c;
-	qs = dget(params, "kMDQueryString"); sc = dget(params, "kMDScopeArray"); at = dget(params, "kMDAttributeArray"); nattr = at ? at->nkid : 0;
-	q.p = qs && qs->s ? qs->s : ""; q.err = 0; pr = pp_or(&q); ws(&q); if (*q.p) q.err = 1;
-	lg("query \"%ld\" (parse error %ld)", (u64)(qs ? 1 : 0), q.err); if (logon && qs && qs->s) { out("mds: kMDQueryString = "); out(qs->s); out("\n"); }
-	ixlock(); cnt = calloc(nvols + 1, sizeof *cnt); sel = calloc(nvols + 1, sizeof *sel);
-	for (i = 0; i < nix && !q.err; i++) if (ix[i].path && vols[ix[i].vol].policy >= 2 && in_scope(&ix[i], sc) && pred_eval(pr, &ix[i])) { v = ix[i].vol; sel[v] = realloc(sel[v], (cnt[v] + 1) * sizeof **sel); sel[v][cnt[v]++] = i; }
-	w = malloc((nix + 3 * (nvols + 1)) * 8 + 64); pls = calloc(3 * (nvols + 1) + 2, sizeof *pls);
-	/* what Apple's mds sends (captured at _MDQueryCallback on the Mac): per store a sequence 0xadd with the oids of the hits (plist [null, [null x attributes] per oid]: the values are fetched afterwards), then 0xe01 for the store, 0xe01 of store 0 for the query */
-	for (v = 0; v < (u32)nvols; v++) if (cnt[v]) { u32 j, k; node *p = n_arr(); w[nw++] = (u64)store_token(v) << 32 | 0xaddUL << 16 | cnt[v]; add(p, n_null());
-		for (j = 0; j < cnt[v]; j++) { node *r = n_arr(); w[nw++] = ix[sel[v][j]].oid; for (k = 0; k < (nattr ? nattr : 1); k++) add(r, n_null()); add(p, r); } pls[np++] = p; }
-	for (v = 0; v < (u32)nvols; v++) if (cnt[v]) { node *p = n_arr(); w[nw++] = (u64)store_token(v) << 32 | 0xe01UL << 16; add(p, n_null()); pls[np++] = p; }
-	{ node *p = n_arr(); w[nw++] = 0xe01UL << 16; add(p, n_null()); pls[np++] = p; }
-	ixunlock(); send_seqs(c, w, nw, pls, np); lg("query done: %ld hits", 0, 0); { u64 tot = 0; for (v = 0; v < (u32)nvols; v++) tot += cnt[v]; lg("hits: %ld", tot, 0); }
-	for (v = 0; v < (u32)nvols; v++) free(sel[v]); free(sel); free(cnt); free(w); free(pls); pred_free(pr);
-}
 /* {message: requestAllStoresProperties, timeout}: reply {status, plistBytes (one dict per store, appended), storeTokens (u64 per store)}; the dicts are what the Mac's mds answers (device, snapshots, volfs, uuid) */
+static node *store_dict(int i);
 static void stores_reply(xpc_object_t r) {
 	int i; u8 *all = NULL; u32 tot = 0; u64 tok[MAXVOL];
-	for (i = 0; i < nvols; i++) { static const u8 snap[24] = { 1, 0, 0, 0, 0, 0, 0, 0, 0x0b, 0, 0, 1, 0x1a, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }; u32 l; node *d = n_dict(); u8 *b;
-		put(d, "kMDSStoreDevice", n_int(vols[i].dev)); put(d, "kMDSStoreSnapshots", n_data(snap, 24)); put(d, "kMDSStoreSupportsVolFS", n_bool(1)); put(d, "kMDSStoreUUID", n_uuid(vols[i].suuid));
-		b = plist_bytes(d, &l); all = realloc(all, tot + l); memcpy(all + tot, b, l); tot += l; free(b); tok[i] = (u64)store_token(i) << 32 | 0x0ade0000UL; }
+	for (i = 0; i < nvols; i++) { u32 l; u8 *b = plist_bytes(store_dict(i), &l); all = realloc(all, tot + l); memcpy(all + tot, b, l); tot += l; free(b); tok[i] = (u64)store_token(i) << 32 | 0x0ade0000UL; }
 	xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", all, tot); xpc_dictionary_set_data(r, "storeTokens", tok, nvols * 8UL);
 }
 /* {message: FetchAttributes, fetchParams (md03: [attribute names], {options}), oids (sequences: store << 32 | 0xfec << 16 | n, oids)}: reply {status, plistBytes = [null, [values of oid 1], ...]} (the Mac's reply to mdls) */
 static ent_t *by_oid(u64 oid, u32 store) { int i; ent_t *any = NULL; for (i = hoid[hnum(oid)]; i; i = ix[i - 1].onext) { ent_t *e = &ix[i - 1]; if (!e->path || e->oid != oid) continue; if (store_token(e->vol) == store) return e; any = e; } return any; }
 #include "importers.h"
 #include "items.h"
+static void *reqq;
+#include "live.h"
+static void live_changed(void) { live_schedule(); }
 /* Does a fetch ask for more than the file name index holds?  Only then is an item that was not imported yet imported while the client waits: a query client (mdfind asks for kMDItemPath)
  * must not wait for one importer per hit, which during the first minutes after a start took longer than the client waits. */
 static int needs_importer(node *attrs) {
@@ -513,13 +498,12 @@ static void fetch_reply(xpc_object_t m, xpc_object_t r) {
 		i += 1 + cnt; }
 	ixunlock(); { u8 *b = plist_bytes(rows, &l); xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_data(r, "plistBytes", b, l); free(b); }
 }
-extern void xpc_connection_set_target_queue(xpc_object_t, void *);
-static void *reqq;
 static void xpc_message(xpc_object_t peer, xpc_object_t m) {
 		if (xpc_get_type(m) != &_xpc_type_dictionary) return;
 		const char *what = xpc_dictionary_get_string(m, "message"); if (logon) { char *dsc = xpc_copy_description(m); out("mds: xpc message \""); out(what ? what : "(none)"); out("\"\n"); if (dsc) { out(dsc); out("\n"); free(dsc); } }
 		if (what && !strcmp(what, "openQuery") && getenv("MDS_DUMP")) { unsigned long dl = 0; const void *dp = xpc_dictionary_get_data(m, "params", &dl); int fd = open(getenv("MDS_DUMP"), 0x601, 0600); if (fd >= 0 && dp) { write(fd, dp, dl); close(fd); } }	/* research aid: the query parameters as the client sent them */
-		if (what && !strcmp(what, "openQuery")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { xpc_connection_send_message(peer, r); xpc_release(r); } open_query(m); return; }
+		if (what && !strcmp(what, "openQuery")) { static i64 query_id; xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { xpc_dictionary_set_int64(r, "status", 0); xpc_dictionary_set_int64(r, "queryID", ++query_id); xpc_connection_send_message(peer, r); xpc_release(r); } open_query(m); return; }
+		if (what && (!strcmp(what, "StoreAttributes") || !strcmp(what, "RemoveAttributes"))) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { attributes_reply(peer, m, r, what[0] == 'R'); xpc_connection_send_message(peer, r); xpc_release(r); } return; }
 		if (what && !strcmp(what, "FetchAttributes")) { if (getenv("MDS_DUMP")) { unsigned long dl = 0; const void *dp = xpc_dictionary_get_data(m, "fetchParams", &dl); int fd = open("/root/mds/fetch.bin", 0x601, 0600); if (fd >= 0 && dp) { write(fd, dp, dl); close(fd); } }
 			xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { fetch_reply(m, r); xpc_connection_send_message(peer, r); xpc_release(r); } return; }
 		if (what && !strcmp(what, "FetchItems")) { xpc_object_t r = xpc_dictionary_create_reply(m); if (r) { items_reply(m, r); xpc_connection_send_message(peer, r); xpc_release(r); } return; }
@@ -540,7 +524,7 @@ int main(int argc, char **argv) {
 	(void)p; (void)pset;
 	xpc_object_t l = xpc_connection_create_mach_service("com.apple.metadata.mds", NULL, 1);	/* XPC_CONNECTION_MACH_SERVICE_LISTENER */
 	xpc_connection_set_event_handler(l, ^(xpc_object_t peer) { if (xpc_get_type(peer) == &_xpc_type_connection) { if (logon) { u64 tv[2]; char t[80]; gettimeofday(tv, NULL); snprintf(t, sizeof t, "mds: peer connection at %lu.%06lu\n", tv[0] % 1000, tv[1] % 1000000); out(t); } xpc_peer(peer); } else if (logon) { char *d = xpc_copy_description(peer); out("mds: listener event: "); out(d ? d : "?"); out("\n"); } });
-	reqq = dispatch_queue_create("mds.requests", NULL); scanq = dispatch_queue_create("mds.scan", NULL); scan_volumes(); importers_start(); ix_build(); xpc_connection_resume(l); if (!getenv("MDS_NO_FSEVENTS")) fs_start(); lg("serving com.apple.metadata.mds, %ld volumes", nvols, 0);
+	reqq = dispatch_queue_create("mds.requests", NULL); scanq = dispatch_queue_create("mds.scan", NULL); scan_volumes(); importers_start(); ix_build(); xpc_connection_resume(l); mdwrite_start(); if (!getenv("MDS_NO_FSEVENTS")) fs_start(); lg("serving com.apple.metadata.mds, %ld volumes", nvols, 0);
 	{	/* the raw MIG ports are served by dispatch sources of the same libdispatch as the XPC listener: a thread blocked in mach_msg beside them lost the listener's wakeups about once in 20 connections (docs/development/MDS.md) */
 		u32 ports[2] = { svc, legacy }; int k;
 		for (k = 0; k < 2; k++) { u32 pt = ports[k]; void *src; if (!pt) continue; src = dispatch_source_create(&_dispatch_source_type_mach_recv, pt, 0, reqq); dispatch_source_set_event_handler(src, ^{ serve_msgs(pt); }); dispatch_resume(src); }
