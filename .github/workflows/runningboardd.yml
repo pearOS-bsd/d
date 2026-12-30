@@ -17,4 +17,4 @@ jobs:
           $(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o runningboardd runningboardd.o -Ldarwin/runningboardd -lSystem
           file runningboardd | grep -q 'Mach-O 64-bit x86_64 executable'
       - name: A launched application gets the session's libraries
-        run: grep -q 'getenv("DYLD_LIBRARY_PATH")' darwin/runningboardd/runningboardd.c
+        run: grep -q '"DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH"' darwin/runningboardd/runningboardd.c
