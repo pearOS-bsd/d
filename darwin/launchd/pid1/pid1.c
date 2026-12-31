@@ -346,7 +346,7 @@ uptime(void)
 	return (ts.tv_sec);
 }
 
-/* one dictionary of StartCalendarInterval; a value that is not a number or out of range leaves the entry out, as launchd-842 does */
+/* one dictionary of StartCalendarInterval; a value that is not a number or out of range leaves that key out, the others stay (caltime.h) */
 static void
 cal_add(struct job *j, const struct pl *d)
 {
@@ -357,10 +357,8 @@ cal_add(struct job *j, const struct pl *d)
 		return;
 	cal_init(&w);
 	for (c = d->child; c != NULL; c = c->next)
-		if (c->key == NULL || c->type != PL_INTEGER || cal_set(&w, c->key, c->num) != 0) {
-			logmsg("%s: StartCalendarInterval: bad entry", j->label);
-			return;
-		}
+		if (c->key == NULL || c->type != PL_INTEGER || cal_set(&w, c->key, c->num) != 0)
+			logmsg("%s: StartCalendarInterval: bad key %s left out", j->label, c->key != NULL ? c->key : "?");
 	if ((n = realloc(j->cal, (j->ncal + 1) * sizeof(*n))) == NULL)
 		return;
 	j->cal = n;

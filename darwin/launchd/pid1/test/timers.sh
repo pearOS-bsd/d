@@ -21,7 +21,9 @@ cal either "<dict>$(int Day 3)$(int Weekday 6)$(int Hour 1)$(int Minute 0)</dict
 cal monthwd "<dict>$(int Month 6)$(int Weekday 6)$(int Hour 1)$(int Minute 0)</dict>"
 cal month "<dict>$(int Month 6)$(int Day 2)$(int Hour 1)$(int Minute 0)</dict>"
 cal list "<array><dict>$(int Hour 5)$(int Minute 0)</dict><dict>$(int Hour 1)$(int Minute 31)</dict></array>"
-cal badhour "<dict>$(int Hour 24)</dict>"
+cal badhour "<dict>$(int Hour 24)$(int Minute 45)</dict>"
+cal hour "<dict>$(int Hour 3)</dict>"
+cal wdmin "<dict>$(int Weekday 5)$(int Minute 30)</dict>"
 mkdir -p "$T/System/Library/xpc"; echo "<plist><dict/></plist>" > "$T/System/Library/xpc/launchd.plist"
 TZ=UTC "$L" -n -r "$T" -t 1777593480 > "$Z/out"
 has 'job every: next 2026-04-30 23:59'
@@ -33,8 +35,10 @@ has 'job either: next 2026-05-02 01:00'
 has 'job monthwd: next 2026-05-02 01:00'
 has 'job month: next 2026-06-02 01:00'
 has 'job list: next 2026-05-01 01:31'
-has 'badhour: StartCalendarInterval: bad entry'
-grep -q 'job badhour: next' "$Z/out" && { echo "FAIL: an entry out of range was used"; bad=1; }
+has 'badhour: StartCalendarInterval: bad key Hour left out'
+has 'job badhour: next 2026-05-01 00:45'
+has 'job hour: next 2026-05-01 03:00'
+has 'job wdmin: next 2026-05-01 00:30'
 
 # a live run: each job writes the seconds since the start into its file
 rm "$d"/*.plist

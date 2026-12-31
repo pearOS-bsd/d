@@ -48,10 +48,10 @@ Test (on a pearOS system with the desktop up, as root; `lookuptest` from `make l
 
 
 ## Timers and LaunchAgents (2026-12-31)
-Both launchds read `StartInterval` and `StartCalendarInterval` (a dictionary or an array). As on macOS (measured on 27.0 and read in `launchd.plist(5)`):
+Both launchds read `StartInterval` and `StartCalendarInterval` (a dictionary or an array). As on macOS (measured on 26.7.2 and 27.0):
 - a time that comes while the job runs is missed, nothing is queued; `StartInterval` counts from the end of the run; `ThrottleInterval` (10 s) applies;
 - after a sleep or a step of the clock a calendar job runs once, the next time is taken from now;
-- `Weekday` with `Day`: either one; `Weekday` alone: `Month` is not looked at (rules of launchd-842, `caltime.h`, `upstream/launchd-842`);
+- a calendar dictionary is matched as `com.apple.cts` matches it (`-[NSCalendar nextDateAfterDate:matchingComponents:options:]`), not as `launchd.plist(5)` or launchd-842 say: a unit finer than the coarsest given one is its minimum (`{Hour 3}` is 03:00 once a day), `Weekday` removes `Day` and `Month`, a bad value drops its key only (rules in `caltime.h`; `test/calendar.py check` compares them with 1803 answers of Foundation, `test/calendar.txt`);
 - `Disabled` jobs are not loaded.
 
 A directory on the command line is loaded as a folder of property lists. After `-g UID` (or `-u UID`) its jobs are that user's LaunchAgents: they run as the user whatever `UserName` says, get its `HOME` / `USER` / `LOGNAME`, open their own `StandardOutPath` / `StandardErrorPath`, and `HostSpecialPort` is ignored. pearOS loads `/Library/LaunchAgents` and `~/Library/LaunchAgents` of the account on screen when the Mach stack starts (iso `boot/wsbsd_macstack`). There is no `launchctl`: a new plist is read at the next start of the stack. `test/timers.sh` checks all of it on pearOS; `pid1/test/timers.sh` the same for process 1 (with `KeepAlive` `PathState`, `QueueDirectories` and cron).

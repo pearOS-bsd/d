@@ -1,32 +1,22 @@
 /*
- * @APPLE_APACHE_LICENSE_HEADER_START@
+ * StartCalendarInterval: the next time one of its dictionaries names.  License: BSD-2-Clause.
  *
- * Copyright (c) 2005-2013 Apple Inc. All rights reserved.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- *
- * @APPLE_APACHE_LICENSE_HEADER_END@
- */
-/*
- * StartCalendarInterval: the next time an entry names.  From launchd-842 (upstream/launchd-842/core.c: cronemu*, calendarinterval_setalarm,
- * calendarinterval_new_from_obj_dict_walk).
- * Modified for pearOS: taken out of core.c into a header without system includes, so that both launchds use it (pid1/ is a FreeBSD program, launchd.c
- * a Mach-O program without headers).  The includer declares time_t, struct tm, localtime_r and mktime.
+ * What macOS does, not what launchd.plist(5) says: launchd hands the dictionary to the UserEventAgent plug-in com.apple.cts, which makes NSDateComponents of
+ * it and asks -[NSCalendar nextDateAfterDate:matchingComponents:options:NSCalendarMatchNextTime] (read in the plug-in of macOS 27.0; the rules below were
+ * then compared with Foundation itself, test/calendar-oracle.m, docs development/LAUNCHD-PID1.md):
+ *  - a unit finer than the coarsest one given, and not given, is its minimum: {Hour 3} is 03:00 once a day, {Day 15, Minute 30} is 00:30 on the 15th;
+ *    a unit coarser than all the given ones means every one; an empty dictionary is every minute;
+ *  - Weekday (0 or 7: Sunday) removes Day and Month; with a Minute, the Hour stays free ({Weekday 1, Minute 30}: every hour of Monday);
+ *  - Day and Month that no year has (31 April; 29 February too) are both removed;
+ *  - no Month, and a month without the Day: 00:00 of the 1st of the month after it;
+ *  - a time that the clock skips: the first moment after the gap when the hour is fixed; a repeated time runs twice only when the hour is not fixed;
+ *  - a value out of range, or not a number, is left out (not the whole dictionary).
+ * The includer declares time_t, struct tm, localtime_r and mktime (launchd.c has no headers).
  */
 #ifndef PEAR_CALTIME_H
 #define PEAR_CALTIME_H
 
-/* one dictionary of StartCalendarInterval; -1: every one.  mon is 0-11 */
+/* one dictionary of StartCalendarInterval; -1: not given.  mon is 1-12, wday 0-6 */
 struct cal_when { int min, hour, mday, wday, mon; };
 
 static void
@@ -36,193 +26,140 @@ cal_init(struct cal_when *w)
 }
 
 static int
-cal_is(const char *a, const char *b)	/* without case, as launchd compares the keys */
+cal_is(const char *a, const char *b)	/* the keys are compared with their case, as xpc dictionaries are */
 {
-	while (*a && (*a | 32) == (*b | 32))
+	while (*a && *a == *b)
 		a++, b++;
-	return (*a == 0 && *b == 0);
+	return (*a == *b);
 }
 
-/* puts one key of the dictionary into w; -1: the value is out of range, the whole entry is left out.  A negative value or an unknown key is ignored */
+/* puts one key with an integer value into w; -1: not a key of the calendar or out of range, w is as it was */
 static int
 cal_set(struct cal_when *w, const char *key, long val)
 {
-	if (val < 0)
-		return (0);
-	if (cal_is(key, "Minute")) {
-		if (val > 59) return (-1);
+	if (cal_is(key, "Minute") && val >= 0 && val <= 59)
 		w->min = (int)val;
-	} else if (cal_is(key, "Hour")) {
-		if (val > 23) return (-1);
+	else if (cal_is(key, "Hour") && val >= 0 && val <= 23)
 		w->hour = (int)val;
-	} else if (cal_is(key, "Day")) {
-		if (val < 1 || val > 31) return (-1);
+	else if (cal_is(key, "Day") && val >= 1 && val <= 31)
 		w->mday = (int)val;
-	} else if (cal_is(key, "Weekday")) {
-		if (val > 7) return (-1);
-		w->wday = (int)val;
-	} else if (cal_is(key, "Month")) {
-		if (val > 12) return (-1);
-		w->mon = (int)val - 1;		/* cron compatibility */
-	}
+	else if (cal_is(key, "Month") && val >= 1 && val <= 12)
+		w->mon = (int)val;
+	else if (cal_is(key, "Weekday") && val >= 0 && val <= 7)
+		w->wday = (int)val % 7;
+	else
+		return (-1);
 	return (0);
 }
 
 static int
-cronemu_min(struct tm *wtm, int min)
+cal_month_days(int mon, int year)	/* mon 0-11, year as tm_year */
 {
-	if (min == -1)
-		return (1);
-	if (min < wtm->tm_min)
-		return (0);
-	if (min > wtm->tm_min)
-		wtm->tm_min = min;
-	return (1);
+	static const char days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	int y = year + 1900;
+
+	return (days[mon] + (mon == 1 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)));
 }
 
-static int
-cronemu_hour(struct tm *wtm, int hour, int min)
+/* the dictionary as it is matched: what the calendar does to the components */
+static struct cal_when
+cal_effective(struct cal_when w)
 {
-	if (hour == -1) {
-		struct tm workingtm = *wtm;
-		int carrytest;
+	int coarsest, in_min = w.min;
 
-		while (!cronemu_min(&workingtm, min)) {
-			workingtm.tm_hour++;
-			workingtm.tm_min = 0;
-			carrytest = workingtm.tm_hour;
-			mktime(&workingtm);
-			if (carrytest != workingtm.tm_hour)
-				return (0);
-		}
-		*wtm = workingtm;
-		return (1);
-	}
-	if (hour < wtm->tm_hour)
-		return (0);
-	if (hour > wtm->tm_hour) {
-		wtm->tm_hour = hour;
-		wtm->tm_min = 0;
-	}
-	return (cronemu_min(wtm, min));
+	if (w.mon != -1 && w.mday > cal_month_days(w.mon - 1, 101))	/* 2001: no leap year */
+		w.mday = w.mon = -1;
+	if (w.wday != -1)
+		w.mday = w.mon = -1;
+	coarsest = w.mon != -1 ? 3 : w.mday != -1 || w.wday != -1 ? 2 : w.hour != -1 ? 1 : 0;
+	if (coarsest >= 1 && w.min == -1)
+		w.min = 0;
+	if (coarsest >= 2 && w.hour == -1 && (w.wday == -1 || in_min == -1))
+		w.hour = 0;
+	if (coarsest >= 3 && w.mday == -1 && w.wday == -1)
+		w.mday = 1;
+	return (w);
 }
 
-static int
-cronemu_mday(struct tm *wtm, int mday, int hour, int min)
+/* the moment of a wall time with the given isdst; 0 when the clock of that day does not show it so */
+static time_t
+cal_at(const struct tm *day, int hour, int min, int isdst)
 {
-	if (mday == -1) {
-		struct tm workingtm = *wtm;
-		int carrytest;
+	struct tm tm = *day, back;
+	time_t t;
 
-		while (!cronemu_hour(&workingtm, hour, min)) {
-			workingtm.tm_mday++;
-			workingtm.tm_hour = 0;
-			workingtm.tm_min = 0;
-			carrytest = workingtm.tm_mday;
-			mktime(&workingtm);
-			if (carrytest != workingtm.tm_mday)
-				return (0);
-		}
-		*wtm = workingtm;
-		return (1);
-	}
-	if (mday < wtm->tm_mday)
+	tm.tm_hour = hour;
+	tm.tm_min = min;
+	tm.tm_sec = 0;
+	tm.tm_isdst = isdst;
+	if ((t = mktime(&tm)) == -1)
 		return (0);
-	if (mday > wtm->tm_mday) {
-		wtm->tm_mday = mday;
-		wtm->tm_hour = 0;
-		wtm->tm_min = 0;
-	}
-	return (cronemu_hour(wtm, hour, min));
-}
-
-static int
-cronemu_mon(struct tm *wtm, int mon, int mday, int hour, int min)
-{
-	if (mon == -1) {
-		struct tm workingtm = *wtm;
-		int carrytest;
-
-		while (!cronemu_mday(&workingtm, mday, hour, min)) {
-			workingtm.tm_mon++;
-			workingtm.tm_mday = 1;
-			workingtm.tm_hour = 0;
-			workingtm.tm_min = 0;
-			carrytest = workingtm.tm_mon;
-			mktime(&workingtm);
-			if (carrytest != workingtm.tm_mon)
-				return (0);
-		}
-		*wtm = workingtm;
-		return (1);
-	}
-	if (mon < wtm->tm_mon)
-		return (0);
-	if (mon > wtm->tm_mon) {
-		wtm->tm_mon = mon;
-		wtm->tm_mday = 1;
-		wtm->tm_hour = 0;
-		wtm->tm_min = 0;
-	}
-	return (cronemu_mday(wtm, mday, hour, min));
+	localtime_r(&t, &back);
+	return (back.tm_hour == hour && back.tm_min == min && back.tm_mday == day->tm_mday ? t : 0);
 }
 
 static void
-cal_start(struct tm *tm, time_t now)	/* the minute after now */
+cal_best(time_t t, time_t now, time_t *best)
 {
-	localtime_r(&now, tm);
-	tm->tm_isdst = -1;
-	tm->tm_sec = 0;
-	tm->tm_min++;
+	if (t > now && (*best == 0 || t < *best))
+		*best = t;
 }
 
+/* the next time after now, 0 if there is none */
 static time_t
-cronemu(const struct cal_when *w, time_t now)
+cal_next(const struct cal_when *in, time_t now)
 {
-	struct tm tm;
+	struct cal_when w = cal_effective(*in);
+	struct tm today, day;
+	int i, h, m, missed;
+	time_t best = 0;
 
-	cal_start(&tm, now);
-	while (!cronemu_mon(&tm, w->mon, w->mday, w->hour, w->min)) {
-		tm.tm_year++;
-		tm.tm_mon = 0;
-		tm.tm_mday = 1;
-		tm.tm_hour = 0;
-		tm.tm_min = 0;
-		mktime(&tm);
+	localtime_r(&now, &today);
+	for (i = 0; i < 366 * 9 && best == 0; i++) {
+		day = today;
+		day.tm_mday += i;
+		day.tm_hour = 12;
+		day.tm_min = day.tm_sec = 0;
+		day.tm_isdst = -1;
+		mktime(&day);
+		if (w.mon != -1 && day.tm_mon + 1 != w.mon)
+			continue;
+		if (w.wday != -1 && day.tm_wday != w.wday)
+			continue;
+		missed = 0;
+		if (w.mday != -1 && day.tm_mday != w.mday) {
+			/* the 1st of a month, when the month before has no such day */
+			missed = w.mon == -1 && day.tm_mday == 1 && w.mday > cal_month_days((day.tm_mon + 11) % 12, day.tm_mon == 0 ? day.tm_year - 1 : day.tm_year);
+			if (!missed)
+				continue;
+		}
+		if (missed) {
+			cal_best(cal_at(&day, 0, 0, -1), now, &best);
+			continue;
+		}
+		for (h = i == 0 ? today.tm_hour : 0; h < 24 && best == 0; h++) {	/* a later hour is never earlier */
+			if (w.hour != -1 && h != w.hour)
+				continue;
+			for (m = 0; m < 60; m++) {
+				time_t a, b;
+
+				if (w.min != -1 && m != w.min)
+					continue;
+				a = cal_at(&day, h, m, 0);
+				b = cal_at(&day, h, m, 1);
+				if (a == 0 && b == 0) {		/* skipped by the clock */
+					if (w.hour != -1)
+						cal_best(cal_at(&day, h + 1, 0, -1), now, &best);
+				} else if (w.hour != -1) {	/* once: the first of the two */
+					cal_best(a != 0 && (b == 0 || a < b) ? a : b, now, &best);
+				} else {
+					cal_best(a, now, &best);
+					cal_best(b, now, &best);
+				}
+			}
+		}
 	}
-	return (mktime(&tm));
-}
-
-static time_t
-cronemu_wday(int wday, int hour, int min, time_t now)
-{
-	struct tm tm;
-
-	cal_start(&tm, now);
-	mktime(&tm);
-	if (wday == 7)
-		wday = 0;
-	while (!(tm.tm_wday == wday && cronemu_hour(&tm, hour, min))) {
-		tm.tm_mday++;
-		tm.tm_hour = 0;
-		tm.tm_min = 0;
-		mktime(&tm);
-	}
-	return (mktime(&tm));
-}
-
-/* the next time after now.  With Weekday and Day the earlier of the two; with Weekday alone, Month is not looked at */
-static time_t
-cal_next(const struct cal_when *w, time_t now)
-{
-	time_t later = cronemu(w, now), other;
-
-	if (w->wday != -1) {
-		other = cronemu_wday(w->wday, w->hour, w->min, now);
-		if (w->mday == -1 || other < later)
-			later = other;
-	}
-	return (later);
+	return (best);
 }
 
 #endif

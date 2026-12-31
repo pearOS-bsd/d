@@ -43,6 +43,10 @@ jobs:
         run: |
           sh -n darwin/launchd/test/timers.sh
           grep -q 'timer_tick(envp);' darwin/launchd/launchd.c
+      - name: StartCalendarInterval gives the times Foundation gives on a Mac (recorded answers, test/calendar.txt)
+        run: |
+          cc -O2 -Wall -Wextra -Werror darwin/launchd/test/calendar.c -o /tmp/calendar
+          python3 darwin/launchd/test/calendar.py check /tmp/calendar
       - name: A killed job comes back on the same port (the source asks for the receive right back; the run-time test needs pearOS)
         run: |
           sh -n darwin/launchd/test/demand.sh

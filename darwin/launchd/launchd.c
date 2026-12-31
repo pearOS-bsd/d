@@ -667,20 +667,20 @@ cal_add(struct ljob *j, int from, int end)
 
 		while (plbuf[k] && plbuf[k] != '<' && n < 15) key[n++] = plbuf[k++];
 		key[n] = 0;
+		from = k;
 		if ((t = pl_find(plbuf, k, "<")) < 0 || pl_find(plbuf + t - 1, 0, "</key>") != 6 || (t = pl_find(plbuf, t + 5, "<")) < 0 || pl_find(plbuf + t - 1, 0, "<integer>") != 9)
-			goto bad;		/* the value is not an integer: the entry is left out */
+			goto bad;		/* the value is not an integer: this key is left out (caltime.h) */
 		t += 8;
 		if (plbuf[t] == '-') neg = 1, t++;
 		for (; plbuf[t] >= '0' && plbuf[t] <= '9' && v < 100000; t++) v = v * 10 + (plbuf[t] - '0');
-		if (cal_set(&w, key, neg ? -v : v) != 0)
-			goto bad;
 		from = t;
+		if (cal_set(&w, key, neg ? -v : v) == 0)
+			continue;
+	bad:
+		out("launchd: "); out(j->label); out(": StartCalendarInterval: bad key "); out(key); out(" left out\n");
 	}
 	if (j->ncal < CALMAX)
 		j->cal[j->ncal++] = w;
-	return;
-bad:
-	out("launchd: "); out(j->label); out(": StartCalendarInterval: bad entry\n");
 }
 
 /* StartInterval and StartCalendarInterval (a dictionary or an array of dictionaries) */
