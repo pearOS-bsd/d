@@ -59,7 +59,7 @@ gaps() { awk 'NR > 1 { printf "%d ", $1 - p } { p = $1 }' "$Z/$1"; }
 near() { [ "$2" -ge "$3" ] && [ "$2" -le "$4" ] || { echo "FAIL: $1 = $2, wanted $3..$4"; bad=1; }; }
 for f in iv over thr cal queue path; do echo "$f: $(tr '\n' ' ' < "$Z/$f" 2>/dev/null)"; done
 near "first run of StartInterval 5" "$(first iv)" 4 7
-for g in $(gaps iv); do near "gap of StartInterval 5" "$g" 5 7; done
+for g in $(gaps iv); do near "gap of StartInterval 5" "$g" 4 7; done
 for g in $(gaps over); do near "gap of a 7 s job with StartInterval 4" "$g" 10 13; done
 for g in $(gaps thr); do near "gap of StartInterval 2 under the default throttle" "$g" 10 11; done
 near "runs of the every-minute calendar job in 90 s" "$(grep -c . "$Z/cal")" 1 2

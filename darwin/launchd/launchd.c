@@ -1033,6 +1033,7 @@ job_start(int idx, char **envp)
 		}
 	}
 	j->pid = j->started ? pid : 0;
+	j->ifire = j->started || j->interval == 0 ? 0 : uptime() + (u64)j->interval;	/* StartInterval is armed again when the run ends (reap) */
 	j->checkedin = 0;
 	j->started_at = time(0); j->restart_at = 0;
 	if (j->started && j->cmdline)
@@ -1172,6 +1173,7 @@ reap(char **envp)
 					continue;
 				}
 				ljobs[i].pid = 0;
+				if (ljobs[i].interval > 0) ljobs[i].ifire = uptime() + (u64)ljobs[i].interval;
 				ljobs[i].started = 0;		/* gone: the next look-up of one of its names starts it (a look-up that came between the exit and this wait saw the pid and started nothing) */
 				out("launchd: the job "); out(ljobs[i].label); out(" exited, status "); outx((u32)st); out("\n");
 				if (st != 0) job_fail_ports(i);		/* an exit that failed before the check-in: nobody will answer the requests that wait */
