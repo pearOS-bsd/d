@@ -4,7 +4,8 @@
  * it also owns the ttys, reaps the orphans and shuts the machine down.  Property lists with MachServices are left to the Mach bootstrap launchd (../launchd.c).
  * Design: docs development/LAUNCHD-PID1.md.  License: BSD-2-Clause.
  *
- * launchd -n [-r ROOT]   reads the lists under ROOT, prints what would run and exits (for the tests; no root needed)
+ * launchd -n [-r ROOT] [-t TIME]   reads the lists under ROOT, prints what would run (with the next calendar time after TIME) and exits (for the tests; no root)
+ * launchd -T -r ROOT               runs the daemons of ROOT and nothing else, not as process 1 (for the tests)
  */
 #include <sys/param.h>
 #include <sys/types.h>
@@ -31,6 +32,7 @@
 #include <ttyent.h>
 #include <unistd.h>
 
+#include "../caltime.h"
 #include "plist.h"
 
 #define	BOOT_PLIST	"/System/Library/xpc/launchd.plist"
@@ -45,7 +47,12 @@ struct job {
 	pid_t		 pid;
 	int		 keepalive;	/* 0 no, 1 always, 2 after a failed exit, 3 after a successful one */
 	int		 throttle, interval;
-	time_t		 started, due;	/* due: when to start next (0: not scheduled) */
+	time_t		 started, due;	/* due: when to start again (KeepAlive, throttle; 0: not scheduled) */
+	time_t		 fire;		/* StartCalendarInterval: the next time, wall clock (0: none) */
+	time_t		 ifire;		/* StartInterval: the next time, uptime (0: not armed: the job runs) */
+	struct cal_when	*cal;
+	int		 ncal;
+	const struct pl	*paths, *queues;	/* KeepAlive PathState, QueueDirectories */
 	int		 loaded_from_tty;
 	char		*tty;		/* a getty of /etc/ttys */
 	char		*ttycmd;
@@ -54,6 +61,8 @@ struct job {
 static struct job	*jobs;
 static int		 logfd = -1, confd = -1;
 static int		 dryrun, stopping;
+static int		 testing;	/* -T: only the jobs of the lists under the root, not as process 1 (the tests) */
+static time_t		 drynow;	/* -t: the time of a dry run */
 static const char	*root = "";
 
 static void
@@ -67,8 +76,9 @@ logmsg(const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
-	if (dryrun) {
+	if (dryrun || testing) {
 		printf("%s\n", line);
+		fflush(stdout);
 		return;
 	}
 	clock_gettime(CLOCK_UPTIME, &ts);
@@ -319,58 +329,102 @@ job_start(struct job *j)
 	}
 	j->started = time(NULL);
 	j->pid = spawn(j->pl, j->label);
-	if (j->pid > 0)
+	if (j->pid > 0) {
+		j->ifire = 0;
 		logmsg("%s: pid %d", j->label, (int)j->pid);
+	}
 }
 
 /* ---- when a job starts ---- */
 
-/* the next minute after now that StartCalendarInterval names (Minute, Hour, Day, Weekday, Month; a key that is absent means every one); 0 if none in 366 days */
 static time_t
-calendar_next(const struct pl *c, time_t now)
+uptime(void)
 {
-	time_t t, limit = now + 366 * 86400;
-	struct tm tm;
-	long v;
+	struct timespec ts;
 
-	if (c != NULL && c->type == PL_ARRAY) {
-		const struct pl *e;
-		time_t best = 0, x;
+	clock_gettime(CLOCK_UPTIME, &ts);
+	return (ts.tv_sec);
+}
 
-		for (e = c->child; e != NULL; e = e->next)
-			if ((x = calendar_next(e, now)) != 0 && (best == 0 || x < best))
-				best = x;
-		return (best);
-	}
-	if (c == NULL || c->type != PL_DICT)
-		return (0);
-	for (t = now - now % 60 + 60; t < limit; t += 60) {
-		localtime_r(&t, &tm);
-		if ((v = pl_int(c, "Month", -1)) >= 0 && tm.tm_mon + 1 != v) {
-			t += (23 - tm.tm_hour) * 3600;
-			continue;
+/* one dictionary of StartCalendarInterval; a value that is not a number or out of range leaves the entry out, as launchd-842 does */
+static void
+cal_add(struct job *j, const struct pl *d)
+{
+	struct cal_when w, *n;
+	const struct pl *c;
+
+	if (d->type != PL_DICT)
+		return;
+	cal_init(&w);
+	for (c = d->child; c != NULL; c = c->next)
+		if (c->key == NULL || c->type != PL_INTEGER || cal_set(&w, c->key, c->num) != 0) {
+			logmsg("%s: StartCalendarInterval: bad entry", j->label);
+			return;
 		}
-		if (((v = pl_int(c, "Day", -1)) >= 0 && tm.tm_mday != v) ||
-		    ((v = pl_int(c, "Weekday", -1)) >= 0 && tm.tm_wday != v % 7))
-			continue;
-		if ((v = pl_int(c, "Hour", -1)) >= 0 && tm.tm_hour != v)
-			continue;
-		if ((v = pl_int(c, "Minute", -1)) >= 0 && tm.tm_min != v)
-			continue;
-		return (t);
-	}
-	return (0);
+	if ((n = realloc(j->cal, (j->ncal + 1) * sizeof(*n))) == NULL)
+		return;
+	j->cal = n;
+	n[j->ncal++] = w;
+}
+
+/* the earliest of the entries after now */
+static time_t
+calendar_next(const struct job *j, time_t now)
+{
+	time_t best = 0, t;
+
+	tzset();
+	for (int i = 0; i < j->ncal; i++)
+		if ((t = cal_next(&j->cal[i], now)) > now && (best == 0 || t < best))
+			best = t;
+	return (best);
 }
 
 static void
-schedule(struct job *j, time_t now)
+schedule(struct job *j)
 {
-	const struct pl *cal = pl_get(j->pl, "StartCalendarInterval");
+	if (j->ncal > 0)
+		j->fire = calendar_next(j, time(NULL));
+	if (j->interval > 0)
+		j->ifire = uptime() + j->interval;
+}
 
-	if (cal != NULL)
-		j->due = calendar_next(cal, now);
-	else if (j->interval > 0)
-		j->due = now + j->interval;
+static int
+dir_has_entries(const char *path)
+{
+	struct dirent *e;
+	DIR *d;
+	int n = 0;
+
+	if ((d = opendir(path)) == NULL)
+		return (0);
+	while (n == 0 && (e = readdir(d)) != NULL)
+		n = strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0;
+	closedir(d);
+	return (n);
+}
+
+/* KeepAlive PathState (a path exists, or does not) and QueueDirectories (a directory is not empty): any of them keeps the job alive */
+static int
+path_wanted(const struct job *j)
+{
+	const struct pl *c;
+	struct stat st;
+	char path[1024];
+
+	for (c = j->paths != NULL ? j->paths->child : NULL; c != NULL; c = c->next)
+		if (c->key != NULL) {
+			snprintf(path, sizeof(path), "%s%s", root, c->key);
+			if ((stat(path, &st) == 0) == (c->num != 0))
+				return (1);
+		}
+	for (c = j->queues != NULL ? j->queues->child : NULL; c != NULL; c = c->next)
+		if (c->type == PL_STRING) {
+			snprintf(path, sizeof(path), "%s%s", root, c->str);
+			if (dir_has_entries(path))
+				return (1);
+		}
+	return (0);
 }
 
 /* ---- loading ---- */
@@ -399,6 +453,7 @@ job_add(struct job *j)
 static void
 load_file(const char *path)
 {
+	const struct pl *cal, *c;
 	struct pl *d, *ka, *se;
 	const char *label, *file;
 	struct job *j;
@@ -425,16 +480,31 @@ load_file(const char *path)
 	j->label = label;
 	j->throttle = (int)pl_int(d, "ThrottleInterval", 10);
 	j->interval = (int)pl_int(d, "StartInterval", 0);
+	if ((cal = pl_get(d, "StartCalendarInterval")) != NULL && cal->type == PL_ARRAY)
+		for (c = cal->child; c != NULL; c = c->next)
+			cal_add(j, c);
+	else if (cal != NULL)
+		cal_add(j, cal);
 	ka = pl_get(d, "KeepAlive");
 	if (ka != NULL && ka->type == PL_DICT) {
 		se = pl_get(ka, "SuccessfulExit");
-		j->keepalive = se == NULL ? 1 : (se->num ? 3 : 2);
+		j->paths = pl_get(ka, "PathState");
+		j->keepalive = se != NULL ? (se->num ? 3 : 2) : j->paths == NULL;
 	} else
 		j->keepalive = ka != NULL && ka->num != 0;
+	j->queues = pl_get(d, "QueueDirectories");
 	job_add(j);
-	if (dryrun)
-		logmsg("job %s: %s%s%s%s", label, file, pl_true(d, "RunAtLoad") ? " RunAtLoad" : "", j->keepalive ? " KeepAlive" : "",
-		    j->interval || pl_get(d, "StartCalendarInterval") ? " timed" : "");
+	if (dryrun) {
+		time_t next = calendar_next(j, drynow);
+		char when[64] = "";
+
+		logmsg("job %s: %s%s%s%s%s", label, file, pl_true(d, "RunAtLoad") ? " RunAtLoad" : "", j->keepalive ? " KeepAlive" : "",
+		    j->paths || j->queues ? " on-path" : "", j->interval || j->ncal ? " timed" : "");
+		if (next != 0) {
+			strftime(when, sizeof(when), "%Y-%m-%d %H:%M", localtime(&next));
+			logmsg("job %s: next %s", label, when);
+		}
+	}
 }
 
 static int
@@ -493,21 +563,21 @@ static void
 load_all(void)
 {
 	struct job *j, *first_new = NULL, **tail;
-	time_t now = time(NULL);
 
 	for (tail = &jobs; *tail != NULL; tail = &(*tail)->next)
 		;
 	load_dir("/System/Library/LaunchDaemons");
 	load_dir("/Library/LaunchDaemons");
-	load_ttys();
+	if (!testing)
+		load_ttys();
 	first_new = *tail;
 	if (dryrun)
 		return;
 	for (j = first_new; j != NULL; j = j->next) {
+		if (j->tty == NULL)
+			schedule(j);
 		if (j->tty != NULL || pl_true(j->pl, "RunAtLoad") || j->keepalive == 1 || j->keepalive == 2)
 			job_start(j);
-		if (j->tty == NULL)
-			schedule(j, now);
 	}
 }
 
@@ -528,6 +598,9 @@ exited(pid_t pid, int status)
 	j->pid = 0;
 	if (j->tty == NULL)
 		logmsg("%s: exited, %s %d", j->label, WIFSIGNALED(status) ? "signal" : "status", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+	/* StartInterval counts from the end of the run; a time that passed while the job ran is missed (launchd.plist(5)) */
+	if (j->interval > 0)
+		j->ifire = uptime() + j->interval;
 	if (stopping)
 		return;
 	if (j->keepalive == 1 || (j->keepalive == 2 && !ok) || (j->keepalive == 3 && ok))
@@ -544,20 +617,39 @@ reap(void)
 		exited(pid, status);
 }
 
+/* the throttled restarts, the timers and the paths; called every second */
 static void
 run_due(void)
 {
 	struct job *j;
-	time_t now = time(NULL);
+	time_t now = time(NULL), up = uptime();
 
-	for (j = jobs; j != NULL; j = j->next)
-		if (j->due != 0 && j->due <= now) {
-			if (j->pl != NULL && (j->interval > 0 || pl_get(j->pl, "StartCalendarInterval") != NULL)) {
-				job_start(j);
-				schedule(j, now);
-			} else
-				job_start(j);
+	for (j = jobs; j != NULL; j = j->next) {
+		int want = j->due != 0 && j->due <= now;
+
+		/* a time that comes while the job runs is missed; after a sleep or a step of the clock the job runs once, then the next time is taken from now */
+		if (j->fire != 0 && j->fire <= now) {
+			want |= j->pid == 0;
+			j->fire = calendar_next(j, now);
 		}
+		if (j->ifire != 0 && j->ifire <= up) {
+			want |= j->pid == 0;
+			j->ifire = up + j->interval;
+		}
+		if (j->pid == 0 && j->due == 0 && (j->paths != NULL || j->queues != NULL) && path_wanted(j))
+			want = 1;
+		if (!want || j->pid > 0 || stopping) {
+			if (j->due != 0 && j->due <= now)
+				j->due = 0;
+			continue;
+		}
+		/* not sooner than ThrottleInterval after the last start */
+		if (j->started != 0 && now < j->started + j->throttle) {
+			j->due = j->started + j->throttle;
+			continue;
+		}
+		job_start(j);
+	}
 }
 
 /* waits for a signal for at most one second */
@@ -760,13 +852,28 @@ main(int argc, char **argv)
 	char path[1024];
 	int single = 0, i, sig;
 
+	drynow = time(NULL);
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "-s") == 0)
 			single = 1;
 		else if (strcmp(argv[i], "-n") == 0)
 			dryrun = 1;
+		else if (strcmp(argv[i], "-T") == 0)
+			testing = 1;
+		else if (strcmp(argv[i], "-t") == 0 && i + 1 < argc)
+			drynow = (time_t)strtoll(argv[++i], NULL, 10);
 		else if (strcmp(argv[i], "-r") == 0 && i + 1 < argc)
 			root = argv[++i];
+	}
+	if (testing) {
+		if (root[0] == '\0')
+			errx(1, "-T needs -r root");
+		load_all();
+		for (;;) {
+			sleep(1);
+			reap();
+			run_due();
+		}
 	}
 	if (!dryrun && getpid() != 1)
 		errx(1, "this program is process 1; -n [-r root] shows what it would run");

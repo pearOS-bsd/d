@@ -39,6 +39,10 @@ jobs:
           sh -n darwin/launchd/test/many-jobs.sh
           grep -q 'define.JSTATIC.128' darwin/launchd/launchd.c
           grep -q 'given\[300\]' darwin/launchd/launchd.c
+      - name: Timer keys and LaunchAgents (script valid; the run-time test needs pearOS)
+        run: |
+          sh -n darwin/launchd/test/timers.sh
+          grep -q 'timer_tick(envp);' darwin/launchd/launchd.c
       - name: A killed job comes back on the same port (the source asks for the receive right back; the run-time test needs pearOS)
         run: |
           sh -n darwin/launchd/test/demand.sh
@@ -65,3 +69,4 @@ jobs:
           run: |
             make -C darwin/launchd/pid1 launchd
             sh darwin/launchd/pid1/test/dryrun.sh darwin/launchd/pid1/launchd
+            sh darwin/launchd/pid1/test/timers.sh darwin/launchd/pid1/launchd

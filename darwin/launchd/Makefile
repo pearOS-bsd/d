@@ -3,7 +3,7 @@ LD=/usr/local/llvm21/bin/ld64.lld
 CC=cc
 launchd: launchd.o libSystem.tbd
 	$(LD) -arch x86_64 -platform_version macos 12.0 12.0 -e _main -o $@ launchd.o -L. -lSystem
-launchd.o: launchd.c
+launchd.o: launchd.c caltime.h
 	$(CC) --target=x86_64-apple-macosx12.0 -O1 -ffreestanding -fno-builtin -fno-stack-protector -c launchd.c -o $@
 clean:
 	rm -f launchd launchd.o lookuptest bsexec domjob demand *.o

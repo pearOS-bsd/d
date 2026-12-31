@@ -10,6 +10,18 @@ typedef unsigned int u32;
 typedef unsigned long u64;
 typedef long i64;
 
+/* the time functions of libSystem that caltime.h uses (no header of Apple's here) */
+typedef long time_t;
+struct tm { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst; long tm_gmtoff; char *tm_zone; };
+extern struct tm *localtime_r(const time_t *t, struct tm *tm);
+extern time_t mktime(struct tm *tm);
+#include "caltime.h"
+extern u64 mach_absolute_time(void);
+extern int mach_timebase_info(u32 info[2]);
+extern void *opendir(const char *path) __asm("_opendir$INODE64");
+extern void *readdir(void *dir) __asm("_readdir$INODE64");
+extern int closedir(void *dir);
+
 extern u32 mach_task_self_;
 extern int mach_msg(void *msg, int option, u32 send_size, u32 rcv_size, u32 rcv_name, u32 timeout, u32 notify);
 extern int mach_port_allocate(u32 task, u32 right, u32 *name);
@@ -479,7 +491,8 @@ pid_path(char *buf, int max, const char *label)
  * started through chroot(8) -u -g / (in the foreground, the same pid); a check-in for one of its names is accepted from that user's processes).
  */
 /* 2026-12-19: paths of 160 bytes cut the program path of a deep XPC service (HIServices .../XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/... is 203): chroot then ran the .xpc directory (Permission denied) and the access(X_OK) check passed on the cut path. */
-struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][320]; int nenv; char out[320], err[320]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; int checkedin, cmdline; };	/* checkedin: the running instance has checked in a name; cmdline: a program of the command line, not a property list */
+#define	CALMAX	32		/* dictionaries of one StartCalendarInterval array */
+struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][320]; int nenv; char out[320], err[320]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; int checkedin, cmdline; int interval, ncal, agent; u64 ifire; time_t fire; struct cal_when cal[CALMAX]; };	/* checkedin: the running instance has checked in a name; cmdline: a program of the command line, not a property list */
 /* The slots 0 .. JSTATIC-1 are the jobs of the plists (nljobs of them); JSTATIC .. NJOBS-1 are the instances of an XPC service with _MultipleInstances (WebKit's WebContent, Networking, GPU):
  * each look-up of the service by its bundle identifier (0x324) starts a new process with a port of its own (isinst, tmpl = the job it is a copy of, iport = its port). */
 #define	JSTATIC	128
@@ -488,6 +501,9 @@ struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int u
 static struct ljob ljobs[NJOBS];
 static int nljobs;
 static char plbuf[16384], pwbuf[16384];		/* the property list being read; /etc/passwd */
+static const char *agent_user;			/* set while the plists of a LaunchAgents directory are loaded: the user they run as */
+static char agent_name[32], agent_home[128];
+
 
 static int
 pl_find(const char *buf, int from, const char *pat)		/* index just after pat in buf, -1 if not found */
@@ -595,6 +611,131 @@ xps_load(struct ljob *j)
 	}
 }
 
+static u64
+uptime(void)				/* seconds since the boot, not counting sleep */
+{
+	static u32 tb[2];
+
+	if (tb[1] == 0)
+		mach_timebase_info(tb);
+	return (mach_absolute_time() / 1000000000UL * tb[0] / tb[1]);
+}
+
+/* the name and the home of a uid in /etc/passwd; the number itself when there is no such account */
+static void
+user_of(int uid)
+{
+	int fd = open("/etc/passwd", 0), n = 0, i = 0, k, v = uid;
+	char t[16];
+
+	if (fd >= 0) { n = (int)read(fd, pwbuf, sizeof(pwbuf) - 1); close(fd); }
+	pwbuf[n > 0 ? n : 0] = 0;
+	agent_home[0] = 0;
+	while (i < n) {
+		int f = i, field = 0, u = 0, e = i;
+
+		while (e < n && pwbuf[e] != '\n') e++;
+		for (; f < e && field < 2; f++) if (pwbuf[f] == ':') field++;
+		for (; pwbuf[f] >= '0' && pwbuf[f] <= '9'; f++) u = u * 10 + (pwbuf[f] - '0');
+		if (field == 2 && u == uid && pwbuf[i] != '#') {
+			for (k = 0; k < 31 && pwbuf[i + k] != ':'; k++) agent_name[k] = pwbuf[i + k];
+			agent_name[k] = 0;
+			/* name:password:uid:gid:class:change:expire:gecos:home:shell or name:password:uid:gid:gecos:home:shell: the home is before the last field */
+			{ int last = e, h; while (last > i && pwbuf[last - 1] != ':') last--; h = last - 1; while (h > i && pwbuf[h - 1] != ':') h--;
+			  for (k = 0; k < 127 && h + k < last - 1; k++) agent_home[k] = pwbuf[h + k]; agent_home[k] = 0; }
+			return;
+		}
+		i = e + 1;
+	}
+	k = 0; do { t[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 15);
+	for (i = 0; i < k; i++) agent_name[i] = t[k - 1 - i];
+	agent_name[k] = 0;
+}
+
+/* <key>name</key><integer>n</integer> pairs of one dictionary of StartCalendarInterval, from `from` (after <dict>) to `end` */
+static void
+cal_add(struct ljob *j, int from, int end)
+{
+	struct cal_when w;
+	int k;
+
+	cal_init(&w);
+	while ((k = pl_find(plbuf, from, "<key>")) >= 0 && k < end) {
+		char key[16];
+		int n = 0, t, neg = 0;
+		long v = 0;
+
+		while (plbuf[k] && plbuf[k] != '<' && n < 15) key[n++] = plbuf[k++];
+		key[n] = 0;
+		if ((t = pl_find(plbuf, k, "<")) < 0 || pl_find(plbuf + t - 1, 0, "</key>") != 6 || (t = pl_find(plbuf, t + 5, "<")) < 0 || pl_find(plbuf + t - 1, 0, "<integer>") != 9)
+			goto bad;		/* the value is not an integer: the entry is left out */
+		t += 8;
+		if (plbuf[t] == '-') neg = 1, t++;
+		for (; plbuf[t] >= '0' && plbuf[t] <= '9' && v < 100000; t++) v = v * 10 + (plbuf[t] - '0');
+		if (cal_set(&w, key, neg ? -v : v) != 0)
+			goto bad;
+		from = t;
+	}
+	if (j->ncal < CALMAX)
+		j->cal[j->ncal++] = w;
+	return;
+bad:
+	out("launchd: "); out(j->label); out(": StartCalendarInterval: bad entry\n");
+}
+
+/* StartInterval and StartCalendarInterval (a dictionary or an array of dictionaries) */
+static void
+timer_load(struct ljob *j)
+{
+	int i, t, v = 0, arr, end, e;
+
+	if ((i = pl_value_of(plbuf, "StartInterval")) >= 0 && (t = pl_find(plbuf, i, "<integer>")) >= 0) {
+		for (; plbuf[t] >= '0' && plbuf[t] <= '9' && v < 100000000; t++) v = v * 10 + (plbuf[t] - '0');
+		j->interval = v;
+	}
+	if ((i = pl_value_of(plbuf, "StartCalendarInterval")) < 0 || (t = pl_find(plbuf, i, "<")) < 0)
+		return;
+	arr = plbuf[t] == 'a';
+	end = arr ? pl_find(plbuf, t, "</array>") : -1;
+	if (arr && end < 0)
+		return;
+	if (!arr && pl_find(plbuf + t - 1, 0, "<dict/>") == 7) {	/* no key: every minute */
+		cal_add(j, t, t);
+		return;
+	}
+	e = t - 1;
+	for (;;) {
+		int open = pl_find(plbuf, e, "<dict"), close;
+
+		if (open < 0 || (arr && open > end))
+			break;
+		if (plbuf[open] == '/') {
+			cal_add(j, open, open);
+			e = open;
+		} else {
+			if ((close = pl_find(plbuf, open, "</dict>")) < 0)
+				break;
+			cal_add(j, open, close);
+			e = close;
+		}
+		if (!arr)
+			break;
+	}
+}
+
+/* the next time of the calendar entries after now, 0 for none */
+static time_t
+calendar_next(const struct ljob *j, time_t now)
+{
+	time_t best = 0, t;
+	int i;
+
+	for (i = 0; i < j->ncal; i++)
+		if ((t = cal_next(&j->cal[i], now)) > now && (best == 0 || t < best))
+			best = t;
+	return (best);
+}
+
 static void
 job_load(const char *path)
 {
@@ -619,6 +760,14 @@ job_load(const char *path)
 	} else if ((i = pl_value_of(plbuf, "Program")) >= 0 && pl_string(plbuf, i, j->args[0], sizeof(j->args[0])) >= 0)
 		j->nargs = 1;
 	if ((i = pl_value_of(plbuf, "UserName")) >= 0) pl_string(plbuf, i, j->user, sizeof(j->user));
+	if (agent_user != 0) {		/* a LaunchAgent runs as the user of the session; its own UserName is ignored, as on the Mac */
+		int k;
+
+		for (k = 0; k < 31 && agent_user[k]; k++) j->user[k] = agent_user[k];
+		j->user[k] = 0; j->agent = 1;
+		for (k = 0; j->label[k]; k++) if (j->label[k] == '/') { out("launchd: a label with a slash\n"); return; }	/* the label names the pid file */
+		for (k = 0; k < nljobs; k++) if (same(ljobs[k].label, j->label)) return;
+	}
 	j->gid = 0; j->uid = j->user[0] ? user_uid(j->user, &j->gid) : (int)getuid();	/* a job without UserName runs as the user of this launchd (root for the system's) */
 	if ((i = pl_value_of(plbuf, "RunAtLoad")) >= 0) { int t = pl_find(plbuf, i, "<"); j->runatload = t >= 0 && plbuf[t] == 't'; }
 	if ((i = pl_value_of(plbuf, "KeepAlive")) >= 0) {	/* true; or a dictionary: SuccessfulExit false = again only after an exit that failed (2), true = only after one that succeeded (3); other conditions: always (1) */
@@ -646,6 +795,8 @@ job_load(const char *path)
 		}
 	}
 	xps_load(j);
+	if ((i = pl_value_of(plbuf, "Disabled")) >= 0 && (e = pl_find(plbuf, i, "<")) >= 0 && plbuf[e] == 't') return;
+	timer_load(j);
 	if (j->nargs == 0) { out("launchd: job without a program: "); out(path); out("\n"); return; }
 	if (j->args[0][0] == '/' && access(j->args[0], 1 /* X_OK */) != 0) {
 		/* the program is not on this system (Apple's own programs come from the cache disk of macdeps, and that disk may lack them): the job is not loaded and its
@@ -654,6 +805,8 @@ job_load(const char *path)
 		out("launchd: job "); out(j->label); out(" not loaded: no program "); out(j->args[0]); out("\n");
 		return;
 	}
+	if (j->ncal > 0) j->fire = calendar_next(j, (time_t)time(0));
+	if (j->interval > 0) j->ifire = uptime() + (u64)j->interval;
 	nljobs++;
 	if ((i = pl_value_of(plbuf, "MachServices")) >= 0 && (i = pl_find(plbuf, i, "<dict>")) >= 0) {
 		/* the keys at depth 1 are the names; a value may be a dictionary (HideUntilCheckIn, ResetAtClose) */
@@ -686,14 +839,14 @@ job_load(const char *path)
 						v++;
 					}
 				}
-				if ((ps = svc_find(name, ldom)) != 0) { ps->job = nljobs; ps->hidden = hide; ps->reset = reset; hsp_register(ps, hsp); continue; }	/* a name made at the start (the fixed list): it now belongs to the job */
-				if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0 && (ps = svc_add(name, pp, 0, ldom)) != 0) { ps->pre = 1; ps->job = nljobs; ps->hidden = hide; ps->reset = reset; hsp_register(ps, hsp); }
+				if ((ps = svc_find(name, ldom)) != 0) { ps->job = nljobs; ps->hidden = hide; ps->reset = reset; hsp_register(ps, j->agent ? 0 : hsp); continue; }	/* a name made at the start (the fixed list): it now belongs to the job */
+				if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0 && (ps = svc_add(name, pp, 0, ldom)) != 0) { ps->pre = 1; ps->job = nljobs; ps->hidden = hide; ps->reset = reset; hsp_register(ps, j->agent ? 0 : hsp); }
 				continue;
 			}
 			i++;
 		}
 	}
-	out("launchd: job "); out(j->label); out(" ("); out(j->args[0]); out(")\n");
+	out("launchd: job "); out(j->label); out(" ("); out(j->args[0]); out(j->interval || j->ncal ? ") timed\n" : ")\n");
 }
 
 static void
@@ -761,11 +914,62 @@ job_fail_ports(int idx)
 	}
 }
 
+static int
+starts(const char *s, const char *p)
+{
+	while (*p && *s == *p) s++, p++;
+	return (!*p);
+}
+
+static void
+join(char *d, unsigned long max, const char *a, const char *b)
+{
+	unsigned long n = 0;
+
+	while (*a && n + 1 < max) d[n++] = *a++;
+	while (*b && n + 1 < max) d[n++] = *b++;
+	d[n] = 0;
+}
+
+/* every *.plist of a directory is a job */
+static void
+dir_load(const char *dir)
+{
+	void *d = opendir(dir), *e;
+
+	if (d == 0)
+		return;
+	while ((e = readdir(d)) != 0) {
+		const char *name = (const char *)e + 21;	/* struct dirent: d_ino 8, d_seekoff 8, d_reclen 2, d_namlen 2, d_type 1 */
+		static char path[1024];
+		char sl[1024];
+		int n = 0;
+
+		while (name[n]) n++;
+		if (name[0] == '.' || n < 7 || !same(name + n - 6, ".plist"))
+			continue;
+		join(sl, sizeof(sl), dir, "/");
+		join(path, sizeof(path), sl, name);
+		job_load(path);
+	}
+	closedir(d);
+}
+
+static int
+opendir_ok(const char *path)
+{
+	void *d = opendir(path);
+
+	if (d != 0)
+		closedir(d);
+	return (d != 0);
+}
+
 static void
 job_start(int idx, char **envp)
 {
 	struct ljob *j = &ljobs[idx];
-	char *av[16];
+	char *av[24];
 	int na = 0, k, pid = 0;
 
 	/* One instance per job label, as on the Mac's launchd: a job whose process is running (or was just spawned and has not checked in yet) is never started a second time, whatever asks
@@ -781,6 +985,7 @@ job_start(int idx, char **envp)
 		pid_path(pidfile, (int)sizeof(pidfile), j->label);
 	}
 	static char gidstr[16];
+	static char openlogs[] = "[ -z \"$1\" ] || exec >>\"$1\"; [ -z \"$2\" ] || exec 2>>\"$2\"; shift 2; exec \"$@\"";
 	if (j->user[0] && j->uid != 0) {	/* the job of a user: chroot(8) -u -g / runs it with that user's ids in the foreground and execs it (the same pid: launchd stays its parent and sees it end;
 					 * daemon(8) detached at once, launchd took that for the end of the job and started it again every second) */
 		int v = j->gid, n = 0; char t[16];
@@ -789,7 +994,10 @@ job_start(int idx, char **envp)
 		gidstr[n] = 0;
 		av[na++] = "/usr/sbin/chroot"; av[na++] = "-u"; av[na++] = j->user; av[na++] = "-g"; av[na++] = gidstr; av[na++] = "-G"; av[na++] = gidstr; av[na++] = "/";	/* -G: only the user's group, none of root's supplementary ones */
 	}
-	for (k = 0; k < j->nargs && na < 15; k++) av[na++] = j->args[k];
+	if (j->agent && (j->out[0] || j->err[0])) {	/* a user names the files: they are opened by the job's own user, never by launchd (root) */
+		av[na++] = "/bin/sh"; av[na++] = "-c"; av[na++] = openlogs; av[na++] = "sh"; av[na++] = j->out; av[na++] = j->err;
+	}
+	for (k = 0; k < j->nargs && na < 23; k++) av[na++] = j->args[k];
 	av[na] = 0;
 	{	/* the environment: launchd's own, XPC_SERVICE_NAME (the job's label, as the Mac's launchd sets it), then EnvironmentVariables */
 		static char *ev[96]; static char xsn[128];
@@ -799,11 +1007,24 @@ job_start(int idx, char **envp)
 		for (q = 0; "XPC_SERVICE_NAME="[q]; q++) xsn[n++] = "XPC_SERVICE_NAME="[q];
 		for (q = 0; j->label[q] && n < 126; q++) xsn[n++] = j->label[q];
 		xsn[n] = 0; ev[ne++] = xsn;
+		if (j->agent) {		/* HOME, USER, LOGNAME of the user, in place of launchd's */
+			static char ehome[140], euser[48], elog[48];
+			int w = 0;
+
+			for (q = 0; q < ne; q++)
+				if (!starts(ev[q], "HOME=") && !starts(ev[q], "USER=") && !starts(ev[q], "LOGNAME=")) ev[w++] = ev[q];
+			ne = w;
+			user_of(j->uid);
+			join(ehome, sizeof(ehome), "HOME=", agent_home[0] ? agent_home : "/");
+			join(euser, sizeof(euser), "USER=", agent_name);
+			join(elog, sizeof(elog), "LOGNAME=", agent_name);
+			ev[ne++] = ehome; ev[ne++] = euser; ev[ne++] = elog;
+		}
 		for (q = 0; q < j->nenv && ne < 95; q++) ev[ne++] = j->env[q];
 		ev[ne] = 0;
 		{
 			void *fa = 0;
-			int hasfa = (j->out[0] || j->err[0]) && posix_spawn_file_actions_init(&fa) == 0;
+			int hasfa = !j->agent && (j->out[0] || j->err[0]) && posix_spawn_file_actions_init(&fa) == 0;
 
 			if (hasfa && j->out[0]) posix_spawn_file_actions_addopen(&fa, 1, j->out, 0x1 | 0x200 | 0x8, 0644);	/* O_WRONLY | O_CREAT | O_APPEND (Darwin values) */
 			if (hasfa && j->err[0]) posix_spawn_file_actions_addopen(&fa, 2, j->err, 0x1 | 0x200 | 0x8, 0644);
@@ -857,6 +1078,38 @@ demand_tick(char **envp)
 			j->started = 0;
 			job_start(s->job - 1, envp);
 		}
+	}
+}
+
+/*
+ * The timers, every second.  A time that comes while the job runs is missed (launchd.plist(5)); StartInterval counts from the end of the run; after a sleep
+ * or a step of the clock a calendar job runs once and the next time is taken from now.  Not sooner than ThrottleInterval after the last start.
+ */
+static void
+timer_tick(char **envp)
+{
+	time_t now = (time_t)time(0);
+	u64 up = uptime();
+	int i;
+
+	for (i = 0; i < nljobs; i++) {
+		struct ljob *j = &ljobs[i];
+		int want = 0;
+
+		if (j->fire != 0 && j->fire <= now) {
+			want = j->pid == 0;
+			j->fire = calendar_next(j, now);
+		}
+		if (j->ifire != 0 && j->ifire <= up) {
+			want |= j->pid == 0;
+			j->ifire = up + (u64)j->interval;
+		}
+		if (!want)
+			continue;
+		if (j->started_at && (unsigned long)now < j->started_at + (unsigned long)j->throttle)
+			j->restart_at = j->started_at + (unsigned long)j->throttle;	/* reap() starts it then */
+		else
+			job_start(i, envp);
 	}
 }
 
@@ -1258,6 +1511,10 @@ main(int argc, char **argv, char **envp)
 
 			for (k = 0; progs[i][k] && k < 255; k++) buf[k] = progs[i][k];
 			buf[k] = 0;
+			if (opendir_ok(buf)) {	/* a directory (/Library/LaunchAgents, ~/Library/LaunchAgents): after -u or -g UID its jobs are that user's agents */
+				if (ldom != 0) { user_of(doms[ldom].id); static char au[32]; join(au, sizeof(au), "", agent_name); agent_user = au; }
+				dir_load(buf); agent_user = 0; continue;
+			}
 			if (k > 6 && same(buf + k - 6, ".plist")) { job_load(buf); continue; }	/* a launchd property list: a job */
 			{		/* "path arg arg": the words are separated by spaces.  A job like any other, started at load and again after an exit that failed */
 				struct ljob *j = &ljobs[nljobs];
@@ -1292,6 +1549,7 @@ main(int argc, char **argv, char **envp)
 		kr = mach_msg(&rq.h, MACH_RCV_MSG | MACH_RCV_LARGE | 0x100 /* MACH_RCV_TIMEOUT */ | (3u << 24), 0, sizeof(rq), set, 1000, 0);
 		reap(envp);
 		demand_tick(envp);
+		timer_tick(envp);
 		if (kr == 0x10004003)				/* MACH_RCV_TIMED_OUT: only the reaping */
 			continue;
 		if (kr == 0x10004004) {				/* MACH_RCV_TOO_LARGE: rq.h.size is the size of the message; take it off the queue, or every receive returns the same error */

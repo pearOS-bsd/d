@@ -47,6 +47,15 @@ Now: `job_start` returns with `launchd: the job LABEL runs already (pid N), not 
 Test (on a pearOS system with the desktop up, as root; `lookuptest` from `make lookuptest`): `sh darwin/launchd/test/one-instance.sh ./lookuptest 3` kills the Dock three times and asks launchd for its names from many processes while the new Dock starts; it fails when two Docks run 25 s later (the launchd before this change: FAIL 2 Docks in the first round, the launchd after it: PASS in all three).  CI (`.github/workflows/launchd.yml`) builds `launchd` and `lookuptest` and checks the script; the run-time test needs the Mach side of the ISO.
 
 
+## Timers and LaunchAgents (2026-12-31)
+Both launchds read `StartInterval` and `StartCalendarInterval` (a dictionary or an array). As on macOS (measured on 27.0 and read in `launchd.plist(5)`):
+- a time that comes while the job runs is missed, nothing is queued; `StartInterval` counts from the end of the run; `ThrottleInterval` (10 s) applies;
+- after a sleep or a step of the clock a calendar job runs once, the next time is taken from now;
+- `Weekday` with `Day`: either one; `Weekday` alone: `Month` is not looked at (rules of launchd-842, `caltime.h`, `upstream/launchd-842`);
+- `Disabled` jobs are not loaded.
+
+A directory on the command line is loaded as a folder of property lists. After `-g UID` (or `-u UID`) its jobs are that user's LaunchAgents: they run as the user whatever `UserName` says, get its `HOME` / `USER` / `LOGNAME`, open their own `StandardOutPath` / `StandardErrorPath`, and `HostSpecialPort` is ignored. pearOS loads `/Library/LaunchAgents` and `~/Library/LaunchAgents` of the account on screen when the Mach stack starts (iso `boot/wsbsd_macstack`). There is no `launchctl`: a new plist is read at the next start of the stack. `test/timers.sh` checks all of it on pearOS; `pid1/test/timers.sh` the same for process 1 (with `KeepAlive` `PathState`, `QueueDirectories` and cron).
+
 ## Process 1 (`pid1/`, 2026-12-25)
 
 `pid1/` is `/sbin/launchd`: a static FreeBSD program (no Mach-O, no cache disk) that is process 1: boot tasks from `/System/Library/xpc/launchd.plist`, daemons from `/System/Library/LaunchDaemons` (those with `MachServices` are left to the program above, installed as `/usr/libexec/pearos/launchd-mach`), ttys, reaping, single user, shutdown.  Design and the rc inventory: docs `development/LAUNCHD-PID1.md`; the boot files are in iso `launchd/`.  `make -C pid1`, `sh pid1/test/dryrun.sh pid1/launchd` (FreeBSD).
