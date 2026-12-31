@@ -262,6 +262,7 @@ xnest_end(void)
 
 static void xemptydict(const char *k) { xkey(k); xw[xn++] = 0xf000; xw[xn++] = 4; xw[xn++] = 0; }
 static void xport(const char *k, u32 type) { xkey(k); xw[xn++] = type; }
+static void xemptyarray(const char *k) { xkey(k); xw[xn++] = 0xe000; xw[xn++] = 4; xw[xn++] = 0; }
 
 static void
 xsend(void)
@@ -1411,6 +1412,11 @@ main(int argc, char **argv, char **envp)
 				xbegin(&rq.h, 0); xdict(); xi64("out", 1); vouch(&rq.h); xsend();
 			} else
 				reply(&rq.h, 1, 45);	/* not supported */
+			continue;
+		}
+		if ((rq.h.id & 0xfff) == 0x193) {		/* an XPC event publisher (a job with PublishesEvents: accountsd) asks for the subscriptions of its stream: {"stream"} -> the pairs of token and
+								 * descriptor, and whether the first load is complete.  There are no subscribers (LaunchEvents are not read); libxpc aborts on an answer without "events" */
+			xbegin(&rq.h, 0); xdict(); xemptyarray("events"); xbool("initial-load-completed", 1); vouch(&rq.h); xsend();
 			continue;
 		}
 		if ((rq.h.id & 0xfff) == 0x2c7) {		/* xpc_copy_bootstrap() of an XPC service (ViewBridge's NSViewServiceApplication calls it: without an answer libxpc traps): {type 5, handle: pid, self: true}
