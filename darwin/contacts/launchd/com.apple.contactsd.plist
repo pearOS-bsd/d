@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The job of the Mac's /System/Library/LaunchAgents/com.apple.contactsd.plist (github.com/pearOS-bsd/d, darwin/contacts).  Same label, program and Mach services; the program is Apple's own,
+     from the Mac's files (macdeps/framework-resources.sh).  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.contactsd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/Contacts.framework/Support/contactsd</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.AddressBook.ContactsAccountsService</key>
+		<true/>
+		<key>com.apple.askto.client.com.apple.contacts.commlimits</key>
+		<true/>
+		<key>com.apple.contacts.account-caching</key>
+		<true/>
+		<key>com.apple.contactsd.contact-provider</key>
+		<true/>
+		<key>com.apple.contactsd.persistence</key>
+		<true/>
+		<key>com.apple.contactsd.support</key>
+		<true/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>StandardErrorPath</key>
+	<string>/tmp/com.apple.contactsd.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/com.apple.contactsd.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>

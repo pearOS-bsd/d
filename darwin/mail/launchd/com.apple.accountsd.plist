@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.accountsd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/Accounts.framework/Versions/A/Support/accountsd</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.accountsd.accountmanager</key>
+		<true/>
+		<key>com.apple.accountsd.oauthsigner</key>
+		<true/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>StandardErrorPath</key>
+	<string>/tmp/com.apple.accountsd.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/com.apple.accountsd.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>
