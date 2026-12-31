@@ -1,0 +1,11 @@
+name: contacts
+on:
+  push:
+    paths: ['darwin/contacts/**', '.github/workflows/contacts.yml']
+jobs:
+  plists:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: job plists parse and declare a program and Mach services
+        run: python3 -c 'import plistlib,glob; f=glob.glob("darwin/contacts/launchd/*.plist"); assert f; [(p:=plistlib.load(open(n,"rb")), p["Label"], p["ProgramArguments"][0], p["MachServices"]) for n in f]'

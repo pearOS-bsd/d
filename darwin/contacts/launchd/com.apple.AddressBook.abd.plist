@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The job of the Mac's /System/Library/LaunchAgents/com.apple.AddressBook.abd.plist (github.com/pearOS-bsd/d, darwin/contacts).  Same label, program and Mach services; the program is Apple's own,
+     from the Mac's files (macdeps/framework-resources.sh).  @USER@ = the console user. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.AddressBook.abd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/System/Library/Frameworks/AddressBook.framework/Versions/A/Helpers/AddressBookManager.app/Contents/MacOS/AddressBookManager</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.AddressBook.abd</key>
+		<true/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>StandardErrorPath</key>
+	<string>/tmp/com.apple.AddressBook.abd.log</string>
+	<key>StandardOutPath</key>
+	<string>/tmp/com.apple.AddressBook.abd.log</string>
+	<key>UserName</key>
+	<string>@USER@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/@USER@</string>
+	</dict>
+</dict>
+</plist>
