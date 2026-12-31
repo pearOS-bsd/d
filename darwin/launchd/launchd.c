@@ -1419,6 +1419,8 @@ main(int argc, char **argv, char **envp)
 			xbegin(&rq.h, 0); xdict(); xemptyarray("events"); xbool("initial-load-completed", 1); vouch(&rq.h); xsend();
 			continue;
 		}
+		if ((rq.h.id & 0xfff) == 0x196)		/* the publisher waits on the reply port for a change of its subscriptions ({"error": 0} then makes it fetch again): there is none, the right is kept unanswered */
+			continue;
 		if ((rq.h.id & 0xfff) == 0x2c7) {		/* xpc_copy_bootstrap() of an XPC service (ViewBridge's NSViewServiceApplication calls it: without an answer libxpc traps): {type 5, handle: pid, self: true}
 								 * -> {"bootstrap": the service's dictionary, "creator": 32 bytes = the audit token of the process that made launchd start the instance} */
 			u32 pid = trailer_of(&rq.h)[10]; int ji;
