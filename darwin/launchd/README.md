@@ -69,3 +69,14 @@ Here: at check-in launchd asks for the receive right back (`MACH_NOTIFY_PORT_DES
 The programs of the command line (`notifyd`, `wsbridge`, `lsd-stub`, `carender-stub`, `hid-stub`, `svc-stub`) were never started again. They are jobs now: started at load, again after a failed exit (`ThrottleInterval` 10), and the names they check in are theirs.
 
 `test/demand.sh DIR` (pearOS, root) and `test/demand.sh DIR mac` check it. Checked in a live desktop (dv26 image with the new module and launchd): every running job was killed and came back, and after killing runningboardd the Dock opened Notes and Maps (stock image: nothing opens).
+
+## One launchd for the whole run (`-l`, 2027-01-01)
+
+`launchd -l WORDS...` does not serve anything: it sends the words to the launchd of the system, which loads them as it
+would from its own command line (directories, property lists, programs, `-s` / `-u` / `-g`).  What is loaded already
+(same label, or the same command line) stays as it is.  Root only.  This is not Apple's protocol: it stands where
+`launchctl bootstrap` is on a Mac.
+
+The Mac window server needs it: the window server and the HID event system it hosts register with the launchd started
+at boot, so that launchd has to stay.  The login window then has input, and the session's services are added to the
+same launchd (iso `boot/macdesktop`, `boot/wsbsd_macstack`).

@@ -28,6 +28,7 @@ extern int mach_port_allocate(u32 task, u32 right, u32 *name);
 extern int mach_port_insert_right(u32 task, u32 name, u32 poly, u32 poly_poly);
 extern int mach_port_type(u32 task, u32 name, u32 *ptype);
 extern int task_set_special_port(u32 task, int which, u32 port);
+extern int task_get_special_port(u32 task, int which, u32 *port);
 extern long write(int fd, const void *buf, unsigned long n);
 extern int getpid(void);
 extern unsigned int getuid(void);
@@ -92,6 +93,8 @@ outx(u32 v)
 }
 
 static union { struct hdr h; char raw[65536]; } rq, rp;
+#define	LOAD_ID	0x70656172u		/* the request of `launchd -l` (ours; not a message of the Mac) */
+static int loading;			/* jobs are added by it: what is loaded already stays as it is */
 /* a message that does not fit rq (MACH_RCV_TOO_LARGE with MACH_RCV_LARGE leaves it queued, as XNU does): it is taken off the queue here, so that the ports behind it are served */
 static union { struct hdr h; char raw[1 << 20]; } big;
 
@@ -769,6 +772,8 @@ job_load(const char *path)
 		for (k = 0; j->label[k]; k++) if (j->label[k] == '/') { out("launchd: a label with a slash\n"); return; }	/* the label names the pid file */
 		for (k = 0; k < nljobs; k++) if (same(ljobs[k].label, j->label)) return;
 	}
+	for (n = 0; loading && n < nljobs; n++)		/* `-l`: loaded already (launchctl bootstrap of a loaded service is refused on the Mac) */
+		if (same(ljobs[n].label, j->label)) return;
 	j->gid = 0; j->uid = j->user[0] ? user_uid(j->user, &j->gid) : (int)getuid();	/* a job without UserName runs as the user of this launchd (root for the system's) */
 	if ((i = pl_value_of(plbuf, "RunAtLoad")) >= 0) { int t = pl_find(plbuf, i, "<"); j->runatload = t >= 0 && plbuf[t] == 't'; }
 	if ((i = pl_value_of(plbuf, "KeepAlive")) >= 0) {	/* true; or a dictionary: SuccessfulExit false = again only after an exit that failed (2), true = only after one that succeeded (3); other conditions: always (1) */
@@ -1427,12 +1432,113 @@ tr_uid(const struct hdr *h)
 	return (trailer_of(h)[6]);
 }
 
+/* `launchd -l words...`: asks the launchd of the system to load them, and waits for its answer */
+static int
+load_client(int argc, char **argv)
+{
+	static union { struct hdr h; char raw[65536]; } m;
+	u32 bp = 0, reply = 0;
+	unsigned long n = sizeof(struct hdr);
+	int i, k, kr;
+
+	for (i = 2; i < argc; i++) {
+		for (k = 0; argv[i][k] && n < sizeof(m) - 8; k++) m.raw[n++] = argv[i][k];
+		m.raw[n++] = 0;
+	}
+	while (n & 3) m.raw[n++] = 0;
+	if (task_get_special_port(mach_task_self_, 4, &bp) != 0 || bp == 0 || mach_port_allocate(mach_task_self_, 1, &reply) != 0)
+		return (1);
+	m.h.bits = 0x13 /* COPY_SEND */ | (21u << 8) /* MAKE_SEND_ONCE */; m.h.size = (u32)n; m.h.remote = bp; m.h.local = reply; m.h.voucher = 0; m.h.id = LOAD_ID;
+	kr = mach_msg(&m, MACH_SEND_MSG | MACH_RCV_MSG | 0x100 /* MACH_RCV_TIMEOUT */, (u32)n, sizeof(m), reply, 30000, 0);
+	if (kr != 0 || m.h.size < 36 || *(u32 *)(m.raw + 32) != 0) { out("launchd: the launchd of the system did not load them\n"); return (1); }
+	return (0);
+}
+
+/* is the job the program with these words ("path arg arg")? */
+static int
+same_words(const struct ljob *j, const char *words)
+{
+	int a, q;
+
+	for (a = 0; a < j->nargs; a++) {
+		for (q = 0; j->args[a][q]; q++, words++) if (*words != j->args[a][q]) return (0);
+		if (*words && *words != ' ') return (0);
+		while (*words == ' ') words++;
+	}
+	return (*words == 0);
+}
+
+/* the words of the command line, and of a later `launchd -l`: options, directories of property lists, property lists, programs with their arguments.  0, or -1 */
+static int
+load_args(const char **progs, int n)
+{
+	int i;
+
+		for (i = 0; i < n && progs[i]; i++) {
+			int na = 0, k;
+			char buf[256];
+
+			/* options (an argument that starts with a dash): -s the plists that follow are loaded into the system domain (the default), -u UID into user/UID, -g UID into gui/UID;
+			 * -D DIR the directory of the pid files of the jobs (default /var/run/pearos-jobs: two launchds must not share it) */
+			if (progs[i][0] == '-' && progs[i][1] && !progs[i][2]) {
+				int v = 0;
+
+				if (progs[i][1] == 's') { ldom = 0; continue; }
+				if ((progs[i][1] == 'u' || progs[i][1] == 'g' || progs[i][1] == 'D') && i + 1 < n && progs[i + 1]) {
+					const char *a = progs[++i];
+
+					if (progs[i - 1][1] == 'D') { statedir = a; continue; }
+					for (k = 0; a[k] >= '0' && a[k] <= '9'; k++) v = v * 10 + (a[k] - '0');
+					k = dom_get(DK_USER, v, 0);
+					if (progs[i - 1][1] == 'g' && k >= 0) k = dom_get(DK_GUI, v, k);
+					if (k < 0) { out("launchd: no room for a domain\n"); return (-1); }
+					ldom = k;
+					out("launchd: loading into the domain "); out(progs[i - 1][1] == 'g' ? "gui/" : "user/"); out(a); out("\n");
+					continue;
+				}
+			}
+
+			for (k = 0; progs[i][k] && k < 255; k++) buf[k] = progs[i][k];
+			buf[k] = 0;
+			if (opendir_ok(buf)) {	/* a directory (/Library/LaunchAgents, ~/Library/LaunchAgents): after -u or -g UID its jobs are that user's agents */
+				if (ldom != 0) { user_of(doms[ldom].id); static char au[32]; join(au, sizeof(au), "", agent_name); agent_user = au; }
+				dir_load(buf); agent_user = 0; continue;
+			}
+			if (k > 6 && same(buf + k - 6, ".plist")) { job_load(buf); continue; }	/* a launchd property list: a job */
+			{		/* "path arg arg": the words are separated by spaces.  A job like any other, started at load and again after an exit that failed */
+				struct ljob *j = &ljobs[nljobs];
+				int q, base = 0;
+
+				for (q = 0; loading && q < nljobs; q++)
+					if (ljobs[q].cmdline && same_words(&ljobs[q], buf)) break;
+				if (loading && q < nljobs) continue;		/* runs already */
+				if (nljobs >= JSTATIC) { out("launchd: cannot start "); out(progs[i]); out("\n"); continue; }
+				for (k = 0; buf[k] && na < 7; na++) {
+					for (q = 0; buf[k] && buf[k] != ' ' && q < (int)sizeof(j->args[0]) - 1; ) j->args[na][q++] = buf[k++];
+					j->args[na][q] = 0;
+					while (buf[k] == ' ') k++;
+				}
+				if (na == 0 || access(j->args[0], 1 /* X_OK */) != 0) { out("launchd: cannot start "); out(progs[i]); out("\n"); continue; }
+				j->nargs = na;
+				for (q = 0; j->args[0][q]; q++) if (j->args[0][q] == '/') base = q + 1;
+				for (q = 0; j->args[0][base + q] && q < (int)sizeof(j->label) - 3; q++) j->label[q] = j->args[0][base + q];
+				if (na > 1) { j->label[q++] = '.'; j->label[q++] = (char)('0' + nljobs % 10); }	/* lsd-stub runs twice */
+				j->label[q] = 0;
+				j->uid = (int)getuid(); j->cmdline = 1; j->runatload = 1; j->keepalive = 2; j->throttle = 10;
+				nljobs++;
+			}
+		}
+	return (0);
+}
+
 int
 main(int argc, char **argv, char **envp)
 {
 	u32 port = 0, set = 0;
 	int kr;
 
+	if (argc > 1 && argv[1][0] == '-' && argv[1][1] == 'l' && !argv[1][2])
+		return (load_client(argc, argv));
 	if ((kr = mach_port_allocate(mach_task_self_, 1, &port)) != 0 ||
 	    (kr = mach_port_insert_right(mach_task_self_, port, port, 20)) != 0 ||
 	    (kr = mach_port_allocate(mach_task_self_, 1, &dir_port)) != 0 ||
@@ -1488,57 +1594,7 @@ main(int argc, char **argv, char **envp)
 			for (i = 0; i < argc - 1 && i < 299; i++) given[i] = argv[i + 1];
 			given[i] = 0; progs = given;
 		}
-		for (i = 0; i < n && progs[i]; i++) {
-			int na = 0, k;
-			char buf[256];
-
-			/* options (an argument that starts with a dash): -s the plists that follow are loaded into the system domain (the default), -u UID into user/UID, -g UID into gui/UID;
-			 * -D DIR the directory of the pid files of the jobs (default /var/run/pearos-jobs: two launchds must not share it) */
-			if (progs[i][0] == '-' && progs[i][1] && !progs[i][2]) {
-				int v = 0;
-
-				if (progs[i][1] == 's') { ldom = 0; continue; }
-				if ((progs[i][1] == 'u' || progs[i][1] == 'g' || progs[i][1] == 'D') && i + 1 < n && progs[i + 1]) {
-					const char *a = progs[++i];
-
-					if (progs[i - 1][1] == 'D') { statedir = a; continue; }
-					for (k = 0; a[k] >= '0' && a[k] <= '9'; k++) v = v * 10 + (a[k] - '0');
-					k = dom_get(DK_USER, v, 0);
-					if (progs[i - 1][1] == 'g' && k >= 0) k = dom_get(DK_GUI, v, k);
-					if (k < 0) { out("launchd: no room for a domain\n"); return (1); }
-					ldom = k;
-					out("launchd: loading into the domain "); out(progs[i - 1][1] == 'g' ? "gui/" : "user/"); out(a); out("\n");
-					continue;
-				}
-			}
-
-			for (k = 0; progs[i][k] && k < 255; k++) buf[k] = progs[i][k];
-			buf[k] = 0;
-			if (opendir_ok(buf)) {	/* a directory (/Library/LaunchAgents, ~/Library/LaunchAgents): after -u or -g UID its jobs are that user's agents */
-				if (ldom != 0) { user_of(doms[ldom].id); static char au[32]; join(au, sizeof(au), "", agent_name); agent_user = au; }
-				dir_load(buf); agent_user = 0; continue;
-			}
-			if (k > 6 && same(buf + k - 6, ".plist")) { job_load(buf); continue; }	/* a launchd property list: a job */
-			{		/* "path arg arg": the words are separated by spaces.  A job like any other, started at load and again after an exit that failed */
-				struct ljob *j = &ljobs[nljobs];
-				int q, base = 0;
-
-				if (nljobs >= JSTATIC) { out("launchd: cannot start "); out(progs[i]); out("\n"); continue; }
-				for (k = 0; buf[k] && na < 7; na++) {
-					for (q = 0; buf[k] && buf[k] != ' ' && q < (int)sizeof(j->args[0]) - 1; ) j->args[na][q++] = buf[k++];
-					j->args[na][q] = 0;
-					while (buf[k] == ' ') k++;
-				}
-				if (na == 0 || access(j->args[0], 1 /* X_OK */) != 0) { out("launchd: cannot start "); out(progs[i]); out("\n"); continue; }
-				j->nargs = na;
-				for (q = 0; j->args[0][q]; q++) if (j->args[0][q] == '/') base = q + 1;
-				for (q = 0; j->args[0][base + q] && q < (int)sizeof(j->label) - 3; q++) j->label[q] = j->args[0][base + q];
-				if (na > 1) { j->label[q++] = '.'; j->label[q++] = (char)('0' + nljobs % 10); }	/* lsd-stub runs twice */
-				j->label[q] = 0;
-				j->uid = (int)getuid(); j->cmdline = 1; j->runatload = 1; j->keepalive = 2; j->throttle = 10;
-				nljobs++;
-			}
-		}
+		if (load_args(progs, n) != 0) return (1);
 	}
 	{
 		int ji;
@@ -1644,6 +1700,28 @@ main(int argc, char **argv, char **envp)
 				}
 			} else
 				mig_reply_code(&rq.h, 0x47);	/* MIG_BAD_ID-like */
+			continue;
+		}
+		if (rq.h.id == LOAD_ID) {		/* `launchd -l words...`: more services for this launchd, as launchctl bootstrap adds them; the words follow the header, each ended by a NUL */
+			static char words[65536];
+			static const char *w[300];
+			int n = 0, k, len = (int)rq.h.size - (int)sizeof(struct hdr), first = nljobs;
+
+			if (tr[6] != 0 || len <= 0 || len >= (int)sizeof(words)) { mig_reply_code(&rq.h, 1); continue; }
+			for (k = 0; k < len; k++) words[k] = rq.raw[sizeof(struct hdr) + k];
+			words[len] = 0;
+			for (k = 0; k < len && n < 299; ) {
+				if (words[k] == 0) { k++; continue; }		/* the padding of the message */
+				w[n++] = words + k;
+				while (words[k]) k++;
+				k++;
+			}
+			w[n] = 0;
+			ldom = 0; loading = 1;
+			k = load_args(w, n);
+			loading = 0; ldom = 0;
+			for (n = first; n < nljobs; n++) if (ljobs[n].runatload) job_start(n, envp);
+			mig_reply_code(&rq.h, k == 0 ? 0 : 1);
 			continue;
 		}
 		out("launchd: request "); outx(rq.h.id); out(" from pid "); outx(trailer_of(&rq.h)[10]); out("\n");
