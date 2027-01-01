@@ -16,6 +16,7 @@ struct tm { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_y
 extern struct tm *localtime_r(const time_t *t, struct tm *tm);
 extern time_t mktime(struct tm *tm);
 #include "caltime.h"
+#include "sup.h"
 extern u64 mach_absolute_time(void);
 extern int mach_timebase_info(u32 info[2]);
 extern void *opendir(const char *path) __asm("_opendir$INODE64");
@@ -97,6 +98,10 @@ static union { struct hdr h; char raw[65536]; } rq, rp;
 static int loading;			/* jobs are added by it: what is loaded already stays as it is */
 /* a message that does not fit rq (MACH_RCV_TOO_LARGE with MACH_RCV_LARGE leaves it queued, as XNU does): it is taken off the queue here, so that the ports behind it are served */
 static union { struct hdr h; char raw[1 << 20]; } big;
+
+extern char ***_NSGetEnviron(void);
+extern int dup2(int, int);
+static int shutting_down;		/* process 1 shuts down: no job starts again */
 
 /* the dictionary of a request: the position of the XPC data (after "CPX@"), or 0 */
 static u32
@@ -978,6 +983,9 @@ job_start(int idx, char **envp)
 	char *av[24];
 	int na = 0, k, pid = 0;
 
+	if (shutting_down)
+		return;
+
 	/* One instance per job label, as on the Mac's launchd: a job whose process is running (or was just spawned and has not checked in yet) is never started a second time, whatever asks
 	 * (a look-up of one of its names, the KeepAlive restart, RunAtLoad).  The pid is cleared by reap() when the process is gone. */
 	if (j->pid > 0) {
@@ -1157,18 +1165,12 @@ inst_new(int idx, const u32 *creator, const u32 *uuid, char **envp)
 	return (i);
 }
 
-/* the children that ended (launchd is the parent of every job): reaped, so none stays a zombie; a job with KeepAlive starts again at once, another one
- * at the next look-up of one of its names (its port is made again then) */
+/* a child that ended: the Mach jobs of it */
 static void
-reap(char **envp)
+job_exited(int pid, int st, char **envp)
 {
-	int st = 0, pid, i;
-	unsigned long now0 = time(0);
+	int i;
 
-	for (i = 0; i < nljobs; i++)		/* the throttled ones whose time came */
-		if (ljobs[i].restart_at && now0 >= ljobs[i].restart_at && ljobs[i].pid == 0) { ljobs[i].restart_at = 0; job_start(i, envp); }
-
-	while ((pid = wait4(-1, &st, 1 /* WNOHANG */, 0)) > 0) {
 		for (i = 0; i < 32; i++) if (jobs[i].pid == pid) jobs[i].pid = 0;
 		for (i = 0; i < NJOBS; i++)
 			if (JLIVE(i) && ljobs[i].pid == pid) {
@@ -1192,10 +1194,28 @@ reap(char **envp)
 					int ok = (st & 0x7f) == 0 && ((st >> 8) & 0xff) == 0, again = ljobs[i].keepalive == 1 || (ljobs[i].keepalive == 2 && !ok) || (ljobs[i].keepalive == 3 && ok);
 					unsigned long now = time(0);
 
+					if (shutting_down) again = 0;
 					if (again && now >= ljobs[i].started_at + (unsigned long)ljobs[i].throttle) job_start(i, envp);
 					else if (again) { ljobs[i].restart_at = ljobs[i].started_at + (unsigned long)ljobs[i].throttle; out("launchd:   throttled\n"); }
 				}
 			}
+}
+
+/* the children that ended (launchd is the parent of every job): reaped, so none stays a zombie; a job with KeepAlive starts again at once, another one
+ * at the next look-up of one of its names (its port is made again then) */
+static void
+reap(char **envp)
+{
+	int st = 0, pid, i;
+	unsigned long now0 = time(0);
+
+	for (i = 0; i < nljobs; i++)		/* the throttled ones whose time came */
+		if (ljobs[i].restart_at && now0 >= ljobs[i].restart_at && ljobs[i].pid == 0) { ljobs[i].restart_at = 0; job_start(i, envp); }
+
+	while ((pid = wait4(-1, &st, 1 /* WNOHANG */, 0)) > 0) {
+		job_exited(pid, st, envp);
+		if (getpid() == 1)
+			sup_exited(pid, st);
 	}
 }
 
@@ -1531,85 +1551,23 @@ load_args(const char **progs, int n)
 	return (0);
 }
 
-int
-main(int argc, char **argv, char **envp)
+static u32 serve_set;			/* the port set that the requests come to */
+
+/* one request, or a second with none: the timers and the children */
+static void
+serve_once(char **envp)
 {
-	u32 port = 0, set = 0;
+	u32 set = serve_set;
+	const u32 *tr;
+	int cd;						/* the domain of the request */
 	int kr;
 
-	if (argc > 1 && argv[1][0] == '-' && argv[1][1] == 'l' && !argv[1][2])
-		return (load_client(argc, argv));
-	if ((kr = mach_port_allocate(mach_task_self_, 1, &port)) != 0 ||
-	    (kr = mach_port_insert_right(mach_task_self_, port, port, 20)) != 0 ||
-	    (kr = mach_port_allocate(mach_task_self_, 1, &dir_port)) != 0 ||
-	    (kr = mach_port_allocate(mach_task_self_, 3, &set)) != 0 ||
-	    (kr = mach_port_move_member(mach_task_self_, port, set)) != 0 ||
-	    (kr = mach_port_move_member(mach_task_self_, dir_port, set)) != 0 ||
-	    (kr = mach_port_allocate(mach_task_self_, 1, &pd_port)) != 0 ||
-	    (kr = mach_port_move_member(mach_task_self_, pd_port, set)) != 0 ||
-	    (kr = task_set_special_port(mach_task_self_, 4, port)) != 0) {
-		out("launchd: no bootstrap port, error "); outx((u32)kr); out("\n");
-		return (1);
-	}
-	pset = set;
-	{	/* is this the launchd of the system?  darwinator says which task owns the system's bootstrap port (the first launchd of uid 0); another launchd serves a private tree of domains and keeps its
-		 * own state, so that it never touches the files of the system's one (the pid files of the jobs) */
-		int sp = 0; unsigned long l = sizeof(sp);
-
-		if (sysctlbyname("kern.darwinator.bootstrap_system_pid", &sp, &l, 0, 0) == 0 && sp != 0 && sp != getpid()) {
-			static char sd[48]; int n = 0, q; u32 v = (u32)getpid(), dv = 1;
-
-			for (q = 0; "/tmp/launchd."[q]; q++) sd[n++] = "/tmp/launchd."[q];
-			while (v / dv >= 10) dv *= 10;
-			for (; dv; dv /= 10) sd[n++] = (char)('0' + (v / dv) % 10);
-			sd[n] = 0; statedir = sd;
-			out("launchd: a private bootstrap domain tree (the system's launchd is pid "); outx((u32)sp); out(")\n");
-		}
-	}
-	doms[0].used = 1; doms[0].kind = DK_SYSTEM; doms[0].id = 0; doms[0].parent = -1; doms[0].port = port;	/* the root domain: the port that this task serves as the bootstrap port of its tree */
-	svc_add("com.apple.bsd.dirhelper", dir_port, 1, 0);
-	{							/* the MachServices that the plist of the window server has without HideUntilCheckIn: they exist (and can be looked up) before the window server checks in */
-		static const char *pre[] = { "com.apple.iohideventsystem", "com.apple.windowserver", "com.apple.PowerManagement.control", "com.apple.lsd.mapdb", "com.apple.lsd.modifydb", "com.apple.coreservices.launchservicesd", 0 };
-		int pi;
-
-		for (pi = 0; pre[pi]; pi++) {
-			u32 pp = 0;
-
-			if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0) {
-				struct svc *ps = svc_add(pre[pi], pp, 0, 0);
-
-				if (ps) { ps->pre = 1; ps->reset = same(pre[pi], "com.apple.iohideventsystem"); }	/* ResetAtClose on a Mac: clients learn of a restart by the port's death */
-			}
-		}
-	}
-	out("launchd: serving the bootstrap port\n");
-	{
-		/* the services of the system that are started with the launchd (on a Mac the plists of /System/Library/LaunchDaemons say which): the programs on the command line, or notifyd */
-		static const char *dflt[] = { "/usr/sbin/notifyd", 0 };
-		const char **progs = dflt;
-		int i, n = argc > 1 ? argc - 1 : 1;
-		static const char *given[300];
-
-		if (argc > 1) {
-			for (i = 0; i < argc - 1 && i < 299; i++) given[i] = argv[i + 1];
-			given[i] = 0; progs = given;
-		}
-		if (load_args(progs, n) != 0) return (1);
-	}
-	{
-		int ji;
-
-		for (ji = 0; ji < nljobs; ji++) if (ljobs[ji].runatload) job_start(ji, envp);
-	}
-	for (;;) {
-		const u32 *tr;
-		int cd;						/* the domain of the request */
-
+	do {	/* "continue" in the body ends the turn */
 		kr = mach_msg(&rq.h, MACH_RCV_MSG | MACH_RCV_LARGE | 0x100 /* MACH_RCV_TIMEOUT */ | (3u << 24), 0, sizeof(rq), set, 1000, 0);
 		reap(envp);
 		demand_tick(envp);
 		timer_tick(envp);
-		if (kr == 0x10004003)				/* MACH_RCV_TIMED_OUT: only the reaping */
+		if (kr == 0x10004003 || kr == 0x10004005)	/* MACH_RCV_TIMED_OUT, MACH_RCV_INTERRUPTED: only the reaping */
 			continue;
 		if (kr == 0x10004004) {				/* MACH_RCV_TOO_LARGE: rq.h.size is the size of the message; take it off the queue, or every receive returns the same error */
 			u32 need = rq.h.size;
@@ -1985,5 +1943,133 @@ main(int argc, char **argv, char **envp)
 		}
 		out("launchd: no handler for "); outx(rq.h.id); out(", error answer\n");
 		reply(&rq.h, (rq.h.id & 0xfff) >= 0x320 || (rq.h.id & 0xfff) == 0xcf, (rq.h.id & 0xfff) == 0xcf ? 1102 : 3);	/* a look-up of a name that does not exist is BOOTSTRAP_UNKNOWN_SERVICE (1102): Apple's libxpc hands the "error" of the answer to bootstrap_look_up unchanged (measured with 2, 3, 78, 113, 1102), a success with no port before */
+	} while (0);
+}
+
+/* what pid1.c calls (sup.h) */
+void
+launchd_serve(void)
+{
+	serve_once(*_NSGetEnviron());
+}
+
+void
+launchd_daemon(const char *path)
+{
+	int first = nljobs;
+
+	job_load(path);
+	for (; first < nljobs; first++)
+		if (ljobs[first].runatload)
+			job_start(first, *_NSGetEnviron());
+}
+
+void
+launchd_stopping(int stopping)
+{
+	shutting_down = stopping;
+}
+
+void
+launchd_exited(int pid, int status)
+{
+	job_exited(pid, status, *_NSGetEnviron());
+	sup_exited(pid, status);
+}
+
+int
+main(int argc, char **argv, char **envp)
+{
+	u32 port = 0, set = 0;
+	int kr;
+
+	if (argc > 1 && argv[1][0] == '-' && argv[1][1] == 'l' && !argv[1][2])
+		return (load_client(argc, argv));
+	if (getpid() == 1)
+		sup_init(argc, argv);
+	if ((kr = mach_port_allocate(mach_task_self_, 1, &port)) != 0 ||
+	    (kr = mach_port_insert_right(mach_task_self_, port, port, 20)) != 0 ||
+	    (kr = mach_port_allocate(mach_task_self_, 1, &dir_port)) != 0 ||
+	    (kr = mach_port_allocate(mach_task_self_, 3, &set)) != 0 ||
+	    (kr = mach_port_move_member(mach_task_self_, port, set)) != 0 ||
+	    (kr = mach_port_move_member(mach_task_self_, dir_port, set)) != 0 ||
+	    (kr = mach_port_allocate(mach_task_self_, 1, &pd_port)) != 0 ||
+	    (kr = mach_port_move_member(mach_task_self_, pd_port, set)) != 0 ||
+	    (kr = task_set_special_port(mach_task_self_, 4, port)) != 0) {
+		out("launchd: no bootstrap port, error "); outx((u32)kr); out("\n");
+		return (1);
 	}
+	pset = set;
+	serve_set = set;
+	{	/* is this the launchd of the system?  darwinator says which task owns the system's bootstrap port (the first launchd of uid 0); another launchd serves a private tree of domains and keeps its
+		 * own state, so that it never touches the files of the system's one (the pid files of the jobs) */
+		int sp = 0; unsigned long l = sizeof(sp);
+
+		if (sysctlbyname("kern.darwinator.bootstrap_system_pid", &sp, &l, 0, 0) == 0 && sp != 0 && sp != getpid()) {
+			static char sd[48]; int n = 0, q; u32 v = (u32)getpid(), dv = 1;
+
+			for (q = 0; "/tmp/launchd."[q]; q++) sd[n++] = "/tmp/launchd."[q];
+			while (v / dv >= 10) dv *= 10;
+			for (; dv; dv /= 10) sd[n++] = (char)('0' + (v / dv) % 10);
+			sd[n] = 0; statedir = sd;
+			out("launchd: a private bootstrap domain tree (the system's launchd is pid "); outx((u32)sp); out(")\n");
+		}
+	}
+	doms[0].used = 1; doms[0].kind = DK_SYSTEM; doms[0].id = 0; doms[0].parent = -1; doms[0].port = port;	/* the root domain: the port that this task serves as the bootstrap port of its tree */
+	svc_add("com.apple.bsd.dirhelper", dir_port, 1, 0);
+	{							/* the MachServices that the plist of the window server has without HideUntilCheckIn: they exist (and can be looked up) before the window server checks in */
+		static const char *pre[] = { "com.apple.iohideventsystem", "com.apple.windowserver", "com.apple.PowerManagement.control", "com.apple.lsd.mapdb", "com.apple.lsd.modifydb", "com.apple.coreservices.launchservicesd", 0 };
+		int pi;
+
+		for (pi = 0; pre[pi]; pi++) {
+			u32 pp = 0;
+
+			if (mach_port_allocate(mach_task_self_, 1, &pp) == 0 && mach_port_insert_right(mach_task_self_, pp, pp, 20) == 0) {
+				struct svc *ps = svc_add(pre[pi], pp, 0, 0);
+
+				if (ps) { ps->pre = 1; ps->reset = same(pre[pi], "com.apple.iohideventsystem"); }	/* ResetAtClose on a Mac: clients learn of a restart by the port's death */
+			}
+		}
+	}
+	out("launchd: serving the bootstrap port\n");
+	if (getpid() != 1) {
+		/* the services of the system that are started with the launchd (on a Mac the plists of /System/Library/LaunchDaemons say which): the programs on the command line, or notifyd */
+		static const char *dflt[] = { "/usr/sbin/notifyd", 0 };
+		const char **progs = dflt;
+		int i, n = argc > 1 ? argc - 1 : 1;
+		static const char *given[300];
+
+		if (argc > 1) {
+			for (i = 0; i < argc - 1 && i < 299; i++) given[i] = argv[i + 1];
+			given[i] = 0; progs = given;
+		}
+		if (load_args(progs, n) != 0) return (1);
+	}
+	{
+		int ji;
+
+		for (ji = 0; ji < nljobs; ji++) if (ljobs[ji].runatload) job_start(ji, envp);
+	}
+	if (getpid() == 1) {
+		sup_boot();
+		{		/* the log of the services, on the /var that the boot tasks made */
+			static const char *dflt[] = { "/usr/sbin/notifyd" };
+			int fd = open("/var/log/launchd.log", 0x1 | 0x200 | 0x8, 0644);
+
+			if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
+			out("launchd: process 1, serving the bootstrap port\n");
+			if (access(dflt[0], 1) == 0) {
+				int first = nljobs;
+
+				loading = 1; load_args(dflt, 1); loading = 0;
+				for (; first < nljobs; first++) job_start(first, *_NSGetEnviron());
+			}
+		}
+		for (;;) {
+			serve_once(*_NSGetEnviron());
+			sup_tick();
+		}
+	}
+	for (;;)
+		serve_once(envp);
 }

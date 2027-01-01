@@ -1,11 +1,16 @@
 /*
  * XML property lists for process 1 (see plist.h).  License: BSD-2-Clause.
  */
+#ifdef __APPLE__
+#include "darwin.h"
+#else
 #include <bsdxml.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#endif
 
 #include "plist.h"
 
@@ -47,8 +52,8 @@ node(struct state *s, enum pl_type type)
 	return (n);
 }
 
-static void XMLCALL
-start(void *u, const XML_Char *name, const XML_Char **atts __unused)
+static void
+start(void *u, const char *name, const char **atts __unused)
 {
 	struct state *s = u;
 	struct pl *n;
@@ -67,8 +72,8 @@ start(void *u, const XML_Char *name, const XML_Char **atts __unused)
 	}
 }
 
-static void XMLCALL
-end(void *u, const XML_Char *name)
+static void
+end(void *u, const char *name)
 {
 	struct state *s = u;
 	const char *text = s->text != NULL ? s->text : "";
@@ -97,8 +102,8 @@ end(void *u, const XML_Char *name)
 	s->len = 0;
 }
 
-static void XMLCALL
-chars(void *u, const XML_Char *p, int len)
+static void
+chars(void *u, const char *p, int len)
 {
 	struct state *s = u;
 	char *t;
@@ -113,6 +118,109 @@ chars(void *u, const XML_Char *p, int len)
 	t[s->len] = '\0';
 }
 
+#ifdef __APPLE__
+/* a Mac has no libbsdxml; expat is not among the libraries process 1 loads.  The part of XML that property lists use */
+static int
+is_space(char c)
+{
+	return (c == ' ' || c == '\t' || c == '\r' || c == '\n');
+}
+
+/* "&amp;" and the other entities of XML, in place */
+static size_t
+unescape(char *t, size_t n)
+{
+	static const char *const ent[] = { "&amp;", "&lt;", "&gt;", "&quot;", "&apos;" };
+	static const char rep[] = "&<>\"'";
+	size_t i, o;
+
+	for (i = o = 0; i < n; o++) {
+		int e;
+
+		for (e = 0; e < 5 && strncmp(t + i, ent[e], strlen(ent[e])) != 0; e++)
+			;
+		if (e < 5) {
+			t[o] = rep[e];
+			i += strlen(ent[e]);
+		} else
+			t[o] = t[i++];
+	}
+	return (o);
+}
+
+static void
+parse(struct state *s, char *p)
+{
+	char *q, name[16];
+	size_t n;
+	int closing, empty;
+
+	while (!s->failed && *p != '\0') {
+		if (*p != '<') {
+			for (q = p; *q != '\0' && *q != '<'; q++)
+				;
+			n = unescape(p, q - p);
+			chars(s, p, (int)n);
+			p = q;
+			continue;
+		}
+		if (strncmp(p, "<!--", 4) == 0) {
+			if ((q = strstr(p, "-->")) == NULL)
+				break;
+			p = q + 3;
+			continue;
+		}
+		if ((q = strchr(p, '>')) == NULL)
+			break;
+		if (p[1] == '?' || p[1] == '!') {
+			p = q + 1;
+			continue;
+		}
+		closing = p[1] == '/';
+		empty = q[-1] == '/';
+		p += 1 + closing;
+		for (n = 0; p < q && !is_space(*p) && *p != '/' && n < sizeof(name) - 1; p++)
+			name[n++] = *p;
+		name[n] = '\0';
+		if (!closing)
+			start(s, name, NULL);
+		if (closing || empty)
+			end(s, name);
+		p = q + 1;
+	}
+	if (s->failed || *p != '\0' || s->depth != 0)
+		s->failed = 1;
+}
+
+struct pl *
+pl_read(const char *path)
+{
+	struct state s = { 0 };
+	char *buf;
+	ssize_t n, len = 0;
+	int fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (NULL);
+	if ((buf = malloc(262144)) == NULL) {
+		close(fd);
+		return (NULL);
+	}
+	while (len < 262143 && (n = read(fd, buf + len, 262143 - len)) > 0)
+		len += n;
+	close(fd);
+	buf[len] = '\0';
+	parse(&s, buf);
+	free(buf);
+	free(s.text);
+	free(s.key);
+	if (s.failed || s.root == NULL) {
+		pl_free(s.root);
+		return (NULL);
+	}
+	return (s.root);
+}
+#else
 struct pl *
 pl_read(const char *path)
 {
@@ -146,6 +254,7 @@ pl_read(const char *path)
 	}
 	return (s.root);
 }
+#endif
 
 void
 pl_free(struct pl *n)
