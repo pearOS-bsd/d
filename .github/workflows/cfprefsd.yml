@@ -31,3 +31,11 @@ jobs:
           for k in CFPreferencesOperation CFPreferencesMessages CFPreferencesPropertyList CFPreferencesShmemName CFPreferencesShmemIndex CFPreferencesShmemState CFPreferencesByteCountThreshold CFPreferencesValidationPropertyList CFPreferencesErrorType CFPreferencesErrorDescription CFPreferencesAccessToken CFPreferencesUncanonicalizedPath CFPreferencesEndpoint CFPreferencesPID; do grep -q "\"$k\"" darwin/cfprefsd/cfprefsd.c || { echo "missing $k"; exit 1; }; done
           grep -q '"%scfprefs.%dv%d"' darwin/cfprefsd/cfprefsd.c
           grep -q '"%scfprefs.daemonv%d"' darwin/cfprefsd/cfprefsd.c
+
+  sandbox:
+    # the same sandboxed program against Apple's cfprefsd and ours (test mode): same results, same files
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh darwin/cfprefsd/test/sandbox.sh "$RUNNER_TEMP/cfprefsd-sandbox"
