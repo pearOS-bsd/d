@@ -15,8 +15,8 @@
  * What it does for a program with the App Sandbox entitlement: reads the entitlements of the signature of the program's executable (the Mac: csops by audit
  * token), takes the bundle identifier from the Info.plist of the program (the bundle's, or the one linked into the executable: __TEXT,__info_plist), creates the
  * container ~/Library/Containers/<id> and the group containers in the application-groups entitlement (common/mcm.c: the layout and the metadata of
- * containermanagerd), asks the kernel for the sandbox extension tokens, and builds the sandbox profile blob.  The blob is NOT Seatbelt bytecode (there is no
- * Seatbelt compiler yet): it is the profile of the program in our own text form (see profile_blob), accepted by darwinator's __mac_syscall("Sandbox", 0).
+ * containermanagerd), asks the kernel for the sandbox extension tokens, and builds the sandbox profile: the Seatbelt byte code that libsandbox compiles from
+ * /System/Library/Sandbox/Profiles/application.sb and the entitlements.  Without that file the blob is a text the kernel cannot evaluate (profile_blob).
  *
  *   secinitd                    serve com.apple.secinitd
  *   secinitd name=NAME          serve under another name (tests with Apple's libsecinit through the IconServices redirect)
@@ -69,6 +69,8 @@ extern void *malloc(size_t n);
 extern void *calloc(size_t n, size_t m);
 extern void *realloc(void *p, size_t n);
 extern void free(void *p);
+extern size_t confstr(int name, char *buf, size_t len);
+extern char *realpath(const char *path, char *resolved) __asm("_realpath$DARWIN_EXTSN");
 extern int proc_pidpath(int pid, void *buf, unsigned int size);
 extern unsigned int geteuid(void);
 extern unsigned int getegid(void);
@@ -286,7 +288,7 @@ sb_add(struct sbuf *b, const char *fmt, const char *a, const char *c)
 	b->p[b->n] = 0;
 }
 
-/* The profile data as we make it: "(pearos-sandbox-profile 1)" then one line per fact the Seatbelt profile of Apple is built from: the parameters of application.sb
+/* The fallback when there is no byte code: "(pearos-sandbox-profile 1)" then one line per fact the Seatbelt profile of Apple is built from: the parameters of application.sb
  * (application_container, application_bundle_id, _HOME, _UID ...) and the entitlements.  darwinator's __mac_syscall("Sandbox", 0) takes it; nothing enforces it yet. */
 static char *
 profile_blob(struct prog *p, const char *id, const char *container, unsigned int uid, const char *home, size_t *len)
@@ -309,6 +311,78 @@ profile_blob(struct prog *p, const char *id, const char *container, unsigned int
 	});
 	*len = b.n;
 	return (b.p);
+}
+
+/* ---- the Seatbelt byte code: the App Sandbox profile of the system, compiled by libsandbox from the entitlements (AppSandbox.framework does this) ---- */
+
+#define APP_PROFILE "/System/Library/Sandbox/Profiles/application.sb"
+#define CS_DARWIN_USER_DIR 65536
+#define CS_DARWIN_USER_TEMP_DIR 65537
+#define CS_DARWIN_USER_CACHE_DIR 65538
+
+struct compiled { char *name; void *data; size_t len; };
+
+/* a per user directory as the kernel names it (/private/var/...), without the slash at the end */
+static void
+darwin_dir(int name, char *out_path)
+{
+	char t[1024];
+	size_t n;
+
+	if (confstr(name, t, sizeof(t)) == 0 || t[0] != '/') t[0] = 0;
+	if (t[0] == 0 || realpath(t, out_path) == 0) snprintf(out_path, 1024, "%s", t);
+	for (n = slen(out_path); n > 1 && out_path[n - 1] == '/'; n--) out_path[n - 1] = 0;
+}
+
+/* NULL (with the reason written to the log) when the Mac's profiles are not there or do not compile */
+static char *
+profile_code(struct prog *p, const char *id, const char *container, const struct mcm_user *u, const char *user, size_t *len)
+{
+	const char *paths[] = { APP_PROFILE, 0 };
+	void *h, *params, *(*create)(void);
+	int (*set)(void *, const char *, const char *);
+	void (*free_params)(void *), (*free_profile)(struct compiled *);
+	struct compiled *(*compile)(const char *const *, void *, xpc_object_t, char **);
+	char uid[16], bundle[1024], udir[1024], tdir[1024], cdir[1024], home[1024], *error = 0, *code = 0;
+	const char *m = find(p->path, "/Contents/MacOS/");
+	struct compiled *c;
+	size_t i;
+
+	if ((h = dlopen("/usr/lib/libsandbox.1.dylib", 1)) == 0) { out("secinitd: no libsandbox\n"); return (0); }
+	create = (void *(*)(void))dlsym(h, "sandbox_create_params");
+	set = (int (*)(void *, const char *, const char *))dlsym(h, "sandbox_set_param");
+	free_params = (void (*)(void *))dlsym(h, "sandbox_free_params");
+	free_profile = (void (*)(struct compiled *))dlsym(h, "sandbox_free_profile");
+	compile = (struct compiled *(*)(const char *const *, void *, xpc_object_t, char **))dlsym(h, "sandbox_compile_entitlements");
+	if (create == 0 || set == 0 || compile == 0 || free_params == 0 || free_profile == 0 || (params = create()) == 0) return (0);
+	snprintf(uid, sizeof(uid), "%u", u->uid);
+	snprintf(bundle, sizeof(bundle), "%s", p->path);
+	if (m != 0) bundle[m - p->path] = 0;
+	darwin_dir(CS_DARWIN_USER_DIR, udir);
+	darwin_dir(CS_DARWIN_USER_TEMP_DIR, tdir);
+	darwin_dir(CS_DARWIN_USER_CACHE_DIR, cdir);
+	if (realpath(u->home, home) == 0) snprintf(home, sizeof(home), "%s", u->home);
+	set(params, "_HOME", home);
+	set(params, "_UID", uid);
+	set(params, "_USER", user);
+	set(params, "application_bundle", bundle);
+	set(params, "application_bundle_id", id);
+	set(params, "application_container", container);
+	set(params, "application_container_id", id);
+	set(params, "application_darwin_user_dir", udir);
+	set(params, "application_darwin_temp_dir", tdir);
+	set(params, "application_darwin_cache_dir", cdir);
+	set(params, "ENABLE_PATTERN_VARIABLES", "1");
+	c = compile(paths, params, p->ents, &error);
+	if (c != 0 && (code = malloc(c->len)) != 0) {
+		for (i = 0; i < c->len; i++) code[i] = ((const char *)c->data)[i];
+		*len = c->len;
+	}
+	if (c != 0) free_profile(c);
+	else { out("secinitd: "); out(id); out(": the sandbox profile does not compile: "); out(error != 0 ? error : "?"); out("\n"); }
+	free(error);
+	free_params(params);
+	return (code);
 }
 
 /* ---- the request ---- */
@@ -384,7 +458,9 @@ register_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, unsigned int
 	u.uid = pw->pw_uid; u.gid = pw->pw_gid;
 	if ((err = mcm_data_container(&u, id, container, sizeof(container))) != 0) { fail(r, 3, "container creation failed for %s: %d", id, err); prog_free(&p); return; }
 	xpc_dictionary_get_value(m, "SECINITD_REGISTRATION_MESSAGE_IS_PREVIEWABLE");
-	blob = profile_blob(&p, id, container, u.uid, u.home, &blen);
+	/* without the byte code the program gets its container but is not confined */
+	if ((blob = profile_code(&p, id, container, &u, pw->pw_name, &blen)) == 0)
+		blob = profile_blob(&p, id, container, u.uid, u.home, &blen);
 	xpc_dictionary_get_value(m, "SECINITD_REGISTRATION_MESSAGE_SHORT_NAME_KEY");
 	xpc_connection_get_audit_token(peer, &tok);
 	if ((token = sandbox_extension_issue_file_to_process("com.apple.sandbox.container", container, SANDBOX_EXTENSION_NOFOLLOW, tok)) == 0) {
