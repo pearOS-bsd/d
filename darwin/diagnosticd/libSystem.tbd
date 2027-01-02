@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+current-version: 1351
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ dyld_stub_binder, __NSConcreteGlobalBlock, __NSConcreteStackBlock, ___stderrp, __dispatch_source_type_signal, __os_trace_prefsdir_path, __os_trace_set_diagnostic_flags, __xpc_error_connection_invalid, __xpc_type_bool, __xpc_type_connection, __xpc_type_dictionary, __xpc_type_error, _calloc, _close, _dispatch_activate, _dispatch_async, _dispatch_main, _dispatch_queue_create, _dispatch_source_create, _dispatch_source_set_event_handler, _dprintf, _exit, _fchmod, _fprintf, _free, _fsync, _getgrnam, _getpid, _getpwuid, _localtime_r, _memchr, _memcpy, _mkdir, _mkstemp, _notify_post, _open, _os_trace_set_mode, _proc_name, _rename, _signal, _snprintf, _stat$INODE64, _strcasestr, _strcmp, _strftime, _strrchr, _time, _unlink, _vsnprintf, _write, _xpc_bool_get_value, _xpc_connection_activate, _xpc_connection_cancel, _xpc_connection_copy_entitlement_value, _xpc_connection_create_mach_service, _xpc_connection_get_context, _xpc_connection_get_euid, _xpc_connection_get_pid, _xpc_connection_send_barrier, _xpc_connection_send_message, _xpc_connection_set_context, _xpc_connection_set_event_handler, _xpc_connection_set_target_queue, _xpc_copy_description, _xpc_dictionary_create, _xpc_dictionary_create_reply, _xpc_dictionary_get_data, _xpc_dictionary_get_uint64, _xpc_dictionary_set_uint64, _xpc_get_type, _xpc_release, _xpc_retain ]
+...

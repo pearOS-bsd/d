@@ -1,0 +1,21 @@
+name: diagnosticd
+on:
+  push:
+    paths: ['darwin/diagnosticd/**', '.github/workflows/diagnosticd.yml']
+  pull_request:
+    paths: ['darwin/diagnosticd/**', '.github/workflows/diagnosticd.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang lld >/dev/null
+          CC=clang LD64=ld64.lld sh darwin/diagnosticd/build.sh /tmp/diagnosticd
+      - name: Check the job
+        run: python3 -c "import plistlib; d=plistlib.load(open('darwin/diagnosticd/launchd/com.apple.diagnosticd.plist','rb')); assert d['Label']=='com.apple.diagnosticd' and set(d['MachServices'])=={'com.apple.diagnosticd'}"
+      - uses: actions/upload-artifact@v4
+        with: { name: diagnosticd, path: /tmp/diagnosticd/diagnosticd }

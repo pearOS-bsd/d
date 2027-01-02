@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation'
+current-version: 5026.6.7
+compatibility-version: 150
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ _CFArrayAppendArray, _CFArrayAppendValue, _CFArrayCreate, _CFArrayCreateMutable, _CFArrayCreateMutableCopy, _CFArrayGetCount, _CFArrayGetTypeID, _CFArrayGetValueAtIndex, _CFDataCreate, _CFDataGetBytePtr, _CFDataGetLength, _CFDictionaryApplyFunction, _CFDictionaryContainsKey, _CFDictionaryCreateMutable, _CFDictionaryCreateMutableCopy, _CFDictionaryGetCount, _CFDictionaryGetTypeID, _CFDictionaryGetValue, _CFDictionaryRemoveValue, _CFDictionarySetValue, _CFGetTypeID, _CFNumberCreate, _CFNumberGetTypeID, _CFNumberGetValue, _CFPropertyListCreateData, _CFPropertyListCreateWithData, _CFRelease, _CFRetain, _CFStringCreateWithCString, _CFStringCreateWithFormat, _CFStringGetCString, _CFStringGetTypeID, ___CFConstantStringClassReference, _kCFTypeArrayCallBacks, _kCFTypeDictionaryKeyCallBacks, _kCFTypeDictionaryValueCallBacks ]
+...

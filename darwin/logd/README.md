@@ -21,7 +21,7 @@ follow the parser `mandiant/macos-UnifiedLogs` (Apache-2.0, read only).
 
 ## Not as on a Mac
 
-* No `diagnosticd`: `log stream` does not work.
+* `log stream` is not logd's: `../diagnosticd`.
 * Memory-only messages (info, debug) are only in a live snapshot, while their program runs: no in-memory buffer kept by logd, no
   persist-on-error.
 * `log collect` and `log config` are not served.

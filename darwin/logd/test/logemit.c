@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// logemit TAG [N [S]]: writes N rounds of os_log messages that `log show` must print (default, error, fault, info, with and without a
+// logemit TAG [N [S]]: writes N rounds of os_log messages that `log show` must print (default, error, fault, info, debug, with and without a
 // subsystem), then stays alive S seconds: its chunk is not pushed yet, only a snapshot shows it.
 // Builds without Apple's headers: the calls are what <os/log.h> expands to.
 typedef struct os_log_s *os_log_t;
@@ -7,6 +7,7 @@ typedef unsigned char u8;
 extern struct os_log_s _os_log_default;
 extern os_log_t os_log_create(const char *subsystem, const char *category);
 extern void _os_log_impl(void *dso, os_log_t log, u8 type, const char *fmt, u8 *buf, unsigned size);
+extern void _os_log_debug_impl(void *dso, os_log_t log, u8 type, const char *fmt, u8 *buf, unsigned size);
 extern void _os_log_error_impl(void *dso, os_log_t log, u8 type, const char *fmt, u8 *buf, unsigned size);
 extern void _os_log_fault_impl(void *dso, os_log_t log, u8 type, const char *fmt, u8 *buf, unsigned size);
 extern char __dso_handle;
@@ -28,6 +29,7 @@ int main(int argc, char **argv)
 		LOG(_os_log_error_impl, l, 16, "error %{public}s errno %{errno}d", tag, 2);
 		LOG(_os_log_fault_impl, l, 17, "fault %{public}s", tag);
 		LOG(_os_log_impl, l, 1, "info %{public}s", tag);
+		LOG(_os_log_debug_impl, l, 2, "debug %{public}s", tag);
 	}
 	if (argc > 3) sleep((unsigned)atoi(argv[3]));
 	return 0;
