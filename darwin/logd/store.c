@@ -2,6 +2,8 @@
 // The tracev3 files.  A file: a header chunk, then pairs of a catalog (who logged, subsystem names) and a chunkset (LZ4) of firehose chunks.
 // A chunk is {tag u32, subtag u32, length u64, data}, padded to 8.
 #include "logd.h"
+#include <stdlib.h>
+#include <uuid/uuid.h>
 #include <dirent.h>
 #include <inttypes.h>
 
@@ -90,7 +92,7 @@ static void header_chunk(struct buf *b)
 
 static void write_all(struct store *s, const struct buf *b)
 {
-	if (write(s->fd, b->p, b->len) != (ssize_t)b->len) fprintf(stderr, "logd: write to %s failed\n", s->name);
+	if (write(s->fd, b->p, b->len) != (ssize_t)b->len) fprintf(stderr, "logd: write to %s failed\n", s->name ? s->name : "the snapshot");
 	s->size += b->len;
 }
 
@@ -112,6 +114,24 @@ static void open_file(struct store *s)
 	}
 }
 
+// version.plist: `log` refuses a local store without it.  Version 7 as macOS 26; the salt is the key of private-data hashes.
+static void version_write(void)
+{
+	int fd = open(LOG_ROOT "/version.plist", O_WRONLY | O_CREAT | O_EXCL, 0644);
+	if (fd < 0) return;
+	uuid_t id;
+	uuid_string_t str;
+	uint64_t salt;
+	uuid_generate_random(id);
+	uuid_unparse_upper(id, str);
+	arc4random_buf(&salt, sizeof salt);
+	dprintf(fd, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+		"<plist version=\"1.0\">\n<dict>\n\t<key>Identifier</key>\n\t<string>%s</string>\n"
+		"\t<key>Salt</key>\n\t<integer>%" PRIu64 "</integer>\n\t<key>Version</key>\n\t<integer>7</integer>\n</dict>\n</plist>\n", str, salt);
+	close(fd);
+}
+
 void store_init(void)
 {
 	mkdir(LOG_ROOT, 0750);
@@ -130,6 +150,7 @@ void store_init(void)
 		}
 		if (d) closedir(d);
 	}
+	version_write();
 	timesync_write();
 }
 
@@ -150,9 +171,8 @@ static void chunk_times(const uint8_t *c, uint16_t end, uint64_t *first, uint64_
 
 static void flush_one(struct store *s);
 
-void store_chunk(int which, struct proc *p, const uint8_t *c, firehose_chunk_pos_u pos)
+static void add_chunk(struct store *s, struct proc *p, const uint8_t *c, firehose_chunk_pos_u pos)
 {
-	struct store *s = &stores[which];
 	uint16_t end = pos.fcp_next_entry_offs, priv = pos.fcp_private_offs;
 	if (priv > FIREHOSE_CHUNK_SIZE || priv < end) priv = FIREHOSE_CHUNK_SIZE;
 	size_t pub = end - 16, prv = FIREHOSE_CHUNK_SIZE - priv, n = 32 + pub + prv;
@@ -240,7 +260,7 @@ static void catalog(struct store *s, struct buf *out, size_t usize)
 static void flush_one(struct store *s)
 {
 	if (!s->set.len) return;
-	if (s->fd < 0 || s->size > FILE_MAX) {
+	if (s->name && (s->fd < 0 || s->size > FILE_MAX)) {
 		if (s->fd >= 0) close(s->fd);
 		open_file(s);
 	}
@@ -263,6 +283,30 @@ static void flush_one(struct store *s)
 	s->nprocs = 0;
 	s->set.len = 0;
 	s->first = s->last = 0;
+}
+
+void store_chunk(int which, struct proc *p, const uint8_t *c, firehose_chunk_pos_u pos) { add_chunk(&stores[which], p, c, pos); }
+
+// a tracev3 of its own in a file the caller gave (the live data of `log show` and `log collect`)
+struct store *snapshot_open(int fd)
+{
+	struct store *s = calloc(1, sizeof *s);
+	if (!s) return NULL;
+	s->fd = fd;
+	struct buf b = { 0 };
+	header_chunk(&b);
+	write_all(s, &b);
+	free(b.p);
+	return s;
+}
+void snapshot_chunk(struct store *s, struct proc *p, const uint8_t *c, firehose_chunk_pos_u pos) { add_chunk(s, p, c, pos); }
+void snapshot_close(struct store *s)
+{
+	flush_one(s);
+	close(s->fd);
+	free(s->procs);
+	free(s->set.p);
+	free(s);
 }
 
 void store_flush(void) { for (int i = 0; i < STORE_COUNT; i++) flush_one(&stores[i]); }

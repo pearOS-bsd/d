@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
-// logemit TAG [N]: writes N rounds of os_log messages that `log show` must print (default, error, fault, info, with and without a subsystem).
+// logemit TAG [N [S]]: writes N rounds of os_log messages that `log show` must print (default, error, fault, info, with and without a
+// subsystem), then stays alive S seconds: its chunk is not pushed yet, only a snapshot shows it.
 // Builds without Apple's headers: the calls are what <os/log.h> expands to.
 typedef struct os_log_s *os_log_t;
 typedef unsigned char u8;
@@ -28,5 +29,6 @@ int main(int argc, char **argv)
 		LOG(_os_log_fault_impl, l, 17, "fault %{public}s", tag);
 		LOG(_os_log_impl, l, 1, "info %{public}s", tag);
 	}
+	if (argc > 3) sleep((unsigned)atoi(argv[3]));
 	return 0;
 }
