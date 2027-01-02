@@ -58,7 +58,7 @@ void timesync_write(void)
 	buf_u64(&b, (uint64_t)ts.tv_sec * NSEC_PER_SEC + ts.tv_nsec); buf_u32(&b, bias); buf_u32(&b, dst);
 	// one file per boot, named after the boot uuid's order of appearance
 	char path[256];
-	snprintf(path, sizeof path, LOG_ROOT "/timesync/%016" PRIX64 ".timesync", (uint64_t)boot.tv_sec);
+	snprintf(path, sizeof path, LOG_ROOT "/timesync/%016" PRIx64 ".timesync", (uint64_t)boot.tv_sec);
 	int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
 	if (fd >= 0) { if (write(fd, b.p, b.len) != (ssize_t)b.len) fprintf(stderr, "logd: cannot write %s\n", path); close(fd); }
 	free(b.p);
