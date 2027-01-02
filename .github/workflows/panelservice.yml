@@ -1,9 +1,9 @@
 name: open and save panel service
 on:
   push:
-    paths: ['darwin/appkit-xpc/**', 'darwin/common/**', '.github/workflows/panelservice.yml']
+    paths: ['darwin/appkit-xpc/**', 'darwin/viewbridge/**', 'darwin/common/**', '.github/workflows/panelservice.yml']
   pull_request:
-    paths: ['darwin/appkit-xpc/**', 'darwin/common/**', '.github/workflows/panelservice.yml']
+    paths: ['darwin/appkit-xpc/**', 'darwin/viewbridge/**', 'darwin/common/**', '.github/workflows/panelservice.yml']
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -20,3 +20,8 @@ jobs:
             strings "$B/MacOS/com.apple.appkit.xpc.openAndSavePanelService" | grep -qx "$n" || { echo "missing $n"; exit 1; }
           done
           python3 -c "import plistlib; d=plistlib.load(open('$B/Info.plist','rb')); assert d['CFBundleIdentifier']=='com.apple.appkit.xpc.openAndSavePanelService' and d['XPCService']['RunLoopType']=='_NSApplicationMain'"
+      - name: ViewBridgeAuxiliary
+        run: |
+          set -e
+          CC=clang LD64="$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)" sh darwin/viewbridge/build.sh out
+          strings out/ViewBridgeAuxiliary.xpc/Contents/MacOS/ViewBridgeAuxiliary | grep -qx ViewBridgeAuxiliaryMain
