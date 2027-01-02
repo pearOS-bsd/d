@@ -5,5 +5,5 @@ install-name:    '/usr/lib/libSystem.B.dylib'
 current-version: 1351
 exports:
   - targets:         [ x86_64-macos ]
-    symbols:         [ dyld_stub_binder, _os_log_create, __os_log_default, __os_log_impl, __os_log_error_impl, __os_log_fault_impl, _atoi, _sleep, ___stack_chk_fail, ___stack_chk_guard, _bzero, _memcpy ]
+    symbols:         [ dyld_stub_binder, _os_log_create, __os_log_default, __os_log_impl, __os_log_debug_impl,__os_log_error_impl, __os_log_fault_impl, _atoi, _sleep, ___stack_chk_fail, ___stack_chk_guard, _bzero, _memcpy ]
 ...
