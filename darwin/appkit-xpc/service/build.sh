@@ -11,5 +11,7 @@ for l in ar ca cs da de el en_AU en_GB en es_419 es fi fr_CA fr he hi hr hu id i
 P=/System/Library/PrivateFrameworks; F=/System/Library/Frameworks
 SYMBOLS_AppKit="_NSSidebarTrackingAdapterNoSidebar, __NSSavePanelInitOptionKeyService, __NSSavePanelInitOptionKeyPID, __NSSavePanelInitOptionKeyAuditToken, __NSSavePanelPAPerfOperation, __NSSavePanelPAPerfOperationMarkInterval"
 export SYMBOLS_AppKit
+# as Apple's program (LC_BUILD_VERSION of its 26.7.2 build): with an older SDK version AppKit draws the panel with the old control sizes
+export MINOS=26.7 SDKVER=26.7.2
 FRAMEWORKS="AppKit=$F/AppKit.framework/Versions/C/AppKit ViewBridge=$P/ViewBridge.framework/Versions/A/ViewBridge FinderKit=$P/FinderKit.framework/Versions/A/FinderKit Security=$F/Security.framework/Versions/A/Security" \
 	sh "$H/../../common/build-objc.sh" "$B/MacOS/$N" "$H/main.m" "$H/Service.m" "$H/Panels.m"
