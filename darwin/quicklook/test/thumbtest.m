@@ -1,6 +1,7 @@
 /* thumbtest: asks the thumbnail agent for thumbnails and calls its XPC methods, to compare Apple's agent and ours.  Built on a Mac with Apple's
  * frameworks: clang -fobjc-arc -framework Foundation -framework AppKit -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -o thumbtest thumbtest.m
- * Usage: thumbtest FILE...  BSD-2-Clause. */
+ * Usage: thumbtest FILE...  The cache inspection calls answer only a client with the entitlement com.apple.private.quicklook.thumbnailcache.inspector
+ * (ad hoc: codesign -f -s - --entitlements, AMFI relaxed).  BSD-2-Clause. */
 #import <AppKit/AppKit.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 
@@ -14,6 +15,8 @@
 - (void)getInfoForCacheAtURL:(NSURL *)url completionHandler:(void (^)(NSDictionary *))completion;
 - (void)getAllThumbnailsInfoForCacheAtURL:(NSURL *)url completionHandler:(void (^)(NSArray *))completion;
 - (void)fetchAllDataSeparatedVolumesWithCompletionHandler:(void (^)(NSArray *))completion;
+- (void)getAllThumbnailsForIno:(NSNumber *)ino fsid:(NSArray *)fsid completionHandler:(void (^)(NSArray *))completion;
+- (void)removeThumbnailAdditionsOnURL:(NSURL *)url completionBlock:(void (^)(BOOL, NSError *))completion;
 @end
 
 static int wait_for(dispatch_semaphore_t s, const char *what)
@@ -78,6 +81,16 @@ int main(int argc, const char **argv)
 			dispatch_semaphore_signal(s);
 		}];
 		wait_for(s, "volumes");
+		[agent getAllThumbnailsForIno:@2 fsid:@[ @0, @0 ] completionHandler:^(NSArray *all) {
+			printf("thumbnailsForIno: %lu\n", (unsigned long)all.count);
+			dispatch_semaphore_signal(s);
+		}];
+		wait_for(s, "ino");
+		[agent removeThumbnailAdditionsOnURL:[NSURL fileURLWithPath:@"/nonexistent"] completionBlock:^(BOOL ok, NSError *error) {
+			printf("removeAdditions: %d error %s %ld\n", ok, error ? error.domain.UTF8String : "none", (long)error.code);
+			dispatch_semaphore_signal(s);
+		}];
+		wait_for(s, "remove");
 
 		for (int i = 1; i < argc; i++) {
 			NSURL *url = [NSURL fileURLWithPath:@(argv[i])];
