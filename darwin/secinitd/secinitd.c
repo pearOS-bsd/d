@@ -16,7 +16,7 @@
  * token), takes the bundle identifier from the Info.plist of the program (the bundle's, or the one linked into the executable: __TEXT,__info_plist), creates the
  * container ~/Library/Containers/<id> and the group containers in the application-groups entitlement (common/mcm.c: the layout and the metadata of
  * containermanagerd), asks the kernel for the sandbox extension tokens, and builds the sandbox profile: the Seatbelt byte code that libsandbox compiles from
- * /System/Library/Sandbox/Profiles/application.sb and the entitlements.  Without that file the blob is a text the kernel cannot evaluate (profile_blob).
+ * /System/Library/Sandbox/Profiles/application.sb and frameworks.sb and the entitlements.  Without that file the blob is a text the kernel cannot evaluate (profile_blob).
  *
  *   secinitd                    serve com.apple.secinitd
  *   secinitd name=NAME          serve under another name (tests with Apple's libsecinit through the IconServices redirect)
@@ -64,6 +64,7 @@ extern long write(int fd, const void *buf, size_t n);
 extern long read(int fd, void *buf, size_t n);
 extern int open(const char *path, int flags, ...);
 extern long pread(int fd, void *buf, size_t n, long off);
+extern int access(const char *path, int mode);
 extern int close(int fd);
 extern void *malloc(size_t n);
 extern void *calloc(size_t n, size_t m);
@@ -316,6 +317,7 @@ profile_blob(struct prog *p, const char *id, const char *container, unsigned int
 /* ---- the Seatbelt byte code: the App Sandbox profile of the system, compiled by libsandbox from the entitlements (AppSandbox.framework does this) ---- */
 
 #define APP_PROFILE "/System/Library/Sandbox/Profiles/application.sb"
+#define FRAMEWORKS_PROFILE "/System/Library/Sandbox/Profiles/frameworks.sb"	/* the rules of the frameworks a program has loaded */
 #define CS_DARWIN_USER_DIR 65536
 #define CS_DARWIN_USER_TEMP_DIR 65537
 #define CS_DARWIN_USER_CACHE_DIR 65538
@@ -336,9 +338,10 @@ darwin_dir(int name, char *out_path)
 
 /* NULL (with the reason written to the log) when the Mac's profiles are not there or do not compile */
 static char *
-profile_code(struct prog *p, const char *id, const char *container, const struct mcm_user *u, const char *user, size_t *len)
+profile_code(struct prog *p, const char *id, const char *container, const struct mcm_user *u, const char *user, xpc_object_t images, size_t *len)
 {
-	const char *paths[] = { APP_PROFILE, 0 };
+	/* the Mac compiles both (the container metadata's "SystemProfiles") */
+	const char *paths[] = { APP_PROFILE, access(FRAMEWORKS_PROFILE, 0) == 0 ? FRAMEWORKS_PROFILE : 0, 0 };
 	void *h, *params, *(*create)(void);
 	int (*set)(void *, const char *, const char *);
 	void (*free_params)(void *), (*free_profile)(struct compiled *);
@@ -373,7 +376,14 @@ profile_code(struct prog *p, const char *id, const char *container, const struct
 	set(params, "application_darwin_temp_dir", tdir);
 	set(params, "application_darwin_cache_dir", cdir);
 	set(params, "ENABLE_PATTERN_VARIABLES", "1");
-	c = compile(paths, params, p->ents, &error);
+	/* AppSandbox gives the profile the loaded images as an entitlement: frameworks.sb's (loadframework PATH) is a member test of it, so
+	 * the rules in force are those of the images that are loaded (the Mac records that intersection as "SystemImages") */
+	xpc_object_t ents = xpc_dictionary_create(0, 0, 0);
+	__block xpc_object_t copy = ents;
+	if (p->ents != 0) xpc_dictionary_apply(p->ents, ^int(const char *k, xpc_object_t v) { xpc_dictionary_set_value(copy, k, v); return (1); });
+	xpc_dictionary_set_value(ents, "com.apple.private.app-sandbox.system-frameworks", images);
+	c = compile(paths, params, ents, &error);
+	xpc_release(ents);
 	if (c != 0 && (code = malloc(c->len)) != 0) {
 		for (i = 0; i < c->len; i++) code[i] = ((const char *)c->data)[i];
 		*len = c->len;
@@ -459,7 +469,7 @@ register_request(xpc_object_t peer, xpc_object_t m, xpc_object_t r, unsigned int
 	if ((err = mcm_data_container(&u, id, container, sizeof(container))) != 0) { fail(r, 3, "container creation failed for %s: %d", id, err); prog_free(&p); return; }
 	xpc_dictionary_get_value(m, "SECINITD_REGISTRATION_MESSAGE_IS_PREVIEWABLE");
 	/* without the byte code the program gets its container but is not confined */
-	if ((blob = profile_code(&p, id, container, &u, pw->pw_name, &blen)) == 0)
+	if ((blob = profile_code(&p, id, container, &u, pw->pw_name, paths, &blen)) == 0)
 		blob = profile_blob(&p, id, container, u.uid, u.home, &blen);
 	xpc_dictionary_get_value(m, "SECINITD_REGISTRATION_MESSAGE_SHORT_NAME_KEY");
 	xpc_connection_get_audit_token(peer, &tok);
