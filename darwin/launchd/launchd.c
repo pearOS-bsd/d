@@ -309,6 +309,24 @@ vouch(const struct hdr *q)
 	xu64("rec_execcnt", tr[12]);
 }
 
+/* May the sender of a request look a service name up?  launchd asks the kernel about the sender's sandbox profile, as on a Mac
+ * (operation mach-lookup with the global name); a process without a profile may. */
+typedef struct { u32 val[8]; } atok_t;
+extern int sandbox_check_by_audit_token(atok_t token, const char *operation, int type, ...);
+#define	SBX_FILTER_GLOBAL_NAME	2
+
+static int
+sandbox_denies_lookup(const struct hdr *q, const char *name)
+{
+	const u32 *tr = trailer_of(q);
+	atok_t t;
+	int i;
+
+	for (i = 0; i < 8; i++)
+		t.val[i] = tr[5 + i];
+	return (sandbox_check_by_audit_token(t, "mach-lookup", SBX_FILTER_GLOBAL_NAME, name) == 1);
+}
+
 /* the answer: a dictionary with no entry, or with {"error": code} */
 static void
 reply(const struct hdr *q, int with_error, int code)
@@ -1808,6 +1826,11 @@ serve_once(char **envp)
 				{
 					u32 rt = rq.h.id & 0xfff;
 					struct svc *sv = svc_find_in(cd, (const char *)(v + 2));
+
+					if ((rt == 0xcf || rt == 0x324) && sandbox_denies_lookup(&rq.h, (const char *)(v + 2))) {
+						reply(&rq.h, 1, rt == 0xcf ? 1100 /* BOOTSTRAP_NOT_PRIVILEGED */ : 1);
+						continue;
+					}
 
 					if (rt == 0xce || rt == 0x325) {	/* the check-in of an instance of a service with multiple instances: the receive right of the instance's own port */
 						u32 rpid = trailer_of(&rq.h)[10];
