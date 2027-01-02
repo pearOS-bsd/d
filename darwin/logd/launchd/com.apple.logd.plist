@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- logd (github.com/pearOS-bsd/d, darwin/logd): the job of the Mac's /System/Library/LaunchDaemons/com.apple.logd.plist with our program -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.logd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/pearos/logd</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.logd</key>
+		<true/>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/var/log/logd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/logd.log</string>
+</dict>
+</plist>
