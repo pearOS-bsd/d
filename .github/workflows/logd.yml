@@ -1,0 +1,38 @@
+name: logd
+# built on FreeBSD like libdispatch: pearOS-bsd/dyld's open header tree, then libdispatch's build (MIG and headers), then logd
+on:
+  push:
+    paths: ['darwin/logd/**', '.github/workflows/logd.yml']
+  pull_request:
+    paths: ['darwin/logd/**', '.github/workflows/logd.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: d }
+      - uses: actions/checkout@v4
+        with: { repository: pearOS-bsd/dyld, path: dyld }
+      - uses: actions/checkout@v4
+        with: { repository: pearOS-bsd/libdispatch, path: libdispatch }
+      - name: Build on FreeBSD
+        uses: cross-platform-actions/action@v1.7.0
+        with:
+          operating_system: freebsd
+          version: '14.5'
+          memory: 6G
+          shell: sh
+          run: |
+            set -e
+            sudo pkg install -y git python3 perl5 llvm21 >/dev/null
+            sh dyld/tools/sdk/build-dyld.sh /tmp/oss > dyld.log 2>&1 || { tail -40 dyld.log; exit 1; }
+            sh libdispatch/tools/build.sh /tmp/oss /tmp/out > dispatch.log 2>&1 || { tail -40 dispatch.log; exit 1; }
+            sh d/darwin/logd/build.sh /tmp/logd /tmp/oss libdispatch
+            sh d/darwin/logd/test/build.sh /tmp/logd
+            mkdir -p dist; cp /tmp/logd/logd /tmp/logd/logemit dist/
+      - name: Check the job
+        run: python3 -c "import plistlib; d=plistlib.load(open('d/darwin/logd/launchd/com.apple.logd.plist','rb')); assert d['Label']=='com.apple.logd' and set(d['MachServices'])=={'com.apple.logd','com.apple.logd.admin'}"
+      - uses: actions/upload-artifact@v4
+        with: { name: logd, path: dist }
