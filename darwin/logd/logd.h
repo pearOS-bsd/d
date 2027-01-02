@@ -4,6 +4,7 @@
 #define PEAR_LOGD_H
 #include "internal.h"		// libdispatch: firehose chunks and the server interface
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/sysctl.h>
@@ -44,6 +45,11 @@ enum { STORE_PERSIST, STORE_SPECIAL, STORE_SIGNPOST, STORE_COUNT };
 void store_init(void);
 void store_chunk(int which, struct proc *p, const uint8_t *chunk, firehose_chunk_pos_u pos);
 void store_flush(void);
+struct store *snapshot_open(int fd);
+void snapshot_chunk(struct store *s, struct proc *p, const uint8_t *chunk, firehose_chunk_pos_u pos);
+void snapshot_close(struct store *s);
+void admin_start(void);		// com.apple.logd.admin
+extern pthread_mutex_t logd_lock;
 
 void timesync_write(void);
 void boot_uuid(uint8_t uuid[16]);
