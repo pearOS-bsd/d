@@ -14,6 +14,7 @@ stub "$T/libSystem.tbd" /usr/lib/libSystem.B.dylib
 stub "$T/libobjc.tbd" /usr/lib/libobjc.A.dylib
 stub "$T/Foundation.framework/Foundation.tbd" /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
 stub "$T/CoreFoundation.framework/CoreFoundation.tbd" /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+# MINOS / SDKVER: the versions recorded in the program (AppKit picks its look by the SDK version; default 12.0)
 # FRAMEWORKS="Name=/install/name ...": more frameworks to load (private ones: AppKit, ViewBridge ...)
 # SYMBOLS_Name="_a, _b": symbols to bind two-level to that framework (all others are looked up flat)
 LINK=""
@@ -31,5 +32,5 @@ for s in "$@"; do
 	esac
 	OBJS="$OBJS $o"
 done
-"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -undefined dynamic_lookup -o "$OUT" $OBJS -L"$T" -F"$T" -lSystem -lobjc -framework Foundation -framework CoreFoundation $LINK
+"$LD64" -arch x86_64 -platform_version macos "${MINOS:-12.0}" "${SDKVER:-12.0}" -undefined dynamic_lookup -o "$OUT" $OBJS -L"$T" -F"$T" -lSystem -lobjc -framework Foundation -framework CoreFoundation $LINK
 rm -rf $OBJS "$T"
