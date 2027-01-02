@@ -519,7 +519,7 @@ pid_path(char *buf, int max, const char *label)
  */
 /* 2026-12-19: paths of 160 bytes cut the program path of a deep XPC service (HIServices .../XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/... is 203): chroot then ran the .xpc directory (Permission denied) and the access(X_OK) check passed on the cut path. */
 #define	CALMAX	32		/* dictionaries of one StartCalendarInterval array */
-struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][320]; int nenv; char out[320], err[320]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; int checkedin, cmdline; int interval, ncal, agent; u64 ifire; time_t fire; struct cal_when cal[CALMAX]; };	/* checkedin: the running instance has checked in a name; cmdline: a program of the command line, not a property list */
+struct ljob { char label[96]; char args[8][320]; int nargs; char user[32]; int uid, gid, runatload, started, keepalive, pid, throttle; unsigned long started_at, restart_at; char env[8][320]; int nenv; char out[320], err[320]; unsigned int creator[8]; int hascreator; char xskey[8][40], xsval[8][64], xstype[8]; int nxs; int isinst, tmpl; u32 iport; int iclaimed; unsigned char iuuid[16]; int hasuuid; int checkedin, cmdline, xpcsvc; int interval, ncal, agent; u64 ifire; time_t fire; struct cal_when cal[CALMAX]; };	/* checkedin: the running instance has checked in a name; xpcsvc: the plist stands in for an XPC service bundle (XPCService); cmdline: a program of the command line, not a property list */
 /* The slots 0 .. JSTATIC-1 are the jobs of the plists (nljobs of them); JSTATIC .. NJOBS-1 are the instances of an XPC service with _MultipleInstances (WebKit's WebContent, Networking, GPU):
  * each look-up of the service by its bundle identifier (0x324) starts a new process with a port of its own (isinst, tmpl = the job it is a copy of, iport = its port). */
 #define	JSTATIC	128
@@ -836,6 +836,7 @@ job_load(const char *path)
 	}
 	if (j->ncal > 0) j->fire = calendar_next(j, (time_t)time(0));
 	if (j->interval > 0) j->ifire = uptime() + (u64)j->interval;
+	j->xpcsvc = pl_value_of(plbuf, "XPCService") >= 0;
 	nljobs++;
 	if ((i = pl_value_of(plbuf, "MachServices")) >= 0 && (i = pl_find(plbuf, i, "<dict>")) >= 0) {
 		/* the keys at depth 1 are the names; a value may be a dictionary (HideUntilCheckIn, ResetAtClose) */
@@ -1827,7 +1828,9 @@ serve_once(char **envp)
 					u32 rt = rq.h.id & 0xfff;
 					struct svc *sv = svc_find_in(cd, (const char *)(v + 2));
 
-					if ((rt == 0xcf || rt == 0x324) && sandbox_denies_lookup(&rq.h, (const char *)(v + 2))) {
+					/* not an XPC service: on a Mac it is found in the program's XPC domain (bundles of the app and of its
+					 * frameworks), with no look-up of a global name that the profile would have to allow */
+					if ((rt == 0xcf || rt == 0x324) && !(sv && sv->job && ljobs[sv->job - 1].xpcsvc) && sandbox_denies_lookup(&rq.h, (const char *)(v + 2))) {
 						reply(&rq.h, 1, rt == 0xcf ? 1100 /* BOOTSTRAP_NOT_PRIVILEGED */ : 1);
 						continue;
 					}
