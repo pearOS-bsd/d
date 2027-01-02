@@ -21,6 +21,9 @@
  * client).  Values stay in memory; the files (binary plists, written to a temporary file and renamed) are written by a 10 s
  * timer, at once when the client asks (CFPreferencesShouldWriteSynchronously), when the file is new, at op 999 and at SIGTERM.
  * The protocol and the evidence (decompiled CoreFoundation, traffic recorded on the Mac): research/docs/CFPREFSD-WIRE.md.
+ * App Sandbox clients and application groups (which folder a domain goes to, what is refused) follow
+ * _CFPrefsCopyFixedUpContainerForMessage and -[CFPDSource validateSandboxForRead:/Write:containerPath:] (section 7 there,
+ * docs development/SEATBELT.md).
  *
  * cfprefsd agent | daemon [-v]     the role (Apple's takes it from the launchd session; the job files pass the same word)
  * Environment: __CFPreferencesTestDaemon=1 serves com.apple.cfprefsd.{agent,daemon}.test with the shared memory
@@ -75,6 +78,13 @@ ends_with_ci(const char *s, const char *suf)
 {
 	size_t a = strlen(s), b = strlen(suf);
 	return a >= b && strcasecmp(s + a - b, suf) == 0;
+}
+
+static int
+has_slash(const char *s)
+{
+	while (*s) if (*s++ == '/') return 1;
+	return 0;
 }
 
 static int
@@ -617,6 +627,110 @@ checkin(void)					/* the agent introduces itself to the daemon (-[CFPrefsDaemon 
 	last = d;
 }
 
+/* ------------------------------------------------------------------ the client's App Sandbox */
+static int
+has_app_group(struct client *c, const char *group)	/* ___CFPrefsIfClientIsInSecurityApplicationGroup: the exact identifier */
+{
+	int found = 0;
+	xpc_object_t v = xpc_connection_copy_entitlement_value(c->conn, "com.apple.security.application-groups");
+	if (!v) return 0;
+	if (xpc_get_type(v) == &_xpc_type_array)
+		for (size_t i = 0; i < xpc_array_get_count(v) && !found; i++) {
+			xpc_object_t e = xpc_array_get_value(v, i);
+			if (xpc_get_type(e) == &_xpc_type_string) found = streq(xpc_string_get_string_ptr(e), group);
+		}
+	xpc_release(v);
+	return found;
+}
+
+/* 0: the client's sandbox allows `operation` on the preference domain; report logs a denial, as the second check of Apple's */
+static int
+check_domain(audit_token_t token, const char *operation, const char *domain, int report)
+{
+	return sandbox_check_by_audit_token(token, operation, SANDBOX_FILTER_PREFERENCE_DOMAIN | (report ? 0 : SANDBOX_CHECK_NO_REPORT), domain);
+}
+
+/*
+ * The container of a message (_CFPrefsCopyFixedUpContainerForMessage), not for managed sources:
+ *  1. a domain that is one of the client's application groups: ~/Library/Group Containers/<group>
+ *  2. the container the client names (kCFPreferencesNoContainer: none), resolved to its real path
+ *  3. a sandboxed client that may neither read nor write the domain: its own data container
+ * NULL: the ordinary ~/Library/Preferences.
+ */
+static const char *
+fixed_container(xpc_object_t msg, struct client *c, const char *domain, int has_user, audit_token_t token, const char *client_container, char out[MAXPATH])
+{
+	const char *named = xpc_dictionary_get_string(msg, "CFPreferencesContainer");
+
+	if (!xpc_dictionary_get_bool(msg, "CFPreferencesCurrentApplicationDomain") && domain[0] != '.' && !has_slash(domain) && has_app_group(c, domain)) {
+		struct passwd *pw = getpwuid(c->euid);	/* _CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser */
+		if (pw && pw->pw_dir) {
+			snprintf(out, MAXPATH, "%s/Library/Group Containers/%s", pw->pw_dir, domain);
+			return out;
+		}
+	}
+	if (named && *named) {
+		if (streq(named, "kCFPreferencesNoContainer")) return NULL;
+		snprintf(out, MAXPATH, "%s", named);
+		if (sandbox_check(getpid(), "file-read-data", SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT, named) == 0) {
+			int fd = open(named, O_RDONLY | O_CLOEXEC);
+			if (fd >= 0) {
+				char real[MAXPATH];
+				if (fcntl(fd, F_GETPATH, real) != -1) snprintf(out, MAXPATH, "%s", real);
+				close(fd);
+			}
+		}
+		return out;
+	}
+	if (has_user && client_container[0] && check_domain(token, "user-preference-read", domain, 0) != 0
+	    && check_domain(token, "user-preference-write", domain, 0) != 0) {
+		snprintf(out, MAXPATH, "%s", client_container);
+		return out;
+	}
+	return NULL;
+}
+
+/* 0: the client's sandbox allows the file operation.  Writing (_checkFileWriteData): the sandbox answers for an existing file,
+ * so a refused path is created, asked again under its real path, and removed while still empty.  With no directory yet the
+ * answer is left to "Directory needed": the client makes the directory and asks again. */
+static int
+check_file(audit_token_t token, const char *path, int write)
+{
+	const char *op = write ? "file-write-data" : "file-read-data";
+	int deny = sandbox_check_by_audit_token(token, op, SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT, path);
+	if (!deny || !write) return deny;
+	int fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW_ANY | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		char dir[MAXPATH];
+		dirname_of(path, dir);
+		return is_dir(dir) ? deny : 0;
+	}
+	char real[MAXPATH];
+	struct stat st;
+	if (fcntl(fd, F_GETPATH, real) != -1) deny = sandbox_check_by_audit_token(token, op, SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT, real);
+	if (fstat(fd, &st) == 0 && st.st_size == 0) unlink(path);
+	close(fd);
+	return deny;
+}
+
+/* -[CFPDSource validateSandboxForRead:containerPath:] and ...ForWrite: 0 allowed.  A file in the client's container, in any
+ * container, or of a domain that is a path needs the file operation; another domain the preference or the file operation. */
+static int
+check_sandbox(struct source *s, const char *domain, const char *client_container, audit_token_t token, int write)
+{
+	const char *prefop = write ? "user-preference-write" : "user-preference-read";
+	size_t n = strlen(client_container);
+	int file_only = (n && strncmp(s->path, client_container, n) == 0) || s->container || has_slash(domain);
+	char name[512];
+
+	snprintf(name, sizeof name, "%s", domain);		/* copySanitizedDomain: without ".plist" */
+	if (strlen(name) >= 7 && streq(name + strlen(name) - 6, ".plist")) name[strlen(name) - 6] = 0;
+	if (!file_only && check_domain(token, prefop, name, 0) == 0) return 0;
+	if (check_file(token, s->path, write) == 0) return 0;
+	if (!file_only) check_domain(token, prefop, name, 1);
+	return 1;
+}
+
 /* ------------------------------------------------------------------ source messages: ops 1, 7, 8, 9 */
 static const char *
 fixed_domain(const char *d)			/* _CFPrefsGetFixedUpDomainForMessage */
@@ -751,14 +865,14 @@ handle_source(xpc_object_t msg, struct client *c, int64_t op)
 {
 	const char *domain = fixed_domain(xpc_dictionary_get_string(msg, "CFPreferencesDomain"));
 	const char *uarg = xpc_dictionary_get_string(msg, "CFPreferencesUser");
-	const char *container = xpc_dictionary_get_string(msg, "CFPreferencesContainer");
-	char user[256];
+	const char *container = NULL;
+	char user[256], container_buf[MAXPATH], client_container[MAXPATH] = "";
+	audit_token_t token;
 	int byhost = xpc_dictionary_get_bool(msg, "CFPreferencesIsByHost");
 	int managed = xpc_dictionary_get_bool(msg, "CFPreferencesIsManaged");
 
 	if (!domain) return error_reply(msg, "Domain not found", 1, 0);
 	if (streq(domain, "kCFPreferencesCurrentApplication")) return error_reply(msg, "Domain not found", 1, 0);
-	if (container && streq(container, "kCFPreferencesNoContainer")) container = NULL;
 	if (xpc_dictionary_get_string(msg, "CFPreferencesCloudConfig") || xpc_dictionary_get_bool(msg, "FullCloudSync"))
 		return error_reply(msg, "Domain not cloud-backed", 1, 0);
 	if (!uarg) snprintf(user, sizeof user, "kCFPreferencesAnyUser");
@@ -767,6 +881,9 @@ handle_source(xpc_object_t msg, struct client *c, int64_t op)
 		if (!pw || !pw->pw_name) return error_reply(msg, "Domain or user not found", 1, 0);
 		snprintf(user, sizeof user, "%s", pw->pw_name);
 	} else snprintf(user, sizeof user, "%s", uarg);
+	xpc_connection_get_audit_token(c->conn, &token);
+	if (sandbox_container_path_for_audit_token(token, client_container, sizeof client_container) != 0) client_container[0] = 0;
+	if (!managed) container = fixed_container(msg, c, domain, uarg != NULL, token, client_container, container_buf);
 	if (streq(user, "kCFPreferencesAnyUser") && container && strncmp(container, "/private/var/containers/Shared/SystemGroup/", 43) != 0)
 		return error_reply(msg, "Using kCFPreferencesAnyUser with a container is only allowed for System Containers", 1, 0);
 
@@ -811,6 +928,19 @@ handle_source(xpc_object_t msg, struct client *c, int64_t op)
 	if (v == 4) {
 		r = error_reply(msg, "Access token needed", 3, 0);
 		xpc_dictionary_set_string(r, "CFPreferencesAccessToken", s->path);
+		add_shmem_fields(r, s);
+		return r;
+	}
+	struct stat vst;
+	if (!v && (is_write || stat(s->path, &vst) == 0) && check_sandbox(s, domain, client_container, token, is_write)) {
+		const char *why;
+		if (client_container[0])
+			why = is_write ? "setting preferences outside an application's container requires user-preference-write or file-write-data sandbox access"
+			    : "accessing preferences outside an application's container requires user-preference-read or file-read-data sandbox access";
+		else
+			why = is_write ? "setting these preferences requires user-preference-write or file-write-data sandbox access"
+			    : "accessing these preferences requires user-preference-read or file-read-data sandbox access";
+		r = error_reply(msg, why, 0, 1);
 		add_shmem_fields(r, s);
 		return r;
 	}

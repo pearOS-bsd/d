@@ -43,8 +43,10 @@ struct passwd { char *pw_name; char *pw_passwd; uid_t pw_uid; gid_t pw_gid; long
 #define O_EXCL		0x0800
 #define O_DIRECTORY	0x100000
 #define O_CLOEXEC	0x1000000
+#define O_NOFOLLOW_ANY	0x20000000
 #define O_NOFOLLOW	0x0100
 #define F_GETFL		3
+#define F_GETPATH	50
 #define S_IFMT		0170000
 #define S_IFDIR		0040000
 #define S_IRUSR		0400
@@ -105,6 +107,16 @@ extern int snprintf(char *buf, size_t n, const char *fmt, ...);
 extern int dprintf(int fd, const char *fmt, ...);
 extern char *getenv(const char *name);
 extern int proc_name(int pid, void *buf, uint32_t size);
+extern pid_t getpid(void);
+
+/* ---- libsystem_sandbox (re-exported by libSystem) ---- */
+typedef struct { unsigned int val[8]; } audit_token_t;
+#define SANDBOX_FILTER_PATH		1
+#define SANDBOX_FILTER_PREFERENCE_DOMAIN	6
+extern const uint32_t SANDBOX_CHECK_NO_REPORT;
+extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
+extern int sandbox_check_by_audit_token(audit_token_t token, const char *operation, int type, ...);
+extern int sandbox_container_path_for_audit_token(audit_token_t token, char *buffer, size_t size);
 typedef long time_t;
 struct tm { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst; long tm_gmtoff; char *tm_zone; };
 extern time_t time(time_t *t);
@@ -203,6 +215,8 @@ extern void xpc_connection_send_message_with_reply(xpc_connection_t c, xpc_objec
 extern uid_t xpc_connection_get_euid(xpc_connection_t c);
 extern gid_t xpc_connection_get_egid(xpc_connection_t c);
 extern pid_t xpc_connection_get_pid(xpc_connection_t c);
+extern void xpc_connection_get_audit_token(xpc_connection_t c, audit_token_t *token);
+extern xpc_object_t xpc_connection_copy_entitlement_value(xpc_connection_t c, const char *name);
 
 /* ---- CoreFoundation ---- */
 typedef const void *CFTypeRef;
