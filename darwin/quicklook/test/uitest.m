@@ -10,6 +10,7 @@
 
 static NSString *redirect, *shots;
 static BOOL noResize;
+static BOOL reopened;
 static NSMutableSet *hosts;	// the host view controllers that got a previewLoaded:
 static id lastHost;
 
@@ -162,6 +163,18 @@ static void install_hooks(void)
 	QLPreviewPanel *panel = [QLPreviewPanel sharedPreviewPanel];
 	if (!lastHost && tries) {
 		[self after:0.5 :^{ [self waitThenAsk:i tries:tries - 1]; }];
+		return;
+	}
+	// no preview: close and open the panel again, once (on pearOS a panel can come up blank)
+	if (!lastHost && !reopened) {
+		reopened = YES;
+		say(@"reopen");
+		[panel close];
+		[self after:2 :^{
+			[panel makeKeyAndOrderFront:nil];
+			[panel reloadData];
+			[self waitThenAsk:i tries:30];
+		}];
 		return;
 	}
 	[self after:3 :^{
