@@ -1,0 +1,25 @@
+name: Quick Look programs
+on:
+  push:
+    paths: ['darwin/quicklook/**', 'darwin/common/**', '.github/workflows/quicklook.yml']
+  pull_request:
+    paths: ['darwin/quicklook/**', 'darwin/common/**', '.github/workflows/quicklook.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: thumbnail agent
+        run: |
+          set -e
+          CC=clang LD64="$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)" sh darwin/quicklook/thumbnails-agent/build.sh out
+          for n in com.apple.quicklook.ThumbnailsAgent QLThumbnailsService QLThumbnailsServiceDelegate generateSuccessiveThumbnailRepresentationsForRequests:generationHandler:completionHandler: thumbnailsStoreURLForURL:completionBlock:; do
+            strings out/com.apple.quicklook.ThumbnailsAgent | grep -qxF "$n" || { echo "missing $n"; exit 1; }
+          done
+  test-program:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: build thumbtest with Apple's frameworks
+        run: clang -fobjc-arc -framework Foundation -framework AppKit -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -o thumbtest darwin/quicklook/test/thumbtest.m
