@@ -17,9 +17,19 @@ jobs:
           for n in com.apple.quicklook.ThumbnailsAgent QLThumbnailsService QLThumbnailsServiceDelegate generateSuccessiveThumbnailRepresentationsForRequests:generationHandler:completionHandler: thumbnailsStoreURLForURL:completionBlock:; do
             strings out/com.apple.quicklook.ThumbnailsAgent | grep -qxF "$n" || { echo "missing $n"; exit 1; }
           done
+      - name: Quick Look UI service
+        run: |
+          set -e
+          CC=clang LD64="$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)" sh darwin/quicklook/ui-service/build.sh out
+          b=out/QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService
+          for n in QLUIServiceViewController QLUIServiceEditToolbarViewController loadPreviewWithPreview:displayBundleID:size:sandboxToken:properties:hints:reply: previewLoaded:; do
+            strings $b | grep -qxF "$n" || { echo "missing $n"; exit 1; }
+          done
   test-program:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: build thumbtest with Apple's frameworks
         run: clang -fobjc-arc -framework Foundation -framework AppKit -framework QuickLookThumbnailing -framework UniformTypeIdentifiers -o thumbtest darwin/quicklook/test/thumbtest.m
+      - name: build uitest with Apple's frameworks
+        run: clang -fobjc-arc -framework Cocoa -framework Quartz -o uitest darwin/quicklook/test/uitest.m
