@@ -30,7 +30,7 @@ extern NSString *const NSKeyValueChangeNewKey;
 extern NSString *const _NSSavePanelInitOptionKeyService;
 extern NSString *const _NSSavePanelInitOptionKeyPID;
 extern NSString *const _NSSavePanelInitOptionKeyAuditToken;
-extern const CGFloat NSSidebarTrackingAdapterNoSidebar;
+extern const NSInteger NSSidebarTrackingAdapterNoSidebar;	/* an integer (-1): Apple converts it to double for the position */
 void _NSSavePanelPAPerfOperation(long begin, long unused, NSString *category, NSString *operation, NSArray *intervals);
 void _NSSavePanelPAPerfOperationMarkInterval(long begin, NSString *category, NSString *operation, NSString *interval);
 int NSViewServiceApplicationMain(int argc, const char **argv);
