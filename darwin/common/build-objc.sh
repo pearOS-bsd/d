@@ -9,11 +9,18 @@ C="$(cd "$(dirname "$0")" && pwd)"; OUT="$1"; shift
 LD64="${LD64:-/usr/local/llvm21/bin/ld64.lld}"
 mkdir -p "$(dirname "$OUT")"
 T="$OUT.stubs"; rm -rf "$T"; mkdir -p "$T/Foundation.framework" "$T/CoreFoundation.framework"
-stub() { printf -- "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ x86_64-macos ]\ninstall-name:    '%s'\ncurrent-version: 1\nexports:\n  - targets:         [ x86_64-macos ]\n    symbols:         [ ]\n...\n" "$2" > "$1"; }
+stub() { printf -- "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ x86_64-macos ]\ninstall-name:    '%s'\ncurrent-version: 1\nexports:\n  - targets:         [ x86_64-macos ]\n    symbols:         [ %s ]\n...\n" "$2" "$3" > "$1"; }
 stub "$T/libSystem.tbd" /usr/lib/libSystem.B.dylib
 stub "$T/libobjc.tbd" /usr/lib/libobjc.A.dylib
 stub "$T/Foundation.framework/Foundation.tbd" /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
 stub "$T/CoreFoundation.framework/CoreFoundation.tbd" /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+# FRAMEWORKS="Name=/install/name ...": more frameworks to load (private ones: AppKit, ViewBridge ...)
+# SYMBOLS_Name="_a, _b": symbols to bind two-level to that framework (all others are looked up flat)
+LINK=""
+for f in $FRAMEWORKS; do
+	n="${f%%=*}"; mkdir -p "$T/$n.framework"; eval "syms=\$SYMBOLS_$n"
+	stub "$T/$n.framework/$n.tbd" "${f#*=}" "$syms"; LINK="$LINK -framework $n"
+done
 F="--target=x86_64-apple-macosx12.0 -nostdlibinc -ffreestanding -fno-builtin -fno-stack-protector -fblocks -O1 -Wall -Wno-unused-function -I$C"
 OBJS=""
 for s in "$@"; do
@@ -24,5 +31,5 @@ for s in "$@"; do
 	esac
 	OBJS="$OBJS $o"
 done
-"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -undefined dynamic_lookup -o "$OUT" $OBJS -L"$T" -F"$T" -lSystem -lobjc -framework Foundation -framework CoreFoundation
+"$LD64" -arch x86_64 -platform_version macos 12.0 12.0 -undefined dynamic_lookup -o "$OUT" $OBJS -L"$T" -F"$T" -lSystem -lobjc -framework Foundation -framework CoreFoundation $LINK
 rm -rf $OBJS "$T"

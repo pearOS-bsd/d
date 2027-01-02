@@ -1,0 +1,22 @@
+name: open and save panel service
+on:
+  push:
+    paths: ['darwin/appkit-xpc/**', 'darwin/common/**', '.github/workflows/panelservice.yml']
+  pull_request:
+    paths: ['darwin/appkit-xpc/**', 'darwin/common/**', '.github/workflows/panelservice.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang lld llvm
+      - name: build the bundle
+        run: CC=clang LD64="$(ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)" sh darwin/appkit-xpc/service/build.sh out
+      - name: the names the host looks for
+        run: |
+          set -e
+          B=out/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents
+          for n in NSOpenPanelService NSSavePanelService NSOpenPanelServicePanel NSSavePanelServicePanel OpenAndSaveMain most-recent-completion delegateInvocation NSOSPServiceExportedToHostProtocol NSOSPHostExportedToServiceProtocol; do
+            strings "$B/MacOS/com.apple.appkit.xpc.openAndSavePanelService" | grep -qx "$n" || { echo "missing $n"; exit 1; }
+          done
+          python3 -c "import plistlib; d=plistlib.load(open('$B/Info.plist','rb')); assert d['CFBundleIdentifier']=='com.apple.appkit.xpc.openAndSavePanelService' and d['XPCService']['RunLoopType']=='_NSApplicationMain'"
